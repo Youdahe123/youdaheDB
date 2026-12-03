@@ -1,5 +1,7 @@
 <div align="center">
 
+<a href="https://youdahedb.dev/home.html"><img src="docs/img/hero.png" alt="youdaheDB — the database that shows you its work" width="100%"></a>
+
 # youdaheDB
 
 ### A distributed database engine built from scratch in Rust
@@ -10,6 +12,8 @@
 [![Report](https://img.shields.io/badge/Read-Engineering_Report-1f6feb?style=flat-square)](https://youdahe123.github.io/pdf/project1_distributed_database.pdf)
 [![Rust](https://img.shields.io/badge/Rust-std_only-000000?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 
+[Website](https://youdahedb.dev/home.html) | [Docs](https://youdahedb.dev/docs.html) | [Console](https://youdahedb.dev/console.html) | [Get started](https://youdahedb.dev/start.html) | [Media](https://youdahedb.dev/media.html)
+
 </div>
 
 ---
@@ -19,6 +23,31 @@ A horizontally scalable database engine inspired by CockroachDB and Google Spann
 Built layer by layer, in the open, with zero external crates.
 
 > *Many engineers use databases every day. Few ever look inside one.*
+
+## See it run
+
+Every diagram on [youdahedb.dev](https://youdahedb.dev/home.html) is live. Click an operation and watch the write go through the engine: WAL append, fsync, memtable insert, ack.
+
+![Live LSM diagram tracing a write through the WAL, memtable, bloom filter and SSTable levels](docs/img/engine.png)
+
+The console gives you a psql-style SQL shell with `EXPLAIN`, plus views of the cluster and the engine.
+
+![SQL shell running a query and returning rows with timing](docs/img/console-sql.png)
+
+<table>
+<tr>
+<td width="50%"><img src="docs/img/console-storage.png" alt="Storage view: memtable fill, SSTable count, bloom filter skips, bytes per LSM level"></td>
+<td width="50%"><img src="docs/img/console-metrics.png" alt="Metrics view: QPS, p99 latency, Raft commit latency, compaction throughput"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Storage.</b> Memtable fill, SSTables per level, bloom filter hit rate, WAL size</sub></td>
+<td align="center"><sub><b>Metrics.</b> QPS, p99, Raft commit latency, compaction throughput</sub></td>
+</tr>
+</table>
+
+> The console runs on sample data for now. It's marked `SAMPLE DATA` in the UI until it's wired to a live node.
+
+---
 
 ## Media
 
