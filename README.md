@@ -1,22 +1,18 @@
 <div align="center">
 
-<a href="https://youdahedb.dev/home.html"><img src="docs/img/ad-hero.png" alt="youdaheDB: the database that shows its work" width="100%"></a>
+<a href="https://youdahedb.dev/home.html"><img src="docs/img/hero.png" alt="youdaheDB: the database that shows its work" width="100%"></a>
 
 # youdaheDB
-
-### A distributed database engine built from scratch in Rust
-
-**Multi-Region Consensus · LSM-Tree Storage · ACID Transactions**
 
 [![Write-up](https://img.shields.io/badge/Read-Algorythm_Article-FF6719?style=flat-square)](https://news.algorythm.org/p/building-a-distributed-database-from)
 [![Report](https://img.shields.io/badge/Read-Engineering_Report-1f6feb?style=flat-square)](https://youdahe123.github.io/pdf/project1_distributed_database.pdf)
 [![Rust](https://img.shields.io/badge/Rust-std_only-000000?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 
-[Website](https://youdahedb.dev/home.html) | [Docs](https://youdahedb.dev/docs.html) | [Console](https://youdahedb.dev/console.html) | [Get started](https://youdahedb.dev/start.html) | [Media](https://youdahedb.dev/media.html)
+**[Website](https://youdahedb.dev/home.html)** · **[Docs](https://youdahedb.dev/docs.html)** · **[Console](https://youdahedb.dev/console.html)** · **[Get started](https://youdahedb.dev/start.html)** · **[Media](https://youdahedb.dev/media.html)**
 
 </div>
 
----
+<img src="docs/img/stats.png" alt="0 dependencies · 91 tests · ~3.7k lines of Rust · SIGKILL tested" width="100%">
 
 A horizontally scalable database engine inspired by CockroachDB and Google Spanner: a custom Log-Structured Merge Tree storage engine, Raft-based consensus for fault-tolerant replication, a SQL-compatible query layer with latency-aware multi-region routing, ACID transactions via two-phase commit and optimistic concurrency control, and automatic resharding using consistent hashing — with configurable strong, eventual, and causal consistency.
 
@@ -24,20 +20,17 @@ Built layer by layer, in the open, with zero external crates.
 
 > *Many engineers use databases every day. Few ever look inside one.*
 
-## See it run
+<br>
 
-Every diagram on [youdahedb.dev](https://youdahedb.dev/home.html) is live. Click an operation and watch a write go WAL → fsync → memtable → ack. The console gives you a psql-style shell plus views into the engine.
+<img src="docs/img/trace.png" alt="Every write, traced: WAL append, fsync, memtable insert, acknowledge" width="100%">
 
-![A psql shell, in your browser](docs/img/ad-sql.png)
+<img src="docs/img/terminal.png" alt="No crates. Just Rust. A real youdaheDB REPL session and an empty [dependencies] table" width="100%">
 
-<table>
-<tr>
-<td width="50%"><img src="docs/img/ad-storage.png" alt="See inside the LSM tree: memtable fill, SSTables per level, bloom filter skips, WAL size"></td>
-<td width="50%"><img src="docs/img/ad-metrics.png" alt="Every metric, live: QPS, p99 latency, Raft commit latency, compaction throughput"></td>
-</tr>
-</table>
+<img src="docs/img/crash.png" alt="kill -9 mid-write. Nothing acked is lost." width="100%">
 
-> The console runs on sample data for now. It's marked `SAMPLE DATA` in the UI until it's wired to a live node.
+<img src="docs/img/bento.png" alt="One console for the whole engine: SQL shell, bloom filters, memtable, LSM levels, metrics" width="100%">
+
+<img src="docs/img/stack.png" alt="Built bottom-up, one layer at a time: storage engine live, sharding in progress, consensus, transactions and SQL planned" width="100%">
 
 ---
 
@@ -466,3 +459,9 @@ youdaheDB is not production-ready, and is not trying to be.
 **Youdahe Asfaw** — Computer Science at Gustavus Adolphus College. Distributed systems, infrastructure, reliability engineering. Founder of Docere; ML researcher; builds from-scratch replicas of tools like Docker and Kubernetes.
 
 **[youdahe123.github.io](https://youdahe123.github.io/index.html)** · [LinkedIn](https://linkedin.com/in/youdaheasfaw)
+
+---
+
+<div align="center">
+<a href="https://youdahedb.dev/home.html"><img src="docs/img/cta.png" alt="Watch your data move. youdahedb.dev" width="100%"></a>
+</div>
