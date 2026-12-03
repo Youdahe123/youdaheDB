@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://youdahedb.dev/home.html"><img src="docs/img/hero.png" alt="youdaheDB — the database that shows you its work" width="100%"></a>
+<a href="https://youdahedb.dev/home.html"><img src="docs/img/ad-hero.png" alt="youdaheDB: the database that shows its work" width="100%"></a>
 
 # youdaheDB
 
@@ -26,22 +26,14 @@ Built layer by layer, in the open, with zero external crates.
 
 ## See it run
 
-Every diagram on [youdahedb.dev](https://youdahedb.dev/home.html) is live. Click an operation and watch the write go through the engine: WAL append, fsync, memtable insert, ack.
+Every diagram on [youdahedb.dev](https://youdahedb.dev/home.html) is live. Click an operation and watch a write go WAL → fsync → memtable → ack. The console gives you a psql-style shell plus views into the engine.
 
-![Live LSM diagram tracing a write through the WAL, memtable, bloom filter and SSTable levels](docs/img/engine.png)
-
-The console gives you a psql-style SQL shell with `EXPLAIN`, plus views of the cluster and the engine.
-
-![SQL shell running a query and returning rows with timing](docs/img/console-sql.png)
+![A psql shell, in your browser](docs/img/ad-sql.png)
 
 <table>
 <tr>
-<td width="50%"><img src="docs/img/console-storage.png" alt="Storage view: memtable fill, SSTable count, bloom filter skips, bytes per LSM level"></td>
-<td width="50%"><img src="docs/img/console-metrics.png" alt="Metrics view: QPS, p99 latency, Raft commit latency, compaction throughput"></td>
-</tr>
-<tr>
-<td align="center"><sub><b>Storage.</b> Memtable fill, SSTables per level, bloom filter hit rate, WAL size</sub></td>
-<td align="center"><sub><b>Metrics.</b> QPS, p99, Raft commit latency, compaction throughput</sub></td>
+<td width="50%"><img src="docs/img/ad-storage.png" alt="See inside the LSM tree: memtable fill, SSTables per level, bloom filter skips, WAL size"></td>
+<td width="50%"><img src="docs/img/ad-metrics.png" alt="Every metric, live: QPS, p99 latency, Raft commit latency, compaction throughput"></td>
 </tr>
 </table>
 
