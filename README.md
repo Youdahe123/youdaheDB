@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://youdahedb.dev/home.html"><img src="docs/img/hero.png" alt="youdaheDB: the database that shows its work" width="100%"></a>
+<a href="https://youdahedb.dev/home.html"><img src="docs/img/hero.png" alt="youdaheDB: distributed SQL that shows its work" width="100%"></a>
 
 # youdaheDB
 
@@ -12,7 +12,7 @@
 
 </div>
 
-<img src="docs/img/stats.png" alt="0 dependencies · 91 tests · ~3.7k lines of Rust · SIGKILL tested" width="100%">
+<img src="docs/img/stats.png" alt="3 regions, one cluster · 1 Raft group per range · 3 consistency levels · 0 external crates" width="100%">
 
 A horizontally scalable database engine inspired by CockroachDB and Google Spanner: a custom Log-Structured Merge Tree storage engine, Raft-based consensus for fault-tolerant replication, a SQL-compatible query layer with latency-aware multi-region routing, ACID transactions via two-phase commit and optimistic concurrency control, and automatic resharding using consistent hashing — with configurable strong, eventual, and causal consistency.
 
@@ -22,15 +22,17 @@ Built layer by layer, in the open, with zero external crates.
 
 <br>
 
-<img src="docs/img/trace.png" alt="Every write, traced: WAL append, fsync, memtable insert, acknowledge" width="100%">
+<img src="docs/img/trace.png" alt="Every query, traced across the cluster: plan, route to leaseholders, parallel scan, gather" width="100%">
 
-<img src="docs/img/terminal.png" alt="No crates. Just Rust. A real youdaheDB REPL session and an empty [dependencies] table" width="100%">
+<img src="docs/img/terminal.png" alt="Speaks Postgres. Bring your driver: a psql session running a cross-region transaction" width="100%">
 
-<img src="docs/img/crash.png" alt="kill -9 mid-write. Nothing acked is lost." width="100%">
+<img src="docs/img/crash.png" alt="Lose a leader. Keep writing: Raft leader failover timeline" width="100%">
 
-<img src="docs/img/bento.png" alt="One console for the whole engine: SQL shell, bloom filters, memtable, LSM levels, metrics" width="100%">
+<img src="docs/img/bento.png" alt="One console for the whole cluster: topology, two-phase commit, hash ring, failover, health" width="100%">
 
-<img src="docs/img/stack.png" alt="Built bottom-up, one layer at a time: storage engine live, sharding in progress, consensus, transactions and SQL planned" width="100%">
+<img src="docs/img/stack.png" alt="Five layers, one database: storage, sharding, consensus, transactions, SQL" width="100%">
+
+<sub>Screens show the youdaheDB v1 target. The storage engine ships today; every other layer is being built in the open, one at a time. See <a href="#status">Status</a>.</sub>
 
 ---
 
@@ -463,5 +465,5 @@ youdaheDB is not production-ready, and is not trying to be.
 ---
 
 <div align="center">
-<a href="https://youdahedb.dev/home.html"><img src="docs/img/cta.png" alt="Watch your data move. youdahedb.dev" width="100%"></a>
+<a href="https://youdahedb.dev/home.html"><img src="docs/img/cta.png" alt="Distributed SQL, built in the open. youdahedb.dev" width="100%"></a>
 </div>
