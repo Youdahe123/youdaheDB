@@ -205,6 +205,7 @@ impl Manifest {
     /// Whether the last edit was torn. Usually a crash mid-append, but bit rot
     /// in a committed edit looks the same, so the caller must not treat tables
     /// that edit may have added as garbage.
+    #[cfg(test)]
     pub fn had_torn_tail(&self) -> bool {
         self.torn_at.is_some()
     }

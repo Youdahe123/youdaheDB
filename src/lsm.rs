@@ -164,7 +164,7 @@ impl LsmTree {
             }
         }
         adopted.sort_unstable();
-        tables.sort_unstable_by(|a, b| b.0.cmp(&a.0)); // newest first
+        tables.sort_unstable_by_key(|t| std::cmp::Reverse(t.0)); // newest first
         let sstables: Vec<SSTable> = tables.into_iter().map(|(_, t)| t).collect();
 
         let wal_path = dir.join(WAL_NAME);
