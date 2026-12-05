@@ -426,7 +426,7 @@ fn qa_engine_open_refuses_mid_wal_corruption_and_leaves_dir_untouched() {
         db.put("c", "3").unwrap();
         db.put("d", "4").unwrap();
     }
-    let wal = dir.0.join("data.wal");
+    let wal = newest_wal(&dir.0);
     let mut bytes = fs::read(&wal).unwrap();
     // header(16) + record "b"/"2" is 18 bytes; flip a byte inside "c"'s key length
     bytes[16 + 18 + 5] ^= 0x01;
@@ -459,7 +459,7 @@ fn qa_engine_torn_tail_recovers_and_keeps_new_writes() {
             db.put(&format!("k{i}"), &format!("v{i}")).unwrap();
         }
     }
-    let wal = dir.0.join("data.wal");
+    let wal = newest_wal(&dir.0);
     let len = fs::metadata(&wal).unwrap().len();
     fs::OpenOptions::new()
         .write(true)
@@ -528,7 +528,7 @@ fn qa_failed_open_on_corrupt_wal_leaves_manifest_and_tables_untouched() {
             db.put("c", "3").unwrap();
             db.put("d", "4").unwrap();
         }
-        let wal = dir.0.join("data.wal");
+        let wal = newest_wal(&dir.0);
         let mut bytes = fs::read(&wal).unwrap();
         bytes[16 + 18 + 5] ^= 0x01; // inside "c", with "d" intact after it
         fs::write(&wal, &bytes).unwrap();
@@ -564,4 +564,67 @@ fn qa_failed_open_on_corrupt_wal_leaves_manifest_and_tables_untouched() {
             );
         }
     }
+}
+
+// the WAL segment the last open was writing to
+fn newest_wal(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut segments: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "log"))
+        .collect();
+    segments.sort();
+    segments.pop().expect("no wal segment")
+}
+
+// QA #9 (d): 4 concurrent writers cross many 4 KiB segment boundaries (one
+// also flushing now and then); after reopen every acked write is present.
+#[test]
+fn qa_concurrent_writers_across_segments_survive_reopen() {
+    let dir = TestDir::new();
+    let per = 500;
+    {
+        let db = std::sync::Arc::new(dir.open());
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let db = db.clone();
+                thread::spawn(move || {
+                    for i in 0..per {
+                        db.put(
+                            &format!("t{t}-{i:04}"),
+                            &format!("val-{t}-{i}-{}", "x".repeat(64)),
+                        )
+                        .unwrap();
+                        if t == 0 && i % 150 == 149 {
+                            db.flush().unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+    let db = dir.open();
+    for t in 0..4 {
+        for i in 0..per {
+            assert_eq!(
+                db.get(&format!("t{t}-{i:04}")).unwrap(),
+                Some(format!("val-{t}-{i}-{}", "x".repeat(64))),
+                "t{t} i{i} lost"
+            );
+        }
+    }
+    let segs = fs::read_dir(&dir.0)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "log")
+        })
+        .count();
+    eprintln!("qa concurrent: {segs} segments on disk after reopen");
 }

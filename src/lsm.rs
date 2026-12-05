@@ -8,7 +8,37 @@ use crate::merge::{memtable_source, EntryIter, MergeIter};
 use crate::sstable::{sync_parent_dir, SSTable, TMP_SUFFIX};
 use crate::wal::Wal;
 
-const WAL_NAME: &str = "data.wal";
+/// The single log file written before WAL segments existed (#9). Replayed
+/// first if present, and deleted by the first flush that commits.
+const LEGACY_WAL: &str = "data.wal";
+
+/// A segment is rotated once it holds this many bytes. Small under test so
+/// the boundaries get crossed.
+#[cfg(not(test))]
+const SEGMENT_MAX: u64 = 1024 * 1024;
+#[cfg(test)]
+const SEGMENT_MAX: u64 = 4096;
+
+fn segment_name(seq: u64) -> String {
+    format!("wal-{seq:06}.log")
+}
+
+fn segment_seq(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    name.strip_prefix("wal-")?
+        .strip_suffix(".log")?
+        .parse()
+        .ok()
+}
+
+fn utf8(path: &Path) -> io::Result<&str> {
+    path.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "data directory is not valid utf-8",
+        )
+    })
+}
 
 // zero padded so a lexicographic sort matches a numeric one
 fn sst_name(id: u64) -> String {
@@ -61,6 +91,10 @@ pub struct LsmTree {
     dir: PathBuf,
     stats: Stats,
     wal: Wal,
+    // sequence number of the segment `wal` writes to
+    wal_seq: u64,
+    // bytes written to segments already rotated away, for Stats
+    retired_wal_bytes: u64,
     manifest: Manifest,
     memtable: MemTable,
     sstables: Vec<SSTable>, // newest first
@@ -95,14 +129,18 @@ impl LsmTree {
         // an open that fails partway leaves the directory exactly as it was.
         let mut on_disk = Vec::new();
         let mut tmp_tables = Vec::new();
+        let mut segments = Vec::new();
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             if is_tmp_table(&path) {
                 tmp_tables.push(path);
             } else if let Some(id) = sst_id(&path) {
                 on_disk.push(id);
+            } else if let Some(seq) = segment_seq(&path) {
+                segments.push(seq);
             }
         }
+        segments.sort_unstable();
         let highest_next = on_disk.iter().max().map_or(0, |highest| highest + 1);
 
         // The manifest, not the listing, says which tables are live (#8).
@@ -115,6 +153,7 @@ impl LsmTree {
             None => Version {
                 live: on_disk.iter().copied().collect(),
                 next: highest_next,
+                log: 0,
             },
         };
 
@@ -142,11 +181,11 @@ impl LsmTree {
         //   inputs correctly. Or a committed edit lost to bit rot in the
         //   manifest's last record, which looks the same as a torn tail. In
         //   every case adopting it reads correctly, and deleting it could lose
-        //   a committed table, so it is adopted. One that won't open is set
-        //   aside as .orphan rather than deleted.
+        //   a committed table, so it is adopted. One that won't open can only
+        //   be disk damage (it was fsynced before its rename), and running
+        //   without it could bring older values back, so open refuses.
         let mut garbage = Vec::new();
         let mut adopted = Vec::new();
-        let mut unreadable = Vec::new();
         for &id in &on_disk {
             if version.live.contains(&id) {
                 continue;
@@ -160,29 +199,53 @@ impl LsmTree {
                     adopted.push(id);
                     tables.push((id, table));
                 }
-                Err(e) => unreadable.push((id, e)),
+                Err(e) => {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!(
+                            "{} is newer than the manifest knows of and can't be opened \
+                             (move it aside to open without it): {e}",
+                            dir.join(sst_name(id)).display()
+                        ),
+                    ))
+                }
             }
         }
         adopted.sort_unstable();
         tables.sort_unstable_by_key(|t| std::cmp::Reverse(t.0)); // newest first
         let sstables: Vec<SSTable> = tables.into_iter().map(|(_, t)| t).collect();
 
-        let wal_path = dir.join(WAL_NAME);
-        let wal_path = wal_path.to_str().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "data directory is not valid utf-8",
-            )
-        })?;
-
-        // rebuild whatever was in the memtable when the process died
+        // Rebuild whatever was in the memtable when the process died: every
+        // segment the manifest still needs, oldest first. Segments below
+        // `log` were made obsolete by a committed flush. Only the newest file
+        // may end in a torn tail.
+        let (obsolete, live_segments): (Vec<u64>, Vec<u64>) =
+            segments.iter().partition(|&&seq| seq < version.log);
+        let legacy = dir.join(LEGACY_WAL);
+        let legacy_live = version.log == 0 && legacy.exists();
+        let mut logs: Vec<PathBuf> = Vec::new();
+        if legacy_live {
+            logs.push(legacy.clone());
+        }
+        logs.extend(live_segments.iter().map(|&seq| dir.join(segment_name(seq))));
         let mut memtable = MemTable::new();
-        for entry in Wal::replay(wal_path)? {
-            match entry.value {
-                Some(value) => memtable.put(entry.key, value),
-                None => memtable.delete(&entry.key),
+        for (i, path) in logs.iter().enumerate() {
+            for entry in Wal::replay_segment(utf8(path)?, i + 1 == logs.len())? {
+                match entry.value {
+                    Some(value) => memtable.put(entry.key, value),
+                    None => memtable.delete(&entry.key),
+                }
             }
         }
+        // Keep appending to the newest live segment while it has room (its
+        // torn tail, if any, was just cut off); a fresh one otherwise. A new
+        // segment per open would pile up files on a database that restarts
+        // often without flushing.
+        let wal_seq = match live_segments.last() {
+            Some(&last) if fs::metadata(dir.join(segment_name(last)))?.len() < SEGMENT_MAX => last,
+            Some(&last) => last + 1,
+            None => segments.last().map_or(0, |last| last + 1).max(version.log),
+        };
 
         // Everything checked out; now write. A .tmp table is a flush that
         // never finished (its data is still in the wal) and a MANIFEST.tmp is
@@ -200,6 +263,7 @@ impl LsmTree {
                 add: adopted.clone(),
                 del: vec![],
                 next: newest + 1,
+                log: None,
             })?;
         }
         manifest.compact_log()?;
@@ -213,11 +277,12 @@ impl LsmTree {
             fs::remove_file(dir.join(sst_name(id)))?;
             removed = true;
         }
-        for (id, e) in &unreadable {
-            let path = dir.join(sst_name(*id));
-            let aside = dir.join(format!("{}.orphan", sst_name(*id)));
-            eprintln!("manifest: setting aside unreadable {}: {e}", path.display());
-            fs::rename(&path, &aside)?;
+        for &seq in &obsolete {
+            fs::remove_file(dir.join(segment_name(seq)))?;
+            removed = true;
+        }
+        if !legacy_live && legacy.exists() {
+            fs::remove_file(&legacy)?;
             removed = true;
         }
         if removed {
@@ -226,7 +291,9 @@ impl LsmTree {
         let next_id = manifest.version().next.max(highest_next);
 
         Ok(LsmTree {
-            wal: Wal::open(wal_path)?,
+            wal: Wal::open(utf8(&dir.join(segment_name(wal_seq)))?)?,
+            wal_seq,
+            retired_wal_bytes: 0,
             manifest,
             stats: Stats::default(),
             dir,
@@ -240,7 +307,34 @@ impl LsmTree {
     // the wal write returns only after sync_all, so reaching the memtable line
     // means the record is already on disk. A crash between them would lose a
     // write that was already acknowledged.
+    // Starts a new segment for the writes that follow. The old one stays until
+    // a flush commits past it.
+    fn rotate_wal(&mut self) -> io::Result<()> {
+        // a poisoned segment may end in a partial record; stay on it so it
+        // remains the newest, where replay can cut that tail off
+        if self.wal.is_poisoned() {
+            return Err(io::Error::other(
+                "the log failed an earlier write; reopen the database",
+            ));
+        }
+        let wal = Wal::open(utf8(&self.dir.join(segment_name(self.wal_seq + 1)))?)?;
+        self.retired_wal_bytes += self.wal.bytes_written();
+        self.wal = wal;
+        self.wal_seq += 1;
+        Ok(())
+    }
+
+    // rotate before the write, not after, so a failed rotation is a failed
+    // write rather than an acked one followed by an error
+    fn rotate_if_full(&mut self) -> io::Result<()> {
+        if self.wal.len() >= SEGMENT_MAX {
+            self.rotate_wal()?;
+        }
+        Ok(())
+    }
+
     pub fn put(&mut self, key: &str, value: &str) -> io::Result<()> {
+        self.rotate_if_full()?;
         self.wal.put(key, value)?;
         self.stats.logical_bytes += (key.len() + value.len()) as u64;
         self.memtable.put(key.to_string(), value.to_string());
@@ -249,6 +343,7 @@ impl LsmTree {
 
     // tombstones are writes too, so this can fill the memtable as well
     pub fn delete(&mut self, key: &str) -> io::Result<()> {
+        self.rotate_if_full()?;
         self.wal.delete(key)?;
         self.stats.logical_bytes += key.len() as u64;
         self.memtable.delete(key);
@@ -285,7 +380,8 @@ impl LsmTree {
         Ok(MergeIter::new(sources))
     }
 
-    /// Writes the memtable out as a new SSTable, then clears the log.
+    /// Writes the memtable out as a new SSTable, then drops the log segments
+    /// it covered.
     pub fn flush(&mut self) -> io::Result<()> {
         if self.memtable.is_empty() {
             return Ok(());
@@ -296,23 +392,36 @@ impl LsmTree {
         let sstable = SSTable::flush_from_memtable(&self.memtable, &path)?;
         self.next_id += 1;
 
-        // the manifest edit is the commit: a crash before it leaves an orphan
-        // that startup deletes, with the data still in the wal
+        // A fresh segment first, so `log` can name it: everything older is in
+        // this table. If the commit then fails, the old segments stay live and
+        // the new one simply replays after them.
+        self.rotate_wal()?;
+
+        // the manifest edit is the commit: a crash before it leaves a table
+        // that startup adopts, with the data also still in the wal
         self.manifest.append(&Edit {
             add: vec![id],
             del: vec![],
             next: self.next_id,
+            log: Some(self.wal_seq),
         })?;
         self.stats.flushes += 1;
         self.stats.flush_bytes += sstable.file_len();
         self.sstables.insert(0, sstable);
-
-        // the log can only be dropped once the table is committed - clearing
-        // it first leaves a window where a crash loses data held in neither
-        // place. If clear fails, the table is live and the memtable duplicates
-        // it, which reads the same.
-        self.wal.clear()?;
         self.memtable.clear();
+
+        // Committed: the older segments are obsolete. Deleted, never
+        // truncated in place; one that fails to delete is cleaned up at open.
+        for entry in fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            let old = segment_seq(&path).is_some_and(|seq| seq < self.wal_seq)
+                || path.file_name().is_some_and(|n| n == LEGACY_WAL);
+            if old {
+                if let Err(e) = fs::remove_file(&path) {
+                    eprintln!("flush: {} left for startup to delete: {e}", path.display());
+                }
+            }
+        }
         Ok(())
     }
 
@@ -369,6 +478,7 @@ impl LsmTree {
             add: compacted.iter().map(|_| id).collect(),
             del: old_ids,
             next: self.next_id,
+            log: None,
         })?;
         self.stats.compactions += 1;
         self.stats.compaction_bytes += compacted.as_ref().map_or(0, SSTable::file_len);
@@ -397,7 +507,7 @@ impl LsmTree {
 
     pub fn stats(&self) -> Stats {
         Stats {
-            wal_bytes: self.wal.bytes_written(),
+            wal_bytes: self.retired_wal_bytes + self.wal.bytes_written(),
             sstable_bytes: self.sstables.iter().map(SSTable::file_len).sum(),
             ..self.stats
         }
@@ -938,7 +1048,7 @@ mod tests {
         assert_eq!(s.logical_bytes, 1 + 5 + 2);
         assert_eq!(
             s.wal_bytes,
-            fs::metadata(dir.join("data.wal")).unwrap().len()
+            fs::metadata(dir.join(segment_name(0))).unwrap().len()
         );
         assert!(s.write_amplification() > 1.0);
 
@@ -1250,7 +1360,7 @@ mod tests {
     // (d) a garbage sst-000099.sst next to a valid manifest is deleted at
     // open, and later flushes don't collide with anything
     #[test]
-    fn qa_stray_garbage_sst_is_deleted_and_next_flush_is_clean() {
+    fn qa_stray_garbage_sst_refuses_open_until_moved_aside() {
         let dir = temp_dir();
         let mut db = open(&dir);
         db.put("a", "1").unwrap();
@@ -1258,8 +1368,12 @@ mod tests {
         drop(db);
         fs::write(dir.join(sst_name(99)), b"not an sstable at all").unwrap();
 
+        // newer than the manifest and unreadable: only disk damage makes
+        // that, so open refuses rather than run without it
+        let err = LsmTree::open(dir.to_str().unwrap()).err().unwrap();
+        assert!(err.to_string().contains("move it aside"), "{err}");
+        fs::rename(dir.join(sst_name(99)), dir.join("sst-000099.bad")).unwrap();
         let mut db = open(&dir);
-        assert!(!dir.join(sst_name(99)).exists(), "stray sst not deleted");
         db.put("b", "2").unwrap();
         db.flush().unwrap();
         db.put("c", "3").unwrap();
@@ -1272,6 +1386,272 @@ mod tests {
         }
         assert_eq!(db.sstable_count(), 3);
         qa_assert_no_stray(&dir, &db, "after reopen");
+        drop(db);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn segments_on_disk(dir: &Path) -> Vec<u64> {
+        let mut seqs: Vec<u64> = fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| segment_seq(&e.unwrap().path()))
+            .collect();
+        seqs.sort_unstable();
+        seqs
+    }
+
+    // enough writes to cross several segment boundaries, then a reopen
+    #[test]
+    fn recovery_reads_every_segment_in_order() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        for i in 0..400 {
+            db.put(&format!("k{}", i % 50), &format!("v{i}")).unwrap();
+        }
+        drop(db);
+        assert!(
+            segments_on_disk(&dir).len() > 2,
+            "{:?}",
+            segments_on_disk(&dir)
+        );
+
+        let db = open(&dir);
+        for k in 0..50 {
+            // the last write to k{k} was i = 350 + k: order across segments held
+            assert_eq!(
+                db.get(&format!("k{k}")).unwrap(),
+                Some(format!("v{}", 350 + k))
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flush_deletes_the_segments_it_covered() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        for i in 0..200 {
+            db.put(&format!("k{i}"), "some value").unwrap();
+        }
+        let before = segments_on_disk(&dir);
+        assert!(before.len() > 1);
+        db.flush().unwrap();
+        let after = segments_on_disk(&dir);
+        assert_eq!(
+            after,
+            vec![before.last().unwrap() + 1],
+            "only the fresh segment is left"
+        );
+        assert_eq!(
+            fs::metadata(dir.join(segment_name(after[0])))
+                .unwrap()
+                .len(),
+            16
+        );
+        drop(db);
+        assert_eq!(open(&dir).get("k7").unwrap(), Some("some value".into()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // crash after a flush committed but before its old segments were deleted:
+    // they must not be replayed over newer data
+    #[test]
+    fn obsolete_segment_left_by_a_crash_is_not_replayed() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("k", "old").unwrap();
+        let first = fs::read(dir.join(segment_name(0))).unwrap();
+        db.flush().unwrap();
+        db.put("k", "new").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        fs::write(dir.join(segment_name(0)), first).unwrap(); // the delete never happened
+
+        let db = open(&dir);
+        assert_eq!(db.get("k").unwrap(), Some("new".into()));
+        assert!(!dir.join(segment_name(0)).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // only the newest segment can be torn by a crash; an older one with a torn
+    // tail has later writes behind the damage
+    #[test]
+    fn torn_tail_in_an_older_segment_refuses_to_open() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        for i in 0..200 {
+            db.put(&format!("k{i}"), "some value").unwrap();
+        }
+        drop(db);
+        let path = dir.join(segment_name(0));
+        let len = fs::metadata(&path).unwrap().len();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(len - 3)
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+
+        assert!(LsmTree::open(dir.to_str().unwrap()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before, "left untouched");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // a directory from before segments: its data.wal is replayed first and
+    // deleted once a flush commits
+    #[test]
+    fn legacy_wal_is_replayed_then_retired_by_a_flush() {
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join(LEGACY_WAL);
+        let mut wal = Wal::open(legacy.to_str().unwrap()).unwrap();
+        wal.put("a", "legacy").unwrap();
+        wal.put("b", "legacy").unwrap();
+        drop(wal);
+
+        let mut db = open(&dir);
+        assert_eq!(db.get("a").unwrap(), Some("legacy".into()));
+        db.put("b", "segment").unwrap(); // newer than the legacy log
+        drop(db);
+        let mut db = open(&dir);
+        assert_eq!(db.get("b").unwrap(), Some("segment".into()));
+        db.flush().unwrap();
+        assert!(!legacy.exists());
+        drop(db);
+        let db = open(&dir);
+        assert_eq!(db.get("a").unwrap(), Some("legacy".into()));
+        assert_eq!(db.get("b").unwrap(), Some("segment".into()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- QA #9 adversarial ----
+
+    fn qa_snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let p = e.unwrap().path();
+                let b = fs::read(&p).unwrap();
+                (p, b)
+            })
+            .collect()
+    }
+
+    fn restore(dir: &Path, snap: &[(PathBuf, Vec<u8>)]) {
+        fs::remove_dir_all(dir).unwrap();
+        fs::create_dir_all(dir).unwrap();
+        for (p, b) in snap {
+            fs::write(p, b).unwrap();
+        }
+    }
+
+    // (a) crash right after rotation: the new segment holds only a 5-byte
+    // prefix of its header, the data sits in the previous segment. Open must
+    // succeed with everything, and so must the open after that (when the
+    // reset segment is no longer the newest).
+    #[test]
+    fn qa_torn_header_in_freshly_rotated_segment() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        for i in 0..300 {
+            db.put(&format!("k{i}"), &format!("v{i}")).unwrap();
+        }
+        drop(db);
+        let last = *segments_on_disk(&dir).last().unwrap();
+        let hdr = crate::record::header(crate::record::WAL_MAGIC, 7);
+        fs::write(dir.join(segment_name(last + 1)), &hdr[..5]).unwrap();
+
+        let mut db = LsmTree::open(dir.to_str().unwrap()).expect("open after torn header");
+        for i in 0..300 {
+            assert_eq!(db.get(&format!("k{i}")).unwrap(), Some(format!("v{i}")));
+        }
+        db.put("after", "1").unwrap();
+        drop(db);
+        let db = LsmTree::open(dir.to_str().unwrap()).expect("second open after torn header");
+        for i in 0..300 {
+            assert_eq!(db.get(&format!("k{i}")).unwrap(), Some(format!("v{i}")));
+        }
+        assert_eq!(db.get("after").unwrap(), Some("1".into()));
+        drop(db);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // (b) byte flips in a NON-newest segment: open must error, or replay
+    // exactly the original data. Never succeed with a record missing.
+    #[test]
+    fn qa_byte_flip_in_older_segment_never_silently_drops() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        let n = 400;
+        for i in 0..n {
+            db.put(&format!("k{i:04}"), &format!("value-{i}")).unwrap();
+        }
+        drop(db);
+        let segs = segments_on_disk(&dir);
+        assert!(segs.len() >= 3, "{segs:?}");
+        let snap = qa_snapshot(&dir);
+        let target = dir.join(segment_name(segs[0]));
+        let clean = fs::read(&target).unwrap();
+        let (mut errs, mut oks) = (0, 0);
+        for at in 0..clean.len() {
+            for mask in [0x01u8, 0xFF] {
+                restore(&dir, &snap);
+                let mut bad = clean.clone();
+                bad[at] ^= mask;
+                fs::write(&target, &bad).unwrap();
+                match LsmTree::open(dir.to_str().unwrap()) {
+                    Err(_) => {
+                        errs += 1;
+                        assert_eq!(
+                            fs::read(&target).unwrap(),
+                            bad,
+                            "byte {at}: modified on error"
+                        );
+                    }
+                    Ok(db) => {
+                        oks += 1;
+                        for i in 0..n {
+                            assert_eq!(
+                                db.get(&format!("k{i:04}")).unwrap(),
+                                Some(format!("value-{i}")),
+                                "byte {at} mask {mask:#x}: record {i} silently lost/changed"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("qa flip older segment: {errs} errors, {oks} benign");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // (c) 30 open/write/close cycles with no flush
+    #[test]
+    fn qa_thirty_reopen_cycles_without_flush() {
+        let dir = temp_dir();
+        for c in 0..30 {
+            let mut db = open(&dir);
+            for k in 0..=c {
+                assert_eq!(
+                    db.get(&format!("c{k}")).unwrap().is_some(),
+                    k < c,
+                    "cycle {c} key {k}"
+                );
+            }
+            db.put(&format!("c{c}"), &format!("v{c}")).unwrap();
+            db.put("shared", &format!("v{c}")).unwrap();
+        }
+        let db = open(&dir);
+        for c in 0..30 {
+            assert_eq!(db.get(&format!("c{c}")).unwrap(), Some(format!("v{c}")));
+        }
+        assert_eq!(db.get("shared").unwrap(), Some("v29".into()));
+        let segs = segments_on_disk(&dir);
+        // reopening appends to the newest segment instead of starting one
+        assert!(
+            segs.len() <= 2,
+            "segments piled up across reopens: {segs:?}"
+        );
         drop(db);
         fs::remove_dir_all(&dir).unwrap();
     }
