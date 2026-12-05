@@ -12,6 +12,7 @@ pub struct SSTable {
     path: PathBuf,
     index_offset: u64,
     salt: u32,
+    len: u64,
 }
 
 pub struct SSTableIter {
@@ -128,6 +129,7 @@ impl SSTable {
             path: path.to_path_buf(),
             index_offset,
             salt,
+            len: index_offset + buf.len() as u64 + FOOTER,
         })
     }
 
@@ -189,6 +191,7 @@ impl SSTable {
             path: path.to_path_buf(),
             index_offset,
             salt,
+            len,
         })
     }
 
@@ -213,6 +216,11 @@ impl SSTable {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Size of the file on disk.
+    pub fn file_len(&self) -> u64 {
+        self.len
     }
 
     pub fn iter_entries(&self) -> io::Result<SSTableIter> {

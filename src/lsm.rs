@@ -29,8 +29,36 @@ fn is_tmp_table(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with("sst-") && name.ends_with(TMP_SUFFIX))
 }
 
+/// Disk activity since the engine was opened, for measuring write and space
+/// amplification. Logical bytes are what callers asked to store; the rest is
+/// what the engine actually wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// key + value bytes passed to put and delete
+    pub logical_bytes: u64,
+    /// bytes appended to the write-ahead log
+    pub wal_bytes: u64,
+    /// bytes written to SSTables by flushes
+    pub flush_bytes: u64,
+    /// bytes written to SSTables by compactions
+    pub compaction_bytes: u64,
+    pub flushes: u64,
+    pub compactions: u64,
+    /// size of the SSTables live right now
+    pub sstable_bytes: u64,
+}
+
+impl Stats {
+    /// Bytes written to disk per logical byte stored.
+    pub fn write_amplification(&self) -> f64 {
+        let disk = self.wal_bytes + self.flush_bytes + self.compaction_bytes;
+        disk as f64 / self.logical_bytes.max(1) as f64
+    }
+}
+
 pub struct LsmTree {
     dir: PathBuf,
+    stats: Stats,
     wal: Wal,
     memtable: MemTable,
     sstables: Vec<SSTable>, // newest first
@@ -100,6 +128,7 @@ impl LsmTree {
 
         Ok(LsmTree {
             wal: Wal::open(wal_path)?,
+            stats: Stats::default(),
             dir,
             memtable,
             sstables,
@@ -113,6 +142,7 @@ impl LsmTree {
     // write that was already acknowledged.
     pub fn put(&mut self, key: &str, value: &str) -> io::Result<()> {
         self.wal.put(key, value)?;
+        self.stats.logical_bytes += (key.len() + value.len()) as u64;
         self.memtable.put(key.to_string(), value.to_string());
         self.flush_if_full()
     }
@@ -120,6 +150,7 @@ impl LsmTree {
     // tombstones are writes too, so this can fill the memtable as well
     pub fn delete(&mut self, key: &str) -> io::Result<()> {
         self.wal.delete(key)?;
+        self.stats.logical_bytes += key.len() as u64;
         self.memtable.delete(key);
         self.flush_if_full()
     }
@@ -163,6 +194,8 @@ impl LsmTree {
         let path = self.dir.join(sst_name(self.next_id));
         let sstable = SSTable::flush_from_memtable(&self.memtable, &path)?;
         self.next_id += 1;
+        self.stats.flushes += 1;
+        self.stats.flush_bytes += sstable.file_len();
 
         // the log can only be dropped once the table is durable - clearing it
         // first leaves a window where a crash loses data held in neither place
@@ -201,6 +234,7 @@ impl LsmTree {
             Some(_) => {
                 let sstable = SSTable::write_sorted(merged, &path)?;
                 self.next_id += 1;
+                self.stats.compaction_bytes += sstable.file_len();
                 Some(sstable)
             }
             None => None,
@@ -216,6 +250,7 @@ impl LsmTree {
         // and whatever survives a crash still reads the same. Each unlink is
         // made durable before the next so the disk can't reorder them.
         // #8's MANIFEST replaces this with a single atomic switch.
+        self.stats.compactions += 1;
         let old = std::mem::take(&mut self.sstables);
         self.sstables.extend(compacted);
 
@@ -237,6 +272,14 @@ impl LsmTree {
 
     pub fn sstable_count(&self) -> usize {
         self.sstables.len()
+    }
+
+    pub fn stats(&self) -> Stats {
+        Stats {
+            wal_bytes: self.wal.bytes_written(),
+            sstable_bytes: self.sstables.iter().map(SSTable::file_len).sum(),
+            ..self.stats
+        }
     }
 
     fn flush_if_full(&mut self) -> io::Result<()> {
@@ -755,6 +798,46 @@ mod tests {
         let files = sst_files(&dir);
         db.compact().unwrap();
         assert_eq!(sst_files(&dir), files);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // stats count what callers stored against what reached disk, and the
+    // byte counts match the files actually on disk
+    #[test]
+    fn stats_track_logical_and_disk_bytes() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        let opened = db.stats();
+        assert_eq!(opened.logical_bytes, 0);
+        assert_eq!(opened.wal_bytes, crate::record::HEADER_LEN);
+
+        db.put("a", "12345").unwrap();
+        db.delete("bb").unwrap();
+        let s = db.stats();
+        assert_eq!(s.logical_bytes, 1 + 5 + 2);
+        assert_eq!(
+            s.wal_bytes,
+            fs::metadata(dir.join("data.wal")).unwrap().len()
+        );
+        assert!(s.write_amplification() > 1.0);
+
+        db.flush().unwrap();
+        db.put("c", "3").unwrap();
+        db.flush().unwrap();
+        let s = db.stats();
+        assert_eq!(s.flushes, 2);
+        assert_eq!(s.flush_bytes, s.sstable_bytes);
+
+        db.compact().unwrap();
+        let s = db.stats();
+        assert_eq!(s.compactions, 1);
+        let on_disk: u64 = db
+            .sstables
+            .iter()
+            .map(|t| fs::metadata(t.path()).unwrap().len())
+            .sum();
+        assert_eq!(s.sstable_bytes, on_disk);
+        assert_eq!(s.compaction_bytes, on_disk);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

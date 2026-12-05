@@ -16,6 +16,7 @@ pub struct Wal {
     writer: BufWriter<File>,
     path: String,
     salt: u32,
+    written: u64,
 }
 
 impl Wal {
@@ -26,6 +27,7 @@ impl Wal {
             writer: BufWriter::new(file),
             path: path.to_string(),
             salt: 0,
+            written: 0,
         };
         if fresh {
             // a new (or replay-reset) log starts with the format header. A
@@ -49,6 +51,7 @@ impl Wal {
         self.salt = record::new_salt();
         self.writer
             .write_all(&record::header(WAL_MAGIC, self.salt))?;
+        self.written += HEADER_LEN;
         self.sync()
     }
 
@@ -66,6 +69,7 @@ impl Wal {
         let mut rec = Vec::new();
         record::encode(&mut rec, self.salt, key, value);
         self.writer.write_all(&rec)?;
+        self.written += rec.len() as u64;
         self.sync()
     }
 
@@ -141,6 +145,11 @@ impl Wal {
         }
 
         Ok(entries)
+    }
+
+    /// Bytes this handle has appended to the log, headers included.
+    pub fn bytes_written(&self) -> u64 {
+        self.written
     }
 
     // clear the wal after flushing to sstable

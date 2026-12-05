@@ -416,6 +416,44 @@ Correctness will be verified by Jepsen-style chaos testing: network partitions, 
 
 ---
 
+## Benchmarks
+
+Measured with the harness in [`src/bin/bench.rs`](src/bin/bench.rs). Workloads are seeded, so every run with the same flags issues the same keys and values in the same order. Reproduce any row:
+
+```bash
+cargo run --release --bin bench -- --ops 50000 --keys 10000 --value-size 100 --read-pct 95 --dist zipfian
+cargo run --release --bin bench -- --target redis --redis 127.0.0.1:6379   # same workload against Redis
+```
+
+Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One client, one request at a time, 10,000 keys of 100 bytes loaded first.
+
+| Workload | System | Throughput | Read p50 / p99 | Write p50 / p99 |
+|---|---|---|---|---|
+| 50% reads, uniform | youdaheDB (fsync every write) | 575 ops/s | 2.5 / 6.5 µs | 3.5 / 5.3 ms |
+| 50% reads, uniform | Redis, AOF `appendfsync always` | 522 ops/s | 363 / 709 µs | 3.5 / 6.3 ms |
+| 95% reads, zipfian | youdaheDB (fsync every write) | 5,435 ops/s | 1.2 / 3.2 µs | 3.3 / 6.0 ms |
+| 95% reads, zipfian | Redis, AOF `appendfsync always` | 2,800 ops/s | 175 / 360 µs | 3.5 / 4.4 ms |
+| 50% reads, uniform | Redis, AOF `appendfsync everysec` | 16,007 ops/s | 63 / 73 µs | 65 / 75 µs |
+
+**What these numbers mean, and don't:**
+
+- **Durable writes cost the same on both:** about 3.5 ms each, which is this disk's flush time. Neither system batches fsyncs across writes yet. That is #18 (group commit) and #70 (batch writes) here, and the reason single-writer load runs at about 275 writes/s.
+- **The read gap is mostly the network, not the engine.** youdaheDB runs embedded in the benchmark process. Redis answers over a loopback TCP connection, so every Redis read pays a round trip that youdaheDB doesn't. This compares an embedded library with a server; it is not a like-for-like engine comparison. That becomes possible once youdaheDB has its own server (#19).
+- **Everything here fits in memory.** 10,000 keys of 100 bytes never fill the 4 MiB memtable, so reads are an in-memory map lookup. With 1 KB values (10 MB, two flushes), reads that go to SSTables measured **90 µs p50 / 383 µs p99**, because each lookup opens the file. Block caching, bloom filters and a sparse index (#5, #6) are what fix that.
+- **Redis does things youdaheDB doesn't:** expiry, eviction, data types, replication, a network server. youdaheDB has none of those, and no compression.
+- **`everysec` is not a durability match.** It acknowledges before the fsync, so up to a second of acknowledged writes can be lost. It's in the table to show what fsync costs.
+
+**Amplification** (from `Engine::stats()`):
+
+| Workload | Write amplification | Space amplification |
+|---|---|---|
+| 100-byte values, no flush | 1.14x (WAL record and header overhead) | 2.26x: the WAL still holds every overwrite until the next flush |
+| 1 KB values, 2 flushes | 1.74x (each byte logged, then flushed once) | 1.24x after compaction |
+
+Compaction merges everything into one run, so write amplification will grow with dataset size until leveled compaction (#10) bounds it.
+
+---
+
 ## Status
 
 | Layer | State | Issue |
@@ -432,7 +470,7 @@ Correctness will be verified by Jepsen-style chaos testing: network partitions, 
 | Thread-safe `Engine` — share one instance across threads | ✅ built | [#15](https://github.com/Youdahe123/youdaheDB/issues/15) |
 | REPL — put / get / delete / scan / flush / compact | ✅ built | |
 | Consistent hash ring — 256 virtual nodes (not yet wired in) | ✅ built | |
-| Benchmarks with published numbers | 🔜 next | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
+| Benchmark harness — seeded workloads, latency percentiles, amplification, Redis comparison | ✅ built | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
 | MANIFEST, WAL rotation, bloom filters, block index, leveled compaction, frozen memtable | 🔜 M1 | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) [#9](https://github.com/Youdahe123/youdaheDB/issues/9) [#5](https://github.com/Youdahe123/youdaheDB/issues/5) [#6](https://github.com/Youdahe123/youdaheDB/issues/6) [#10](https://github.com/Youdahe123/youdaheDB/issues/10) [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
 | Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |

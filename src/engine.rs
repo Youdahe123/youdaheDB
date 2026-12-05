@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::lsm::LsmTree;
+use crate::lsm::{LsmTree, Stats};
 
 /// A shared database: concurrent readers, one exclusive writer.
 ///
@@ -183,6 +183,12 @@ impl Engine {
     /// Returns the current number of immutable disk tables.
     pub fn sstable_count(&self) -> io::Result<usize> {
         Ok(self.read()?.sstable_count())
+    }
+
+    /// Disk activity since open: bytes logged, flushed and compacted versus
+    /// bytes stored, for measuring write and space amplification.
+    pub fn stats(&self) -> io::Result<Stats> {
+        Ok(self.read()?.stats())
     }
 }
 
