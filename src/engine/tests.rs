@@ -426,7 +426,7 @@ fn qa_engine_open_refuses_mid_wal_corruption_and_leaves_dir_untouched() {
         db.put("c", "3").unwrap();
         db.put("d", "4").unwrap();
     }
-    let wal = dir.0.join("data.wal");
+    let wal = newest_wal(&dir.0);
     let mut bytes = fs::read(&wal).unwrap();
     // header(16) + record "b"/"2" is 18 bytes; flip a byte inside "c"'s key length
     bytes[16 + 18 + 5] ^= 0x01;
@@ -459,7 +459,7 @@ fn qa_engine_torn_tail_recovers_and_keeps_new_writes() {
             db.put(&format!("k{i}"), &format!("v{i}")).unwrap();
         }
     }
-    let wal = dir.0.join("data.wal");
+    let wal = newest_wal(&dir.0);
     let len = fs::metadata(&wal).unwrap().len();
     fs::OpenOptions::new()
         .write(true)
@@ -503,4 +503,128 @@ fn qa_engine_oversized_key_refused_and_engine_survives() {
     assert_eq!(db.get("after").unwrap(), Some("2".into()));
     let max = "m".repeat(crate::record::MAX_KEY_LEN);
     assert_eq!(db.get(&max).unwrap(), Some("edge".into()));
+}
+
+// ---- QA adversarial tests (issue #8) ----
+
+// (e) a WAL corrupt mid-log makes Engine::open fail, and the failed open must
+// not touch anything: not the multi-edit MANIFEST, not live or orphan ssts,
+// not a leftover MANIFEST.tmp. Second scenario adds a torn manifest tail
+// (an uncommitted last edit), which open must also leave alone when it fails.
+#[test]
+fn qa_failed_open_on_corrupt_wal_leaves_manifest_and_tables_untouched() {
+    for torn_manifest in [false, true] {
+        let dir = TestDir::new();
+        {
+            let db = dir.open();
+            db.put("a", "1").unwrap();
+            db.flush().unwrap();
+            db.put("z", "0").unwrap();
+            db.flush().unwrap();
+            db.compact().unwrap();
+            db.put("q", "9").unwrap();
+            db.flush().unwrap(); // manifest now holds several unsnapshotted edits
+            db.put("b", "2").unwrap();
+            db.put("c", "3").unwrap();
+            db.put("d", "4").unwrap();
+        }
+        let wal = newest_wal(&dir.0);
+        let mut bytes = fs::read(&wal).unwrap();
+        bytes[16 + 18 + 5] ^= 0x01; // inside "c", with "d" intact after it
+        fs::write(&wal, &bytes).unwrap();
+        fs::write(dir.0.join("sst-000077.sst"), b"orphan").unwrap();
+        fs::write(dir.0.join("MANIFEST.tmp"), b"half a rewrite").unwrap();
+        if torn_manifest {
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.0.join("MANIFEST"))
+                .unwrap();
+            std::io::Write::write_all(&mut f, &[0x07, 0, 0]).unwrap();
+        }
+        let before = qa_snapshot(&dir.0);
+        for attempt in 0..2 {
+            let err = Engine::open(dir.0.to_str().unwrap())
+                .err()
+                .expect("open must fail on mid-log wal corruption");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+            let after = qa_snapshot(&dir.0);
+            let changed: Vec<_> = before
+                .iter()
+                .filter(|f| !after.contains(f))
+                .map(|f| f.0.clone())
+                .collect();
+            assert_eq!(
+                after.len(),
+                before.len(),
+                "torn_manifest={torn_manifest} attempt {attempt}: files added/removed"
+            );
+            assert!(
+                changed.is_empty(),
+                "torn_manifest={torn_manifest} attempt {attempt}: failed open modified {changed:?}"
+            );
+        }
+    }
+}
+
+// the WAL segment the last open was writing to
+fn newest_wal(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut segments: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "log"))
+        .collect();
+    segments.sort();
+    segments.pop().expect("no wal segment")
+}
+
+// QA #9 (d): 4 concurrent writers cross many 4 KiB segment boundaries (one
+// also flushing now and then); after reopen every acked write is present.
+#[test]
+fn qa_concurrent_writers_across_segments_survive_reopen() {
+    let dir = TestDir::new();
+    let per = 500;
+    {
+        let db = std::sync::Arc::new(dir.open());
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let db = db.clone();
+                thread::spawn(move || {
+                    for i in 0..per {
+                        db.put(
+                            &format!("t{t}-{i:04}"),
+                            &format!("val-{t}-{i}-{}", "x".repeat(64)),
+                        )
+                        .unwrap();
+                        if t == 0 && i % 150 == 149 {
+                            db.flush().unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+    let db = dir.open();
+    for t in 0..4 {
+        for i in 0..per {
+            assert_eq!(
+                db.get(&format!("t{t}-{i:04}")).unwrap(),
+                Some(format!("val-{t}-{i}-{}", "x".repeat(64))),
+                "t{t} i{i} lost"
+            );
+        }
+    }
+    let segs = fs::read_dir(&dir.0)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "log")
+        })
+        .count();
+    eprintln!("qa concurrent: {segs} segments on disk after reopen");
 }

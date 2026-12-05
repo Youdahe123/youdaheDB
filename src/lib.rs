@@ -41,6 +41,7 @@
 mod engine;
 mod hash_ring;
 mod lsm;
+mod manifest;
 mod memtable;
 mod merge;
 mod record;
@@ -49,4 +50,5 @@ mod wal;
 
 pub use engine::{Engine, Scan};
 pub use hash_ring::{HashRing, RingError};
+pub use lsm::Stats;
 pub use record::{Corruption, Damage};
