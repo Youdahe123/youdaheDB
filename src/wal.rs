@@ -14,7 +14,6 @@ pub struct WalEntry {
 // append only log that writes every operation to disk before memory
 pub struct Wal {
     writer: BufWriter<File>,
-    path: String,
     salt: u32,
     written: u64,
 }
@@ -25,7 +24,6 @@ impl Wal {
         let fresh = file.metadata()?.len() == 0;
         let mut wal = Wal {
             writer: BufWriter::new(file),
-            path: path.to_string(),
             salt: 0,
             written: 0,
         };
@@ -45,7 +43,7 @@ impl Wal {
         Ok(wal)
     }
 
-    // every header gets a fresh salt, so records from before a clear() can't
+    // every header gets a fresh salt, so records from an older file can't
     // be mistaken for records of the new log
     fn write_header(&mut self) -> io::Result<()> {
         self.salt = record::new_salt();
@@ -90,7 +88,15 @@ impl Wal {
     //   would land behind the garbage and be unreachable on the next replay.
     // - intact records follow it: real corruption with acked data behind it.
     //   Refuse to open and leave the file untouched, so nothing is lost.
+    #[cfg(test)]
     pub fn replay(path: &str) -> io::Result<Vec<WalEntry>> {
+        Self::replay_segment(path, true)
+    }
+
+    /// Replays one log file. Only the newest segment can have been torn by a
+    /// crash: in an older one a torn tail or header means data written after
+    /// it, in later segments, sits behind damage, so it is an error.
+    pub fn replay_segment(path: &str, newest: bool) -> io::Result<Vec<WalEntry>> {
         let file = match OpenOptions::new().read(true).write(true).open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
@@ -109,6 +115,9 @@ impl Wal {
         if header[..magic_len] != WAL_MAGIC[..magic_len] && !zeroed {
             return Err(unknown(path));
         }
+        if (len < HEADER_LEN || zeroed) && !newest {
+            return Err(unknown(path));
+        }
         if len < HEADER_LEN || zeroed {
             // crashed while writing the header itself: no record was ever acked
             file.set_len(0)?;
@@ -119,6 +128,9 @@ impl Wal {
         // a full header that fails its crc is corruption, never a torn tail
         let salt = record::parse_header(file_path, &header, WAL_MAGIC)?;
         let (records, torn_at) = record::read_log(&file, file_path, salt, HEADER_LEN, len)?;
+        if let (Some(pos), false) = (torn_at, newest) {
+            return Err(Corruption::error(file_path, pos, Damage::Truncated));
+        }
         if let Some(pos) = torn_at {
             // cut it off, or new appends land behind the garbage and are
             // unreachable on the next replay
@@ -134,19 +146,6 @@ impl Wal {
     /// Bytes this handle has appended to the log, headers included.
     pub fn bytes_written(&self) -> u64 {
         self.written
-    }
-
-    // clear the wal after flushing to sstable
-    pub fn clear(&mut self) -> io::Result<()> {
-        let file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&self.path)?;
-        // the truncate is a durability-relevant write too: unsynced, power
-        // loss can bring back records that are already in an sstable
-        file.sync_all()?;
-        self.writer = BufWriter::new(file);
-        self.write_header()
     }
 }
 
@@ -220,22 +219,6 @@ mod tests {
         assert_eq!(entries[0].key, "a");
         assert_eq!(entries[2].value, Some("2".to_string()));
         assert_eq!(entries[3].value, None);
-
-        std::fs::remove_file(path).unwrap();
-    }
-
-    // clear() runs after a flush to sstable; the log must come back empty
-    #[test]
-    fn test_clear_empties_the_log() {
-        let path = "test_wal_clear.wal";
-        std::fs::remove_file(path).ok();
-
-        let mut wal = Wal::open(path).unwrap();
-        wal.put("key1", "value1").unwrap();
-        wal.clear().unwrap();
-        drop(wal);
-
-        assert_eq!(Wal::replay(path).unwrap().len(), 0);
 
         std::fs::remove_file(path).unwrap();
     }
@@ -548,32 +531,6 @@ mod tests {
         let e = Wal::replay(path).unwrap();
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].key, "k");
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn qa_clear_then_reopen_has_valid_header() {
-        let path = "qa_wal_clear.wal";
-        qa_build(path, 5);
-        let mut wal = Wal::open(path).unwrap();
-        wal.clear().unwrap();
-        drop(wal);
-        let bytes = std::fs::read(path).unwrap();
-        assert_eq!(
-            (bytes.len() as u64, &bytes[..8]),
-            (HEADER_LEN, &WAL_MAGIC[..])
-        );
-        assert_eq!(Wal::replay(path).unwrap().len(), 0);
-        let mut wal = Wal::open(path).unwrap();
-        wal.put("a", "1").unwrap();
-        wal.clear().unwrap();
-        wal.put("b", "2").unwrap();
-        drop(wal);
-        let bytes = std::fs::read(path).unwrap();
-        assert_eq!(&bytes[..8], &WAL_MAGIC);
-        let e = Wal::replay(path).unwrap();
-        assert_eq!(e.len(), 1);
-        assert_eq!(e[0].key, "b");
         std::fs::remove_file(path).unwrap();
     }
 

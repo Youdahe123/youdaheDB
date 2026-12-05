@@ -426,7 +426,7 @@ fn qa_engine_open_refuses_mid_wal_corruption_and_leaves_dir_untouched() {
         db.put("c", "3").unwrap();
         db.put("d", "4").unwrap();
     }
-    let wal = dir.0.join("data.wal");
+    let wal = newest_wal(&dir.0);
     let mut bytes = fs::read(&wal).unwrap();
     // header(16) + record "b"/"2" is 18 bytes; flip a byte inside "c"'s key length
     bytes[16 + 18 + 5] ^= 0x01;
@@ -459,7 +459,7 @@ fn qa_engine_torn_tail_recovers_and_keeps_new_writes() {
             db.put(&format!("k{i}"), &format!("v{i}")).unwrap();
         }
     }
-    let wal = dir.0.join("data.wal");
+    let wal = newest_wal(&dir.0);
     let len = fs::metadata(&wal).unwrap().len();
     fs::OpenOptions::new()
         .write(true)
@@ -528,7 +528,7 @@ fn qa_failed_open_on_corrupt_wal_leaves_manifest_and_tables_untouched() {
             db.put("c", "3").unwrap();
             db.put("d", "4").unwrap();
         }
-        let wal = dir.0.join("data.wal");
+        let wal = newest_wal(&dir.0);
         let mut bytes = fs::read(&wal).unwrap();
         bytes[16 + 18 + 5] ^= 0x01; // inside "c", with "d" intact after it
         fs::write(&wal, &bytes).unwrap();
@@ -564,4 +564,15 @@ fn qa_failed_open_on_corrupt_wal_leaves_manifest_and_tables_untouched() {
             );
         }
     }
+}
+
+// the WAL segment the last open was writing to
+fn newest_wal(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut segments: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "log"))
+        .collect();
+    segments.sort();
+    segments.pop().expect("no wal segment")
 }

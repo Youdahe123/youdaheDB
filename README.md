@@ -113,7 +113,7 @@ db> get user:1
 youdahe
 ```
 
-Recovery is silent: startup replays `data/data.wal` before the first prompt. Nothing was flushed to a data file. Nothing was gracefully shut down. The data came back because every write reached disk *before* it was ever acknowledged.
+Recovery is silent: startup replays the log segments in `data/` before the first prompt. Nothing was flushed to a data file. Nothing was gracefully shut down. The data came back because every write reached disk *before* it was ever acknowledged.
 
 That single guarantee is what the rest of the engine is built around.
 
@@ -473,7 +473,9 @@ Compaction merges everything into one run, so write amplification will grow with
 | REPL — put / get / delete / scan / flush / compact | ✅ built | |
 | Consistent hash ring — 256 virtual nodes (not yet wired in) | ✅ built | |
 | Benchmark harness — seeded workloads, latency percentiles, amplification, Redis comparison | ✅ built | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
-| MANIFEST, WAL rotation, bloom filters, block index, leveled compaction, frozen memtable | 🔜 M1 | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) [#9](https://github.com/Youdahe123/youdaheDB/issues/9) [#5](https://github.com/Youdahe123/youdaheDB/issues/5) [#6](https://github.com/Youdahe123/youdaheDB/issues/6) [#10](https://github.com/Youdahe123/youdaheDB/issues/10) [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
+| MANIFEST — durable live-table set, atomic flush and compaction commits | ✅ built | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) |
+| WAL rotation — numbered segments, deleted after a flush commits | ✅ built | [#9](https://github.com/Youdahe123/youdaheDB/issues/9) |
+| Bloom filters, block index, leveled compaction, frozen memtable | 🔜 M1 | [#5](https://github.com/Youdahe123/youdaheDB/issues/5) [#6](https://github.com/Youdahe123/youdaheDB/issues/6) [#10](https://github.com/Youdahe123/youdaheDB/issues/10) [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
 | Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 

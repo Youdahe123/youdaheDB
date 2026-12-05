@@ -28,12 +28,15 @@ const EDIT_KEY: &str = "edit";
 const MAX_EDITS: usize = 1000;
 
 /// One atomic change to the live set, written as text inside a checksummed
-/// record: `add 7;del 3,4,5;next 8`. `next` is always present.
+/// record: `add 7;del 3,4,5;next 8;log 4`. `next` is always present. `log`,
+/// when present, is the oldest WAL segment still needed: everything in older
+/// segments is now in a table (#9).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Edit {
     pub add: Vec<u64>,
     pub del: Vec<u64>,
     pub next: u64,
+    pub log: Option<u64>,
 }
 
 impl Edit {
@@ -47,6 +50,9 @@ impl Edit {
             parts.push(format!("del {}", list(&self.del)));
         }
         parts.push(format!("next {}", self.next));
+        if let Some(log) = self.log {
+            parts.push(format!("log {log}"));
+        }
         parts.join(";")
     }
 
@@ -69,6 +75,7 @@ impl Edit {
                 "add" => edit.add = args.split(',').map(num).collect::<Result<_, _>>()?,
                 "del" => edit.del = args.split(',').map(num).collect::<Result<_, _>>()?,
                 "next" => next = Some(num(args)?),
+                "log" => edit.log = Some(num(args)?),
                 _ => return Err(format!("unknown verb {verb:?}")),
             }
         }
@@ -82,6 +89,8 @@ impl Edit {
 pub struct Version {
     pub live: BTreeSet<u64>,
     pub next: u64,
+    /// oldest WAL segment still needed
+    pub log: u64,
 }
 
 impl Version {
@@ -104,6 +113,12 @@ impl Version {
             return Err(format!("next went backwards: {} -> {}", v.next, edit.next));
         }
         v.next = edit.next;
+        if let Some(log) = edit.log {
+            if log < v.log {
+                return Err(format!("log went backwards: {} -> {log}", v.log));
+            }
+            v.log = log;
+        }
         Ok(v)
     }
 
@@ -117,6 +132,7 @@ impl Version {
             add: self.live.iter().copied().collect(),
             del: vec![],
             next: self.next,
+            log: Some(self.log),
         }
     }
 }
@@ -330,6 +346,7 @@ mod tests {
         Version {
             live: live.iter().copied().collect(),
             next,
+            log: 0,
         }
     }
 
@@ -339,9 +356,16 @@ mod tests {
             add: vec![7],
             del: vec![3, 4, 5],
             next: 8,
+            log: None,
         };
         assert_eq!(e.encode(), "add 7;del 3,4,5;next 8");
         assert_eq!(Edit::parse(&e.encode()).unwrap(), e);
+        let with_log = Edit {
+            log: Some(4),
+            ..e.clone()
+        };
+        assert_eq!(with_log.encode(), "add 7;del 3,4,5;next 8;log 4");
+        assert_eq!(Edit::parse(&with_log.encode()).unwrap(), with_log);
         let only_next = Edit {
             next: 2,
             ..Edit::default()
@@ -352,7 +376,7 @@ mod tests {
     #[test]
     fn parser_rejects_anything_it_does_not_understand() {
         for text in [
-            "add 1;next 2;log 0",
+            "add 1;next 2;lsn 0",
             "add x;next 2",
             "add 1",
             "next 2;next 3",
@@ -398,6 +422,7 @@ mod tests {
                 add: vec![3],
                 del: vec![1, 2],
                 next: 4,
+                log: None,
             })
             .unwrap();
         assert_eq!(ok, version(&[3], 4));
@@ -407,13 +432,15 @@ mod tests {
                 add: vec![],
                 del: vec![1],
                 next: 3,
+                log: None,
             })
             .unwrap();
         assert!(gone
             .apply(&Edit {
                 add: vec![1],
                 del: vec![],
-                next: 3
+                next: 3,
+                log: None,
             })
             .is_err());
     }
@@ -438,6 +465,7 @@ mod tests {
             add: vec![2],
             del: vec![0, 1],
             next: 3,
+            log: None,
         })
         .unwrap();
         drop(m);
@@ -489,7 +517,7 @@ mod tests {
     fn unknown_verb_on_disk_refuses_to_open() {
         let dir = temp_dir();
         let mut bytes = record::header(MANIFEST_MAGIC, 5).to_vec();
-        record::encode(&mut bytes, 5, EDIT_KEY, Some("add 1;next 2;log 0"));
+        record::encode(&mut bytes, 5, EDIT_KEY, Some("add 1;next 2;lsn 0"));
         fs::write(dir.join(MANIFEST_NAME), &bytes).unwrap();
         assert!(Manifest::open(&dir).is_err());
         fs::remove_dir_all(&dir).unwrap();
@@ -528,6 +556,7 @@ mod tests {
             add: vec![1],
             del: vec![],
             next: 2,
+            log: None,
         };
         assert!(m.append(&edit).is_err(), "no appends behind garbage");
         m.repair_tail().unwrap();
