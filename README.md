@@ -429,26 +429,28 @@ Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One c
 
 | Workload | System | Throughput | Read p50 / p99 | Write p50 / p99 |
 |---|---|---|---|---|
-| 50% reads, uniform | youdaheDB (fsync every write) | 575 ops/s | 2.5 / 6.5 µs | 3.5 / 5.3 ms |
-| 50% reads, uniform | Redis, AOF `appendfsync always` | 522 ops/s | 363 / 709 µs | 3.5 / 6.3 ms |
-| 95% reads, zipfian | youdaheDB (fsync every write) | 5,435 ops/s | 1.2 / 3.2 µs | 3.3 / 6.0 ms |
-| 95% reads, zipfian | Redis, AOF `appendfsync always` | 2,800 ops/s | 175 / 360 µs | 3.5 / 4.4 ms |
-| 50% reads, uniform | Redis, AOF `appendfsync everysec` | 16,007 ops/s | 63 / 73 µs | 65 / 75 µs |
+| 50% reads, uniform | youdaheDB (fsync every write) | 610 ops/s | 2.5 / 8.1 µs | 3.0 / 5.0 ms |
+| 50% reads, uniform | Redis, AOF `appendfsync always` | 441 ops/s | 242 / 683 µs | 3.8 / 15.0 ms |
+| 95% reads, zipfian | youdaheDB (fsync every write) | 6,254 ops/s | 1.5 / 3.8 µs | 3.0 / 5.0 ms |
+| 95% reads, zipfian | Redis, AOF `appendfsync always` | 2,740 ops/s | 131 / 331 µs | 4.1 / 11.1 ms |
+| 100% reads, uniform | Redis, AOF `appendfsync always` | 14,999 ops/s | 64 / 151 µs | — |
+| 50% reads, uniform | Redis, AOF `appendfsync everysec` | 15,914 ops/s | 63 / 74 µs | 65 / 77 µs |
 
 **What these numbers mean, and don't:**
 
-- **Durable writes cost the same on both:** about 3.5 ms each, which is this disk's flush time. Neither system batches fsyncs across writes yet. That is #18 (group commit) and #70 (batch writes) here, and the reason single-writer load runs at about 275 writes/s.
-- **The read gap is mostly the network, not the engine.** youdaheDB runs embedded in the benchmark process. Redis answers over a loopback TCP connection, so every Redis read pays a round trip that youdaheDB doesn't. This compares an embedded library with a server; it is not a like-for-like engine comparison. That becomes possible once youdaheDB has its own server (#19).
-- **Everything here fits in memory.** 10,000 keys of 100 bytes never fill the 4 MiB memtable, so reads are an in-memory map lookup. With 1 KB values (10 MB, two flushes), reads that go to SSTables measured **90 µs p50 / 383 µs p99**, because each lookup opens the file. Block caching, bloom filters and a sparse index (#5, #6) are what fix that.
+- **One client, so no batching shows up.** Every durable write costs about 3–4 ms on this disk, which is its flush time. youdaheDB fsyncs inside its write lock on every put. Redis with `appendfsync always` fsyncs once per event-loop pass, covering every client's writes in that pass, so with many clients Redis would pull ahead on writes. youdaheDB gets the same trick in #18 (group commit) and #70 (batch writes). Until then a single writer loads at about 270 writes/s.
+- **The read gap has two parts.** The loopback round trip is about 63 µs: that's Redis's read latency with no writes in the mix (the 100%-reads row) or with `everysec`. The rest, up to 242 µs, shows up only when fsyncs are frequent. It grows with the write share, so it is tied to Redis waiting on its fsyncs, not to lookup speed. youdaheDB runs embedded in the benchmark process and pays neither cost. The `always` rows' throughput gap comes from that. So this compares an embedded library with a server; a like-for-like comparison waits for youdaheDB's own server (#19).
+- **Everything here fits in memory.** 10,000 keys of 100 bytes never fill the 4 MiB memtable, so reads are an in-memory map lookup. With 1 KB values (10 MB, two flushes), reads that go to SSTables measured **96 µs p50 / 373 µs p99**, because each lookup opens the file. Block caching, bloom filters and a sparse index (#5, #6) are what fix that.
 - **Redis does things youdaheDB doesn't:** expiry, eviction, data types, replication, a network server. youdaheDB has none of those, and no compression.
 - **`everysec` is not a durability match.** It acknowledges before the fsync, so up to a second of acknowledged writes can be lost. It's in the table to show what fsync costs.
+- **Zipfian follows YCSB:** ranks drawn over YCSB's 10^10 item space, then hashed into the keyspace (`ScrambledZipfianGenerator`). Keys, operation choice and values come from separate seeded streams, so changing the value size or read ratio doesn't change which keys are touched.
 
 **Amplification** (from `Engine::stats()`):
 
 | Workload | Write amplification | Space amplification |
 |---|---|---|
-| 100-byte values, no flush | 1.14x (WAL record and header overhead) | 2.26x: the WAL still holds every overwrite until the next flush |
-| 1 KB values, 2 flushes | 1.74x (each byte logged, then flushed once) | 1.24x after compaction |
+| 100-byte values, no flush | 1.14x (WAL record and header overhead) | 2.28x: the WAL holds every overwrite until the next flush |
+| 1 KB values, 2 flushes | 1.73x during the run, 2.45x counting a final full compaction | 1.24x |
 
 Compaction merges everything into one run, so write amplification will grow with dataset size until leveled compaction (#10) bounds it.
 

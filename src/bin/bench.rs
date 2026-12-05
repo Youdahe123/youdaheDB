@@ -105,9 +105,10 @@ impl Rng {
     }
 }
 
-/// YCSB's zipfian generator (Gray et al., "Quickly generating billion-record
-/// synthetic databases"), theta 0.99, with ranks scrambled by a hash so the hot
-/// keys are spread across the keyspace instead of clustered at its start.
+/// YCSB's ScrambledZipfianGenerator: zipfian ranks (Gray et al., "Quickly
+/// generating billion-record synthetic databases", theta 0.99) drawn over
+/// YCSB's fixed 10^10 item space, then hashed into the keyspace, so the hot keys
+/// are spread out and the skew matches YCSB's for any key count.
 struct Zipfian {
     n: u64,
     theta: f64,
@@ -117,17 +118,20 @@ struct Zipfian {
 }
 
 impl Zipfian {
-    fn new(n: u64) -> Self {
+    // YCSB's precomputed zeta(10^10, 0.99), ScrambledZipfianGenerator.ZETAN
+    const ITEMS: u64 = 10_000_000_000;
+    const ZETAN: f64 = 26.469_028_201_783_02;
+
+    fn new(keys: u64) -> Self {
         let theta = 0.99;
-        let zeta = |n: u64| (1..=n).map(|i| 1.0 / (i as f64).powf(theta)).sum::<f64>();
-        let zetan = zeta(n);
-        let zeta2 = zeta(2);
+        let zeta2 = 1.0 + 0.5f64.powf(theta);
+        let n = Self::ITEMS;
         Zipfian {
-            n,
+            n: keys,
             theta,
             alpha: 1.0 / (1.0 - theta),
-            zetan,
-            eta: (1.0 - (2.0 / n as f64).powf(1.0 - theta)) / (1.0 - zeta2 / zetan),
+            zetan: Self::ZETAN,
+            eta: (1.0 - (2.0 / n as f64).powf(1.0 - theta)) / (1.0 - zeta2 / Self::ZETAN),
         }
     }
 
@@ -139,9 +143,9 @@ impl Zipfian {
         } else if uz < 1.0 + 0.5f64.powf(self.theta) {
             1
         } else {
-            ((self.n as f64) * (self.eta * u - self.eta + 1.0).powf(self.alpha)) as u64
+            ((Self::ITEMS as f64) * (self.eta * u - self.eta + 1.0).powf(self.alpha)) as u64
         };
-        fnv(rank.min(self.n - 1)) % self.n
+        fnv(rank) % self.n
     }
 }
 
@@ -312,12 +316,16 @@ fn main() -> io::Result<()> {
         (Box::new(db.clone()), Some((db, dir)))
     };
 
-    let mut rng = Rng(c.seed);
+    // one stream per role, so changing the value size or read ratio never
+    // changes which keys are touched
+    let mut keys = Rng(c.seed);
+    let mut ops = Rng(c.seed ^ 0x6F70_7300);
+    let mut vals = Rng(c.seed ^ 0x7661_6C00);
 
     // load: every key once, in order, so reads in the run phase always hit
     let start = Instant::now();
     for i in 0..c.keys as u64 {
-        let v = value(&mut rng, c.value_size);
+        let v = value(&mut vals, c.value_size);
         store.put(&key(i), &v)?;
     }
     let load = start.elapsed().as_secs_f64();
@@ -334,16 +342,16 @@ fn main() -> io::Result<()> {
     let start = Instant::now();
     for _ in 0..c.ops {
         let k = key(match &zipf {
-            Some(z) => z.sample(&mut rng),
-            None => rng.below(c.keys as u64),
+            Some(z) => z.sample(&mut keys),
+            None => keys.below(c.keys as u64),
         });
-        if rng.below(100) < c.read_pct {
+        if ops.below(100) < c.read_pct {
             let t = Instant::now();
             let found = store.get(&k)?;
             reads.push(t.elapsed().as_nanos() as u64);
             misses += found.is_none() as usize;
         } else {
-            let v = value(&mut rng, c.value_size);
+            let v = value(&mut vals, c.value_size);
             let t = Instant::now();
             store.put(&k, &v)?;
             writes.push(t.elapsed().as_nanos() as u64);
@@ -378,6 +386,12 @@ fn main() -> io::Result<()> {
         let before = dir_size(&dir)?;
         db.compact()?;
         let after = dir_size(&dir)?;
+        let s = db.stats()?;
+        println!(
+            "          {:.2}x counting a final full compaction ({} compacted)",
+            s.write_amplification(),
+            s.compaction_bytes
+        );
         println!(
             "  space:  {:.2}x before compaction ({before} bytes on disk), {:.2}x after ({after} bytes), live data {live} bytes",
             before as f64 / live as f64,
@@ -417,8 +431,21 @@ mod tests {
         }
         counts.sort_unstable_by(|a, b| b.cmp(a));
         let top10: u32 = counts[..10].iter().sum();
-        // uniform would put ~1% in the top 10 keys; zipfian puts far more
-        assert!(top10 > 25_000, "top 10 keys got {top10} of 100000");
+        // uniform would put ~1% in the top 10 keys; YCSB's zipfian puts ~10%+
+        assert!(top10 > 8_000, "top 10 keys got {top10} of 100000");
         assert!(counts.iter().filter(|&&c| c > 0).count() > 500);
+    }
+
+    // the key sequence depends only on the seed, never on the value size
+    #[test]
+    fn key_stream_is_independent_of_other_flags() {
+        let z = Zipfian::new(1000);
+        let mut a = Rng(3);
+        let mut b = Rng(3);
+        let mut vals = Rng(3 ^ 0x7661_6C00);
+        for _ in 0..100 {
+            let _ = value(&mut vals, 4096); // another stream, consumed heavily
+            assert_eq!(z.sample(&mut a), z.sample(&mut b));
+        }
     }
 }
