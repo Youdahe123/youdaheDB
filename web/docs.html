@@ -22,7 +22,7 @@
   }catch(e){}
 })();
 </script>
-<link rel="stylesheet" href="app.css?v=20260920">
+<link rel="stylesheet" href="app.css?v=20261205">
 <style>
 .page{display:grid;grid-template-columns:216px minmax(0,1fr);gap:48px;padding:38px 0 90px}
 .toc{position:sticky;top:82px;align-self:start;max-height:calc(100vh - 110px);overflow-y:auto}
@@ -127,8 +127,9 @@ h1.big{font-size:36px;margin-bottom:12px}
 
     <section id="architecture">
       <h2>Architecture</h2>
-      <p>youdaheDB is a distributed SQL database built bottom-up. Every layer sits on the one below and
-        nothing is started before its foundation runs end to end.</p>
+      <p>youdaheDB is being built bottom-up into a distributed SQL database. Every layer sits on the one
+        below and nothing is started before its foundation runs end to end. Today the storage engine is
+        built and tested; the layers above it are designed, and the diagram shows the target.</p>
       <div class="code"><div class="bar"><span>layers</span></div>
 <pre>            <span class="f">┌──────────────────────────────────────┐</span>
   clients   <span class="f">│</span>  psql · JDBC · psycopg · any ORM     <span class="f">│</span>
@@ -155,10 +156,10 @@ h1.big{font-size:36px;margin-bottom:12px}
     </section>
 
     <section id="storage">
-      <h2>Storage engine</h2>
+      <h2>Storage engine <span class="pill status built">Built</span></h2>
       <p>A log-structured merge tree. Writes are sequential appends, never random writes.</p>
       <h3>Write-ahead log</h3>
-      <p>Every mutation is appended to <code>data.wal</code> and <code>fsync</code>ed before it is
+      <p>Every mutation is appended to the current log segment (<code>data/wal-NNNNNN.log</code>, rotated at 1 MiB) and <code>fsync</code>ed before it is
         acknowledged. On startup the log is replayed to rebuild the memtable, so a process killed with
         <code>SIGKILL</code> loses nothing that was acknowledged.</p>
       <h3>Memtable</h3>
@@ -172,20 +173,21 @@ h1.big{font-size:36px;margin-bottom:12px}
         <li><code>NotFound</code> — not in this layer; continue to the next one</li>
       </ul>
       <h3>SSTables</h3>
-      <p>Immutable sorted files produced by flushing a memtable. Each carries a sparse index over ~4KB
-        blocks and a bloom filter in its footer, so a lookup binary-searches the index, reads exactly one
-        block, and often skips the file entirely without any disk I/O at all.</p>
+      <p>Immutable sorted files produced by flushing a memtable. Today each holds a full in-memory index of
+        its keys, so a lookup binary-searches the index and reads one record. <span class="pill status designed">Designed</span>Next, a sparse index
+        over ~4KB blocks (#6) and a bloom filter in the footer (#5), so a lookup reads exactly one block
+        and often skips the file entirely without any disk I/O at all.</p>
       <div class="rule"><b>The bloom filter hash must be stable across process restarts.</b> Rust's
         default <code>HashMap</code> hasher is seeded per process — a filter written today would reject
         keys it actually contains when reloaded tomorrow. That is silent data loss on read.</div>
-      <h3>MANIFEST</h3>
-      <p>An append-only log of which SSTables are live. Startup reads the manifest, not a directory
+      <h3>MANIFEST <span class="pill status designed">Designed</span></h3>
+      <p>Planned in #8: an append-only log of which SSTables are live. Startup will read the manifest, not a directory
         listing, so a half-written file from a crashed flush is simply garbage with no manifest record —
         which makes crash cleanup trivial rather than a heuristic.</p>
     </section>
 
     <section id="paths">
-      <h2>Read &amp; write paths</h2>
+      <h2>Read &amp; write paths <span class="pill status built">Built</span></h2>
       <p>Two orderings carry the entire correctness argument for the engine.</p>
       <h3>Write path</h3>
       <div class="code"><div class="bar"><span>order matters</span></div>
@@ -213,22 +215,22 @@ h1.big{font-size:36px;margin-bottom:12px}
 <pre>memtable      → Found  <span class="c">→ return</span>
               → Deleted <span class="c">→ return absent, STOP</span>
               → NotFound
-sst-0003      → bloom says "definitely not" <span class="c">→ skip, no disk I/O</span>
-sst-0002      → key outside [min_key, max_key] <span class="c">→ skip</span>
+sst-0003      → bloom says "definitely not" <span class="c">→ skip, no disk I/O (planned, #5)</span>
+sst-0002      → key outside [min_key, max_key] <span class="c">→ skip (planned)</span>
 sst-0001      → Found <span class="c">→ return</span>
               <span class="c">exhausted → not found</span></pre>
       </div>
     </section>
 
     <section id="compaction">
-      <h2>Compaction</h2>
+      <h2>Compaction <span class="pill status built">Built</span></h2>
       <p>Flushes accumulate SSTables. Every one of them has to be consulted on a read miss, so reads get
         slower over time while superseded values and tombstones are never reclaimed. Compaction k-way
         merges runs, keeps the newest version of each key, and drops what is dead.</p>
       <div class="rule"><b>A tombstone can only be dropped once no older run can still hold that key.</b>
         Drop it while an older file still has the value and the delete is undone — the old value comes
-        back on the next read. Merging everything into one run satisfies this trivially; partial
-        (leveled) compaction has to check what is below first.</div>
+        back on the next read. Merging everything into one run, which is what ships today, satisfies
+        this trivially; partial (leveled) compaction, planned in #10, has to check what is below first.</div>
       <p>The merge iterator that compaction needs is the same one that powers <code>scan</code> — a
         priority queue over one cursor per layer, yielding the smallest key, newer layers shadowing older.
         It is built once and used for both, which is why it is sequenced before compaction.</p>
@@ -237,7 +239,7 @@ sst-0001      → Found <span class="c">→ return</span>
     </section>
 
     <section id="raft">
-      <h2>Raft consensus</h2>
+      <h2>Raft consensus <span class="pill status designed">Designed</span></h2>
       <p>Replication for fault tolerance. Each range is an independent Raft group of three replicas, so
         losing a node costs availability for nothing as long as a quorum survives.</p>
       <ul>
@@ -255,7 +257,7 @@ sst-0001      → Found <span class="c">→ return</span>
     </section>
 
     <section id="sharding">
-      <h2>Ranges &amp; sharding</h2>
+      <h2>Ranges &amp; sharding <span class="pill status designed">Designed</span></h2>
       <p>Sharding is about capacity; Raft is about durability. They are orthogonal.</p>
       <p>The keyspace is split into contiguous <b>ranges</b>, placed on a consistent hash ring with virtual
         nodes. A router maps a key to its range; the range's <b>leaseholder</b> serves reads without a Raft
@@ -265,7 +267,7 @@ sst-0001      → Found <span class="c">→ return</span>
     </section>
 
     <section id="txn">
-      <h2>Transactions</h2>
+      <h2>Transactions <span class="pill status designed">Designed</span></h2>
       <p>ACID across shards, built on multi-version concurrency control.</p>
       <ul>
         <li><b>MVCC</b> re-encodes keys as <code>(user_key, timestamp)</code>. This touches the SSTable
@@ -280,7 +282,7 @@ sst-0001      → Found <span class="c">→ return</span>
     </section>
 
     <section id="sql">
-      <h2>SQL layer</h2>
+      <h2>SQL layer <span class="pill status designed">Designed</span></h2>
       <p>A parser and AST, a cost-based planner with <code>EXPLAIN</code>, and the PostgreSQL wire
         protocol. The wire protocol is deliberately sequenced <em>before</em> the optimizer.</p>
       <div class="rule"><b>Compatibility is the leverage.</b> The moment the Postgres wire protocol lands,
@@ -302,7 +304,7 @@ Index Scan using users_pkey on users  <span class="c">(cost=0.00..8.50 rows=5 wi
     </section>
 
     <section id="api">
-      <h2>HTTP API</h2>
+      <h2>HTTP API <span class="pill status designed">Designed</span></h2>
       <p>The contract shared by the console and the CLI, versioned under <code>/api/v1</code>. Both clients
         probe <code>/api/v1/health</code> and fall back to equivalent sample data when nothing answers,
         so the whole surface is usable before the server exists. Full schemas live in
@@ -332,7 +334,7 @@ Index Scan using users_pkey on users  <span class="c">(cost=0.00..8.50 rows=5 wi
     </section>
 
     <section id="cli">
-      <h2>CLI reference</h2>
+      <h2>CLI reference <span class="pill status designed">Prototype</span></h2>
       <p><code>youdahedb</code> is a <code>psql</code> workalike. The meta-commands are identical to the
         ones in the console's SQL shell — learn them once.</p>
       <table style="margin-top:16px">
@@ -371,7 +373,7 @@ Index Scan using users_pkey on users  <span class="c">(cost=0.00..8.50 rows=5 wi
     </section>
 
     <section id="protocol">
-      <h2>Wire protocol</h2>
+      <h2>Wire protocol <span class="pill status designed">Designed</span></h2>
       <p>The native protocol is length-prefixed binary, covering <code>GET</code>, <code>PUT</code>,
         <code>DELETE</code>, <code>SCAN</code> and <code>PING</code>, one connection per client.</p>
       <div class="rule"><b>Versioned from the first byte.</b> Retrofitting a version field after clients

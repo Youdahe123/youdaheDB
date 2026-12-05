@@ -7,8 +7,8 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>youdaheDB — a distributed SQL database</title>
-<meta name="description" content="A distributed SQL database with an LSM storage engine, Raft replication and the PostgreSQL wire protocol. Written from scratch in Rust with zero dependencies.">
+<title>youdaheDB — a database built from scratch in Rust</title>
+<meta name="description" content="A crash-safe LSM storage engine written from scratch in Rust with zero dependencies, on its way to a distributed SQL database with Raft replication and the PostgreSQL wire protocol.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -23,7 +23,7 @@
   }catch(e){}
 })();
 </script>
-<link rel="stylesheet" href="app.css?v=20260920">
+<link rel="stylesheet" href="app.css?v=20261205">
 <style>
 .hero{padding:70px 0 34px;text-align:center;max-width:840px;margin:0 auto}
 .hero h1{font-size:52px;line-height:1.06;margin-bottom:22px}
@@ -238,7 +238,7 @@ a.cell:hover .go{color:var(--t0)}
   <section class="hero">
     <h1>The database that shows<br><em>you its work.</em></h1>
     <p class="lede plain">A database built from scratch in Rust. Every diagram on this page is
-      live — click one and watch your data actually move through it.</p>
+      interactive — click one and watch the path your data takes through it.</p>
     <div class="cta">
       <a class="btn primary" href="access.html?next=start.html">Get started</a>
       <a class="btn" href="access.html?next=console.html">Open the console</a>
@@ -254,7 +254,7 @@ a.cell:hover .go{color:var(--t0)}
     <h2>What happens when you save something</h2>
     <p class="lede plain">Before a save counts as done, it is written down somewhere safe. So if the
       power goes out one second later, nothing is lost.</p>
-    <p class="cue">Press an action below and watch the path it takes.</p>
+    <p class="cue">Press an action below and watch the path it takes. The bloom filters and L0–L3 levels show the design; today's engine checks one flat list of SSTables (<a href="https://github.com/Youdahe123/youdaheDB/issues/5" target="_blank" rel="noopener">#5</a>, <a href="https://github.com/Youdahe123/youdaheDB/issues/10" target="_blank" rel="noopener">#10</a>).</p>
   </section>
 
   <section class="engine">
@@ -281,22 +281,22 @@ a.cell:hover .go{color:var(--t0)}
   <section class="sec">
     <div class="grid g3 feat">
       <div class="cell"><div class="n">01</div><h3>Nothing gets lost</h3>
-        <p>Kill it mid-write and restart. Everything you saved comes back, because it was written to
+        <p><span class="pill status built">Built</span>Kill it mid-write and restart. Everything you saved comes back, because it was written to
            disk before you were told it succeeded.</p></div>
       <div class="cell"><div class="n">02</div><h3>Files are never edited</h3>
-        <p>Once a file is written it is never changed again. Cleaning up means merging old files
+        <p><span class="pill status built">Built</span>Once a file is written it is never changed again. Cleaning up means merging old files
            into a new one and swapping it in.</p></div>
-      <div class="cell"><div class="n">03</div><h3>It avoids pointless work</h3>
-        <p>Before reading a file it asks a tiny in-memory check that can say "definitely not in
-           here" — so looking for something that isn't there is nearly free.</p></div>
-      <div class="cell"><div class="n">04</div><h3>It survives a dead machine</h3>
-        <p>Every slice of your data lives on three machines. Lose one and the others keep answering
+      <div class="cell"><div class="n">03</div><h3>It will avoid pointless work</h3>
+        <p><span class="pill status designed">Designed</span>Before reading a file it will ask a tiny in-memory check that can say "definitely not in
+           here" — so looking for something that isn't there will be nearly free.</p></div>
+      <div class="cell"><div class="n">04</div><h3>It will survive a dead machine</h3>
+        <p><span class="pill status designed">Designed</span>Every slice of your data will live on three machines. Lose one and the others keep answering
            without anyone noticing.</p></div>
-      <div class="cell"><div class="n">05</div><h3>It grows on its own</h3>
-        <p>Data is split into chunks spread across machines. As a chunk fills up it splits in two,
+      <div class="cell"><div class="n">05</div><h3>It will grow on its own</h3>
+        <p><span class="pill status designed">Designed</span>Data will be split into chunks spread across machines. As a chunk fills up it splits in two,
            with nothing to rewrite and no downtime.</p></div>
-      <div class="cell"><div class="n">06</div><h3>It works with tools you have</h3>
-        <p>It speaks Postgres, so <code>psql</code>, your ORM and your existing app connect without
+      <div class="cell"><div class="n">06</div><h3>It will work with tools you have</h3>
+        <p><span class="pill status designed">Designed</span>It will speak Postgres, so <code>psql</code>, your ORM and your existing app can connect without
            changing a line of code.</p></div>
     </div>
     <details class="more"><summary>The technical version</summary><div class="more-in">
@@ -304,10 +304,13 @@ a.cell:hover .go{color:var(--t0)}
         it is acknowledged, then inserted into a sorted in-memory <b>memtable</b>. A full memtable is
         flushed to an immutable <b>SSTable</b>; <b>compaction</b> merges those runs, keeps the newest
         version of each key and drops tombstones, writing to a temp file and renaming into place.</p>
-      <p>Reads check the memtable first, then SSTables newest-first, consulting a <b>bloom filter</b>
-        per file to skip whole files without a disk seek. Each key range is its own <b>Raft</b> group
-        of three replicas, placed by <b>consistent hashing with virtual nodes</b>, and ranges split
-        and merge as they grow. The client protocol is the <b>PostgreSQL wire protocol</b>.</p>
+      <p>Reads check the memtable first, then SSTables newest-first. Every record carries a checksum,
+        so corruption on disk is reported instead of returned. A crash test kills the engine mid-write
+        in a loop and checks every acknowledged write comes back.</p>
+      <p><b>Designed, not built yet:</b> a <b>bloom filter</b> per file to skip whole files without a
+        disk seek; each key range its own <b>Raft</b> group of three replicas, placed by
+        <b>consistent hashing with virtual nodes</b> (the hash ring itself is written and tested), with
+        ranges that split and merge as they grow; and the <b>PostgreSQL wire protocol</b> for clients.</p>
     </div></details>
   </section>
 
@@ -353,20 +356,20 @@ a.cell:hover .go{color:var(--t0)}
   <section class="sec">
     <div class="kicker">The reasoning</div>
     <h2>Why split it into pieces</h2>
-    <p class="lede plain">Adding data and searching data want opposite things. Keeping them apart is
-      the whole trick.</p>
+    <p class="lede plain"><span class="pill status designed">Designed</span>Adding data and searching data
+      want opposite things. Keeping them apart is the whole trick. None of this is built yet; it is the plan.</p>
     <div class="grid g2 feat">
       <div class="cell"><div class="n">01</div><h3>Updating shouldn't slow down searching</h3>
         <p>If a huge update writes straight into the thing answering searches, searches get slow. So updates
-           go into a queue, and the search side picks them up when it has room.</p></div>
+           will go into a queue, and the search side will pick them up when it has room.</p></div>
       <div class="cell"><div class="n">02</div><h3>Swap the AI model without downtime</h3>
-        <p>Old and new versions sit side by side instead of overwriting. Switching is just pointing at the
-           new one — and undoing it is pointing back.</p></div>
+        <p>Old and new versions will sit side by side instead of overwriting. Switching will be just pointing at
+           the new one — and undoing it is pointing back.</p></div>
       <div class="cell"><div class="n">03</div><h3>Leave out what you don't need</h3>
         <p>A search result showing up a second late is fine; it doesn't need a bank's guarantees. Skipping
            the features it never uses is exactly what makes it fast.</p></div>
       <div class="cell"><div class="n">04</div><h3>Only pay for the fast storage you use</h3>
-        <p>Everything is kept on cheap disk. Only the part people actually search gets copied onto the
+        <p>Everything will be kept on cheap disk. Only the part people actually search gets copied onto the
            expensive fast storage.</p></div>
     </div>
   </section>
@@ -466,12 +469,13 @@ a.cell:hover .go{color:var(--t0)}
   <section class="sec">
     <div class="kicker">Using it</div>
     <h2>Connecting to it</h2>
-    <p class="lede plain">Four ways in: the shell you already use, a command line, a Rust library
-      you can drop into your own program, and a console right in the browser.</p>
+    <p class="lede plain">Today the engine is a Rust library you drop into your own program, plus a
+      shell to poke at it. The network server, a <code>psql</code>-style command line and Postgres
+      compatibility are designed and next on the roadmap.</p>
     <div class="split">
       <div class="code">
-        <div class="bar"><span>shell</span><span class="copy" data-copy="youdahedb -c &quot;select id, email from users limit 5&quot;">copy</span></div>
-<pre><span class="c"># start a node</span>
+        <div class="bar"><span>shell — designed, not built yet</span><span class="copy" data-copy="youdahedb -c &quot;select id, email from users limit 5&quot;">copy</span></div>
+<pre><span class="c"># planned: start a node (#19)</span>
 <span class="k">$</span> youdahedb-server --dir ./data --port 6380
 
 <span class="c"># connect — psql muscle memory works</span>
@@ -484,17 +488,18 @@ youdahedb=# <span class="k">select</span> id, email <span class="k">from</span> 
 <span class="k">$</span> echo <span class="s">"select 1"</span> | youdahedb</pre>
       </div>
       <div class="code">
-        <div class="bar"><span>embedded — rust</span><span class="copy" data-copy="let mut db = LsmTree::open(&quot;./data&quot;)?;">copy</span></div>
-<pre><span class="k">use</span> youdahedb::LsmTree;
+        <div class="bar"><span>embedded — rust · built</span><span class="copy" data-copy="let db = Engine::open(&quot;./data&quot;)?;">copy</span></div>
+<pre><span class="k">use</span> youdaheDB::Engine;
 
-<span class="k">let mut</span> db = LsmTree::open(<span class="s">"./data"</span>)?;
+<span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
 
 db.put(<span class="s">"user:1"</span>, <span class="s">"youdahe"</span>)?;
-<span class="k">let</span> v = db.get(<span class="s">"user:1"</span>)?;
+<span class="k">let</span> v = db.get(<span class="s">"user:1"</span>)?; <span class="c">// Some("youdahe")</span>
 db.delete(<span class="s">"user:1"</span>)?;
 
 <span class="c">// sorted iteration across memtable + every SSTable</span>
-<span class="k">for</span> (k, v) <span class="k">in</span> db.scan(<span class="s">"user:"</span>..<span class="s">"user;"</span>) {
+<span class="k">for</span> entry <span class="k">in</span> db.scan_prefix(<span class="s">"user:"</span>)?.iter()? {
+    <span class="k">let</span> (k, v) = entry?;
     <span class="f">println!</span>(<span class="s">"{k} = {v}"</span>);
 }</pre>
       </div>
@@ -508,29 +513,29 @@ db.delete(<span class="s">"user:1"</span>)?;
     <p class="lede plain">No libraries. Not one. Every piece is hand-written here, because the point
       is to understand how a database works — and you can't learn that from someone else's code.</p>
     <details class="more"><summary>The technical version</summary><div class="more-in">
-      <p>Every B-tree, hash, file format, protocol parser and thread pool is implemented in this
-        repository. <code>Cargo.toml</code> has an empty <code>[dependencies]</code> section and it
+      <p>Every file format, checksum, hash ring and merge iterator is implemented in this
+        repository, and so will the protocol parser and consensus be. <code>Cargo.toml</code> has an empty <code>[dependencies]</code> section and it
         stays that way.</p>
     </div></details>
     <div>
       <div class="claim"><span class="v">0 crates</span>
         <span class="t">The Rust standard library and nothing else — in the database <b>and</b> its tests.</span></div>
       <div class="claim"><span class="v">1 binary</span>
-        <span class="t">The console ships <b>inside</b> the server. No asset directory, no build step, no node_modules.</span></div>
+        <span class="t"><span class="pill status designed">Designed</span>The console will ship <b>inside</b> the server. No asset directory, no build step, no node_modules.</span></div>
       <div class="claim"><span class="v">3 replicas</span>
-        <span class="t">Per range, each its own Raft group — so <b>sharding and replication stay orthogonal</b>.</span></div>
+        <span class="t"><span class="pill status designed">Designed</span>Per range, each its own Raft group — so <b>sharding and replication stay orthogonal</b>.</span></div>
       <div class="claim" style="border-bottom:0"><span class="v">2 orderings</span>
-        <span class="t">WAL durable before memory mutates; SSTable durable before the log clears. <b>That is the whole correctness argument.</b></span></div>
+        <span class="t"><span class="pill status built">Built</span>WAL durable before memory mutates; SSTable durable before the log clears. <b>That is the whole correctness argument.</b></span></div>
     </div>
   </section>
 
 
   <section class="sec" style="border-bottom:0;text-align:center;padding:56px 0 40px">
-    <h2>Try it in the browser</h2>
-    <p class="lede" style="margin:12px auto 24px">The console runs a full SQL shell, schema browser,
-      cluster view and live storage internals — no install.</p>
+    <h2>See where it is headed</h2>
+    <p class="lede" style="margin:12px auto 24px">The console mock-up shows the finished design: SQL shell,
+      schema browser, cluster view and storage internals, running on sample data until the server exists.</p>
     <div class="hero"><div class="cta" style="padding:0">
-      <a class="btn primary" href="access.html?next=console.html">Open the console</a>
+      <a class="btn primary" href="access.html?next=console.html">Open the console mock-up</a>
       <a class="btn" href="access.html?next=start.html">Install locally</a>
     </div></div>
   </section>
@@ -547,7 +552,7 @@ db.delete(<span class="s">"user:1"</span>)?;
 </div></footer>
 
 <script src="tracer.js?v=20260920"></script>
-<script src="home.js?v=20260920"></script>
+<script src="home.js?v=20261205"></script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=20260920"></script>

@@ -15,10 +15,33 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! The example on youdahedb.dev's Get Started page, kept here so it compiles:
+//!
+//! ```no_run
+//! use youdaheDB::Engine;
+//!
+//! fn main() -> std::io::Result<()> {
+//!     // opens the dir, loads its SSTables, replays the WAL
+//!     let db = Engine::open("./data")?;
+//!
+//!     db.put("user:1", "youdahe")?;
+//!     let v = db.get("user:1")?; // Some("youdahe")
+//!     db.delete("user:1")?;
+//!
+//!     // sorted iteration across memtable + every SSTable
+//!     for entry in db.scan_prefix("user:")?.iter()? {
+//!         let (k, v) = entry?;
+//!         println!("{k} = {v}");
+//!     }
+//!     Ok(())
+//! }
+//! ```
 
 mod engine;
 mod hash_ring;
 mod lsm;
+mod manifest;
 mod memtable;
 mod merge;
 mod record;
@@ -27,4 +50,5 @@ mod wal;
 
 pub use engine::{Engine, Scan};
 pub use hash_ring::{HashRing, RingError};
+pub use lsm::Stats;
 pub use record::{Corruption, Damage};
