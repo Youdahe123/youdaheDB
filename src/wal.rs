@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
 use crate::record::{self, Corruption, Damage, HEADER_LEN, WAL_MAGIC};
@@ -13,19 +13,31 @@ pub struct WalEntry {
 
 // append only log that writes every operation to disk before memory
 pub struct Wal {
-    writer: BufWriter<File>,
+    // unbuffered: every record is one write_all then fsync, and after a
+    // failure there must be no half-record left in a buffer to flush later
+    file: File,
     salt: u32,
+    // file length when this handle opened it
+    base: u64,
+    // bytes this handle appended
     written: u64,
+    // set when the file's contents can no longer be trusted (a failed fsync,
+    // or a failed write that couldn't be cut back); every write then fails
+    // until reopen, whose replay sorts the file out
+    poisoned: bool,
 }
 
 impl Wal {
     pub fn open(path: &str) -> io::Result<Self> {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
-        let fresh = file.metadata()?.len() == 0;
+        let base = file.metadata()?.len();
+        let fresh = base == 0;
         let mut wal = Wal {
-            writer: BufWriter::new(file),
+            file,
             salt: 0,
+            base,
             written: 0,
+            poisoned: false,
         };
         if fresh {
             // a new (or replay-reset) log starts with the format header. A
@@ -47,10 +59,7 @@ impl Wal {
     // be mistaken for records of the new log
     fn write_header(&mut self) -> io::Result<()> {
         self.salt = record::new_salt();
-        self.writer
-            .write_all(&record::header(WAL_MAGIC, self.salt))?;
-        self.written += HEADER_LEN;
-        self.sync()
+        self.write_durably(&record::header(WAL_MAGIC, self.salt))
     }
 
     pub fn put(&mut self, key: &str, value: &str) -> io::Result<()> {
@@ -66,9 +75,49 @@ impl Wal {
         record::check_size(key, value)?;
         let mut rec = Vec::new();
         record::encode(&mut rec, self.salt, key, value);
-        self.writer.write_all(&rec)?;
-        self.written += rec.len() as u64;
-        self.sync()
+        self.write_durably(&rec)
+    }
+
+    // A write that fails partway (ENOSPC, EIO) can leave a partial record.
+    // Once the log rotates past it, that record would sit in an older segment,
+    // where replay treats any torn tail as damage. So cut it back to the last
+    // good byte; if even that fails, poison the handle.
+    fn write_durably(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other(
+                "the log failed an earlier write; reopen the database",
+            ));
+        }
+        let good = self.len();
+        if let Err(e) = self.file.write_all(bytes) {
+            if self
+                .file
+                .set_len(good)
+                .and_then(|()| self.file.sync_all())
+                .is_err()
+            {
+                self.poisoned = true;
+            }
+            return Err(e);
+        }
+        // after a failed fsync the kernel may have dropped the dirty pages and
+        // a retry can falsely succeed (fsyncgate), so nothing in the file is
+        // trusted again by this handle
+        if let Err(e) = self.sync() {
+            self.poisoned = true;
+            return Err(e);
+        }
+        self.written += bytes.len() as u64;
+        Ok(())
+    }
+
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    /// Current length of the file, which rotation is measured against.
+    pub fn len(&self) -> u64 {
+        self.base + self.written
     }
 
     // flush() only hands the bytes to the OS, which may hold them in its page
@@ -76,8 +125,7 @@ impl Wal {
     // sync_all() forces the disk to actually store them, which is the whole
     // point of a write ahead log. It is also the slowest line in the database.
     fn sync(&mut self) -> io::Result<()> {
-        self.writer.flush()?;
-        self.writer.get_ref().sync_all()
+        self.file.sync_all()
     }
 
     // read the entire log from disk, used on startup to rebuild state after a crash.
@@ -115,11 +163,10 @@ impl Wal {
         if header[..magic_len] != WAL_MAGIC[..magic_len] && !zeroed {
             return Err(unknown(path));
         }
-        if (len < HEADER_LEN || zeroed) && !newest {
-            return Err(unknown(path));
-        }
         if len < HEADER_LEN || zeroed {
-            // crashed while writing the header itself: no record was ever acked
+            // Crashed while writing the header itself. The header is fsynced
+            // before any record goes in, so this file never held an acked
+            // write, wherever it sits among the segments.
             file.set_len(0)?;
             file.sync_all()?;
             return Ok(vec![]);
@@ -143,7 +190,8 @@ impl Wal {
             .collect())
     }
 
-    /// Bytes this handle has appended to the log, headers included.
+    /// Bytes this handle has appended to the log, headers included. Not the
+    /// file length: a reopened segment already held bytes, see `len`.
     pub fn bytes_written(&self) -> u64 {
         self.written
     }
@@ -670,6 +718,33 @@ mod tests {
         Wal::open(path).unwrap().put("a", "1").unwrap();
         assert_eq!(Wal::replay(path).unwrap().len(), 1);
 
+        std::fs::remove_file(path).unwrap();
+    }
+
+    // a segment whose header never landed, later no longer the newest: the
+    // header is fsynced before any record, so it never held an acked write
+    #[test]
+    fn headerless_older_segment_replays_as_nothing() {
+        let path = "test_wal_headerless_segment.wal";
+        for bytes in [&[][..], &WAL_MAGIC[..3], &[0u8; HEADER_LEN as usize][..]] {
+            std::fs::write(path, bytes).unwrap();
+            assert_eq!(Wal::replay_segment(path, false).unwrap().len(), 0);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reopened_log_reports_its_full_length() {
+        let path = "test_wal_reopen_len.wal";
+        let _ = std::fs::remove_file(path);
+        let mut wal = Wal::open(path).unwrap();
+        wal.put("k", "v").unwrap();
+        let len = wal.len();
+        drop(wal);
+        let wal = Wal::open(path).unwrap();
+        assert_eq!(wal.len(), len);
+        assert_eq!(wal.len(), std::fs::metadata(path).unwrap().len());
+        assert_eq!(wal.bytes_written(), 0);
         std::fs::remove_file(path).unwrap();
     }
 }

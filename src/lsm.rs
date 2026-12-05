@@ -237,8 +237,15 @@ impl LsmTree {
                 }
             }
         }
-        // writes after this open always go to a fresh segment
-        let wal_seq = segments.last().map_or(0, |last| last + 1).max(version.log);
+        // Keep appending to the newest live segment while it has room (its
+        // torn tail, if any, was just cut off); a fresh one otherwise. A new
+        // segment per open would pile up files on a database that restarts
+        // often without flushing.
+        let wal_seq = match live_segments.last() {
+            Some(&last) if fs::metadata(dir.join(segment_name(last)))?.len() < SEGMENT_MAX => last,
+            Some(&last) => last + 1,
+            None => segments.last().map_or(0, |last| last + 1).max(version.log),
+        };
 
         // Everything checked out; now write. A .tmp table is a flush that
         // never finished (its data is still in the wal) and a MANIFEST.tmp is
@@ -303,6 +310,13 @@ impl LsmTree {
     // Starts a new segment for the writes that follow. The old one stays until
     // a flush commits past it.
     fn rotate_wal(&mut self) -> io::Result<()> {
+        // a poisoned segment may end in a partial record; stay on it so it
+        // remains the newest, where replay can cut that tail off
+        if self.wal.is_poisoned() {
+            return Err(io::Error::other(
+                "the log failed an earlier write; reopen the database",
+            ));
+        }
         let wal = Wal::open(utf8(&self.dir.join(segment_name(self.wal_seq + 1)))?)?;
         self.retired_wal_bytes += self.wal.bytes_written();
         self.wal = wal;
@@ -313,7 +327,7 @@ impl LsmTree {
     // rotate before the write, not after, so a failed rotation is a failed
     // write rather than an acked one followed by an error
     fn rotate_if_full(&mut self) -> io::Result<()> {
-        if self.wal.bytes_written() >= SEGMENT_MAX {
+        if self.wal.len() >= SEGMENT_MAX {
             self.rotate_wal()?;
         }
         Ok(())
@@ -1507,6 +1521,138 @@ mod tests {
         let db = open(&dir);
         assert_eq!(db.get("a").unwrap(), Some("legacy".into()));
         assert_eq!(db.get("b").unwrap(), Some("segment".into()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- QA #9 adversarial ----
+
+    fn qa_snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let p = e.unwrap().path();
+                let b = fs::read(&p).unwrap();
+                (p, b)
+            })
+            .collect()
+    }
+
+    fn restore(dir: &Path, snap: &[(PathBuf, Vec<u8>)]) {
+        fs::remove_dir_all(dir).unwrap();
+        fs::create_dir_all(dir).unwrap();
+        for (p, b) in snap {
+            fs::write(p, b).unwrap();
+        }
+    }
+
+    // (a) crash right after rotation: the new segment holds only a 5-byte
+    // prefix of its header, the data sits in the previous segment. Open must
+    // succeed with everything, and so must the open after that (when the
+    // reset segment is no longer the newest).
+    #[test]
+    fn qa_torn_header_in_freshly_rotated_segment() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        for i in 0..300 {
+            db.put(&format!("k{i}"), &format!("v{i}")).unwrap();
+        }
+        drop(db);
+        let last = *segments_on_disk(&dir).last().unwrap();
+        let hdr = crate::record::header(crate::record::WAL_MAGIC, 7);
+        fs::write(dir.join(segment_name(last + 1)), &hdr[..5]).unwrap();
+
+        let mut db = LsmTree::open(dir.to_str().unwrap()).expect("open after torn header");
+        for i in 0..300 {
+            assert_eq!(db.get(&format!("k{i}")).unwrap(), Some(format!("v{i}")));
+        }
+        db.put("after", "1").unwrap();
+        drop(db);
+        let db = LsmTree::open(dir.to_str().unwrap()).expect("second open after torn header");
+        for i in 0..300 {
+            assert_eq!(db.get(&format!("k{i}")).unwrap(), Some(format!("v{i}")));
+        }
+        assert_eq!(db.get("after").unwrap(), Some("1".into()));
+        drop(db);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // (b) byte flips in a NON-newest segment: open must error, or replay
+    // exactly the original data. Never succeed with a record missing.
+    #[test]
+    fn qa_byte_flip_in_older_segment_never_silently_drops() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        let n = 400;
+        for i in 0..n {
+            db.put(&format!("k{i:04}"), &format!("value-{i}")).unwrap();
+        }
+        drop(db);
+        let segs = segments_on_disk(&dir);
+        assert!(segs.len() >= 3, "{segs:?}");
+        let snap = qa_snapshot(&dir);
+        let target = dir.join(segment_name(segs[0]));
+        let clean = fs::read(&target).unwrap();
+        let (mut errs, mut oks) = (0, 0);
+        for at in 0..clean.len() {
+            for mask in [0x01u8, 0xFF] {
+                restore(&dir, &snap);
+                let mut bad = clean.clone();
+                bad[at] ^= mask;
+                fs::write(&target, &bad).unwrap();
+                match LsmTree::open(dir.to_str().unwrap()) {
+                    Err(_) => {
+                        errs += 1;
+                        assert_eq!(
+                            fs::read(&target).unwrap(),
+                            bad,
+                            "byte {at}: modified on error"
+                        );
+                    }
+                    Ok(db) => {
+                        oks += 1;
+                        for i in 0..n {
+                            assert_eq!(
+                                db.get(&format!("k{i:04}")).unwrap(),
+                                Some(format!("value-{i}")),
+                                "byte {at} mask {mask:#x}: record {i} silently lost/changed"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("qa flip older segment: {errs} errors, {oks} benign");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // (c) 30 open/write/close cycles with no flush
+    #[test]
+    fn qa_thirty_reopen_cycles_without_flush() {
+        let dir = temp_dir();
+        for c in 0..30 {
+            let mut db = open(&dir);
+            for k in 0..=c {
+                assert_eq!(
+                    db.get(&format!("c{k}")).unwrap().is_some(),
+                    k < c,
+                    "cycle {c} key {k}"
+                );
+            }
+            db.put(&format!("c{c}"), &format!("v{c}")).unwrap();
+            db.put("shared", &format!("v{c}")).unwrap();
+        }
+        let db = open(&dir);
+        for c in 0..30 {
+            assert_eq!(db.get(&format!("c{c}")).unwrap(), Some(format!("v{c}")));
+        }
+        assert_eq!(db.get("shared").unwrap(), Some("v29".into()));
+        let segs = segments_on_disk(&dir);
+        // reopening appends to the newest segment instead of starting one
+        assert!(
+            segs.len() <= 2,
+            "segments piled up across reopens: {segs:?}"
+        );
+        drop(db);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
