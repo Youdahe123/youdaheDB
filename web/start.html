@@ -24,7 +24,7 @@
 </script>
 <script src="gate.js?v=20260920"></script>
 <script>YDBGate.require();</script>
-<link rel="stylesheet" href="app.css?v=20260920">
+<link rel="stylesheet" href="app.css?v=20261205">
 <style>
 .page{display:grid;grid-template-columns:210px minmax(0,1fr);gap:46px;padding:44px 0 80px}
 .toc{position:sticky;top:86px;align-self:start}
@@ -135,7 +135,7 @@ h1.big{font-size:38px;margin-bottom:14px}
         <div class="bar"><span>terminal</span><span class="copy" data-copy="cargo run">copy</span></div>
 <pre><span class="k">$</span> cargo run
 youdaheDB v0.1
-commands: put &lt;key&gt; &lt;value&gt; | get &lt;key&gt; | delete &lt;key&gt; | scan | quit
+commands: put &lt;key&gt; &lt;value&gt; | get &lt;key&gt; | delete &lt;key&gt; | scan | flush | compact | quit
 
 db&gt; <span class="f">put user:1 youdahe</span>
 OK
@@ -146,14 +146,13 @@ youdahe
 db&gt; <span class="f">delete user:2</span>
 OK
 db&gt; <span class="f">get user:2</span>
-(deleted)
+(not found)
 db&gt; <span class="f">scan</span>
-  user:1 = youdahe
-  user:2 (deleted)</pre>
+  user:1 = youdahe</pre>
       </div>
-      <p><code>get user:2</code> returning <code>(deleted)</code> rather than <code>(not found)</code> is
-        deliberate — a tombstone has to be distinguishable from a miss, or a delete would be undone by an
-        older value sitting in an SSTable underneath it.</p>
+      <p>A delete writes a tombstone rather than removing anything. Inside the engine it has to stay
+        distinguishable from a miss, or an older value sitting in an SSTable underneath would come back.
+        At the shell, both read as <code>(not found)</code>, and <code>scan</code> hides deleted keys.</p>
     </section>
 
     <section class="step" id="durability">
@@ -168,23 +167,27 @@ db&gt; <span class="f">scan</span>
 
 <span class="c"># then start it again</span>
 <span class="k">$</span> cargo run
-<span class="s">recovered 2 entries from WAL</span>
 youdaheDB v0.1
+commands: put &lt;key&gt; &lt;value&gt; | get &lt;key&gt; | delete &lt;key&gt; | scan | flush | compact | quit
 
 db&gt; <span class="f">get user:1</span>
 youdahe   <span class="c">← still there after SIGKILL</span></pre>
       </div>
-      <p>The data file is <code>data.wal</code> in the working directory. Delete it and you start clean.
-        Automating this loop is issue
-        <a href="https://github.com/Youdahe123/youdaheDB/issues/13" target="_blank" rel="noopener"
-           style="color:var(--t1);border-bottom:1px solid var(--t4)">#13</a>.</p>
+      <p>Startup replays the log silently. Everything lives in <code>data/</code> in the working
+        directory: the log is <code>data/data.wal</code>, flushed tables sit beside it. Delete the folder
+        and you start clean. This kill-and-reopen loop runs in CI on every push
+        (<a href="https://github.com/Youdahe123/youdaheDB/issues/13" target="_blank" rel="noopener"
+           style="color:var(--t1);border-bottom:1px solid var(--t4)">#13</a>).</p>
     </section>
 
     <section class="step" id="cli">
       <div class="num">STEP 4</div>
-      <h2>Use the CLI</h2>
-      <p>The client is a <code>psql</code> workalike. It is scriptable, pipe-friendly, and returns real
-        exit codes — <code>0</code> ok, <code>1</code> query error, <code>2</code> connection error.</p>
+      <h2>Try the CLI prototype</h2>
+      <p><span class="pill status designed">Prototype</span> A <code>psql</code>-style client designed ahead of the server
+        (<a href="https://github.com/Youdahe123/youdaheDB/issues/21" target="_blank" rel="noopener"
+           style="color:var(--t1);border-bottom:1px solid var(--t4)">#21</a>), so the command surface can be
+        tried before the engine speaks SQL. It is scriptable, pipe-friendly, and returns real exit codes —
+        <code>0</code> ok, <code>1</code> query error, <code>2</code> connection error.</p>
       <div class="code">
         <div class="bar"><span>terminal</span><span class="copy" data-copy="./cli/youdahedb">copy</span></div>
 <pre><span class="c"># interactive</span>
@@ -201,53 +204,55 @@ youdahedb=# <span class="f">select id, email from users limit 3;</span>
 <span class="c"># point at another node</span>
 <span class="k">$</span> ./cli/youdahedb --host 10.0.1.11 --port 8080</pre>
       </div>
-      <div class="notice"><b>Sample data.</b> The CLI speaks the HTTP API described in
-        <code>web/API.md</code>. With no server reachable it runs against in-process sample data and
-        says so on startup, so you always know which one you are talking to.</div>
+      <div class="notice"><b>Sample data only, for now.</b> The CLI speaks the HTTP API designed in
+        <code>web/API.md</code>. No server implements that API yet, so it runs against in-process sample
+        data and says so on startup. The engine itself has no SQL layer yet
+        (<a href="https://github.com/Youdahe123/youdaheDB/issues/42" target="_blank" rel="noopener">#42</a>).</div>
     </section>
 
     <section class="step" id="console">
       <div class="num">STEP 5</div>
-      <h2>Open the console</h2>
-      <p>A browser console for the whole database — SQL shell, schema, cluster nodes, ranges,
-        transactions, LSM storage, jobs and metrics.</p>
+      <h2>Open the console mock-up</h2>
+      <p><span class="pill status designed">Mock-up</span> The browser console designed for the finished database — SQL
+        shell, schema, cluster nodes, ranges, transactions, LSM storage, jobs and metrics.</p>
       <div class="code">
         <div class="bar"><span>terminal</span><span class="copy" data-copy="python3 -m http.server 8777 --directory web">copy</span></div>
 <pre><span class="k">$</span> python3 -m http.server 8777 --directory web
 <span class="c"># then open http://127.0.0.1:8777/console.html</span></pre>
       </div>
-      <p>Views connect to a running node when one is reachable, and fall back to sample data
-        otherwise — each view says which it is showing.</p>
+      <p>There is no server for it to connect to yet
+        (<a href="https://github.com/Youdahe123/youdaheDB/issues/19" target="_blank" rel="noopener">#19</a>),
+        so every view shows sample data, under the <code>0.1-mock</code> badge.</p>
       <p style="margin-top:14px"><a class="btn primary" href="access.html?next=console.html">Open the console →</a></p>
     </section>
 
     <section class="step" id="embed">
       <div class="num">STEP 6</div>
       <h2>Use it inside your own program</h2>
-      <p>The storage engine is a library first and a server second. This is the API that
-        <a href="https://github.com/Youdahe123/youdaheDB/issues/3" target="_blank" rel="noopener"
-           style="color:var(--t1);border-bottom:1px solid var(--t4)">issue #3</a> introduces.</p>
+      <p>The storage engine is a library first. <code>Engine</code> is cheap to clone and safe to share
+        across threads; this is the same code as the crate's compiled doc example.</p>
       <div class="code">
-        <div class="bar"><span>rust</span><span class="copy" data-copy="let mut db = LsmTree::open(&quot;./data&quot;)?;">copy</span></div>
-<pre><span class="k">use</span> youdahedb::LsmTree;
+        <div class="bar"><span>rust</span><span class="copy" data-copy="let db = Engine::open(&quot;./data&quot;)?;">copy</span></div>
+<pre><span class="k">use</span> youdaheDB::Engine;
 
 <span class="k">fn</span> <span class="f">main</span>() -&gt; std::io::Result&lt;()&gt; {
-    <span class="c">// opens the dir, loads SSTables newest-first, replays the WAL</span>
-    <span class="k">let mut</span> db = LsmTree::open(<span class="s">"./data"</span>)?;
+    <span class="c">// opens the dir, loads its SSTables, replays the WAL</span>
+    <span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
 
     db.put(<span class="s">"user:1"</span>, <span class="s">"youdahe"</span>)?;
-    <span class="k">let</span> v = db.get(<span class="s">"user:1"</span>)?;
+    <span class="k">let</span> v = db.get(<span class="s">"user:1"</span>)?; <span class="c">// Some("youdahe")</span>
     db.delete(<span class="s">"user:1"</span>)?;
 
     <span class="c">// sorted iteration across memtable + every SSTable</span>
-    <span class="k">for</span> (k, v) <span class="k">in</span> db.scan(<span class="s">"user:"</span>..<span class="s">"user;"</span>) {
+    <span class="k">for</span> entry <span class="k">in</span> db.scan_prefix(<span class="s">"user:"</span>)?.iter()? {
+        <span class="k">let</span> (k, v) = entry?;
         <span class="f">println!</span>(<span class="s">"{k} = {v}"</span>);
     }
     <span class="k">Ok</span>(())
 }</pre>
       </div>
-      <div class="notice"><b>Not yet on crates.io.</b> <code>LsmTree</code> is the next thing being built —
-        today <code>main.rs</code> drives the WAL and memtable directly and SSTables are not reachable from it.</div>
+      <div class="notice"><b>Not yet on crates.io.</b> Depend on it by git path for now:
+        <code>youdaheDB = { git = "https://github.com/Youdahe123/youdaheDB" }</code>.</div>
     </section>
 
     <section class="step" id="next" style="padding-bottom:0">

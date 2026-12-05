@@ -16,7 +16,7 @@ var NODES = {
   client: { x:.07, y:.50, r:12, label:'client',   sub:'',              tip:'Your process. Speaks the psql wire protocol.' },
   wal:    { x:.29, y:.19, r:15, label:'WAL',      sub:'append-only',   tip:'Write-ahead log. Every mutation lands here and is fsynced before the write is acknowledged.' },
   mem:    { x:.29, y:.62, r:18, label:'memtable', sub:'sorted, in RAM',tip:'A sorted in-memory map. Absorbs writes; flushed to an SSTable once it fills.' },
-  bloom:  { x:.53, y:.62, r:13, label:'bloom',    sub:'skip filter',   tip:'One probabilistic filter per SSTable. Answers "definitely not here" without a disk seek.' },
+  bloom:  { x:.53, y:.62, r:13, label:'bloom',    sub:'skip filter',   tip:'Planned (#5): one probabilistic filter per SSTable. Answers "definitely not here" without a disk seek.' },
   l0:     { x:.79, y:.16, r:14, label:'L0', sub:'6 files', lv:0, tip:'Freshly flushed SSTables. Key ranges can overlap here.' },
   l1:     { x:.79, y:.37, r:14, label:'L1', sub:'3 files', lv:1, tip:'First compacted level. Non-overlapping ranges, so at most one file per key.' },
   l2:     { x:.79, y:.58, r:14, label:'L2', sub:'2 files', lv:2, tip:'Larger, older runs. Reads here are one block read.' },

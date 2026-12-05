@@ -114,6 +114,10 @@ tr:hover td{background:var(--fill)}
 td.k{color:var(--t0)}
 .pill{font-family:var(--mono);font-size:10px;padding:2px 7px;border:1px solid var(--line);
   color:var(--t3);white-space:nowrap;display:inline-block}
+/* Built / Designed marker: what runs today vs what is on the roadmap (#68) */
+.status{margin-right:6px;vertical-align:1px}
+.status.built{color:var(--st-good);border-color:rgba(12,163,12,.45)}
+.status.designed{color:var(--st-warn);border-color:rgba(250,178,25,.4)}
 .stat-ico{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px}
 .stat-ico i{width:7px;height:7px;flex:0 0 7px;font-style:normal}
 .s-good{color:var(--st-good)} .s-good i{background:var(--st-good)}

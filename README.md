@@ -48,7 +48,7 @@ Built layer by layer, in the open, with zero external crates.
 
 ## System architecture
 
-Five layers, each owning one concern in the data lifecycle.
+Five layers, each owning one concern in the data lifecycle. The storage layer is built and tested; the four above it are designed and being built in order. See [Status](#status).
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -88,7 +88,7 @@ Five layers, each owning one concern in the data lifecycle.
 $ cargo run
 
 youdaheDB v0.1
-commands: put <key> <value> | get <key> | delete <key> | scan | quit
+commands: put <key> <value> | get <key> | delete <key> | scan | flush | compact | quit
 
 db> put user:1 youdahe
 OK
@@ -106,12 +106,14 @@ Now kill the process mid-session and start it again:
 ```
 $ cargo run
 
-recovered 2 entries from WAL
+youdaheDB v0.1
+commands: put <key> <value> | get <key> | delete <key> | scan | flush | compact | quit
+
 db> get user:1
 youdahe
 ```
 
-Nothing was flushed to a data file. Nothing was gracefully shut down. The data came back because every write reached disk *before* it was ever acknowledged.
+Recovery is silent: startup replays `data/data.wal` before the first prompt. Nothing was flushed to a data file. Nothing was gracefully shut down. The data came back because every write reached disk *before* it was ever acknowledged.
 
 That single guarantee is what the rest of the engine is built around.
 
@@ -282,10 +284,10 @@ Every write is serialized and appended to the WAL, a sequential append-only file
              │
              ▼
     SSTables, newest → oldest
-        └─ bloom filter first: "definitely not here" skips the file with zero I/O
+        └─ planned (#5): a bloom filter first, so "definitely not here" skips the file with zero I/O
 ```
 
-Reads traverse the hierarchy newest to oldest and stop at the first answer. At each SSTable a Bloom filter is consulted before any disk I/O — at roughly a 1% false-positive rate, that eliminates the large majority of unnecessary reads. Range scans use a merge iterator over a priority queue across all levels, yielding keys in sorted order.
+Reads traverse the hierarchy newest to oldest and stop at the first answer. Today each SSTable lookup is a binary search of its in-memory index and one read. Next, a Bloom filter per SSTable ([#5](https://github.com/Youdahe123/youdaheDB/issues/5)) will be consulted before any disk I/O — at roughly a 1% false-positive rate, that eliminates the large majority of unnecessary reads. Range scans use a merge iterator over a priority queue across all levels, yielding keys in sorted order.
 
 ### Write-Ahead Log
 
@@ -408,24 +410,32 @@ Rebalancing triggers when shard sizes diverge past a threshold: oversized shards
 
 ### Observability & testing
 
-Prometheus metrics at every layer — compaction rates and amplification factors, Raft election frequency and replication lag, query latency percentiles, transaction commit/abort ratios — with OpenTelemetry trace context propagated end to end.
+Planned: Prometheus metrics at every layer — compaction rates and amplification factors, Raft election frequency and replication lag, query latency percentiles, transaction commit/abort ratios — with OpenTelemetry trace context propagated end to end.
 
-Correctness is verified by Jepsen-style chaos testing: network partitions, clock skew, process crashes and disk failures injected while concurrent clients run transactions, followed by linearizability analysis of the committed history. No committed data lost, no stale reads under strong consistency.
+Correctness will be verified by Jepsen-style chaos testing: network partitions, clock skew, process crashes and disk failures injected while concurrent clients run transactions, followed by linearizability analysis of the committed history. No committed data lost, no stale reads under strong consistency.
 
 ---
 
 ## Status
 
-| Layer | State | Tests |
+| Layer | State | Issue |
 |---|---|---|
-| Write-Ahead Log — append, replay, clear | ✅ built | 6 |
-| MemTable — sorted store, tombstones, size tracking | ✅ built | 7 |
-| REPL — put / get / delete / scan, recovery on start | ✅ built | — |
-| SSTable — flush to immutable sorted files | 🔜 [#2](https://github.com/Youdahe123/youdaheDB/issues/2) | |
-| Storage engine — coordinate WAL + MemTable + SSTables | 🔜 [#3](https://github.com/Youdahe123/youdaheDB/issues/3) | |
-| Compaction — merge runs, reclaim tombstones | 🔜 [#4](https://github.com/Youdahe123/youdaheDB/issues/4) | |
-| Bloom filters — skip files without reading them | 🔜 [#5](https://github.com/Youdahe123/youdaheDB/issues/5) | |
-| Raft consensus, transactions, sharding, query layer | 📐 designed | |
+| Write-Ahead Log — fsync before ack, replay, torn-tail recovery | ✅ built | |
+| MemTable — sorted store, tombstones, size tracking | ✅ built | [#1](https://github.com/Youdahe123/youdaheDB/issues/1) |
+| SSTable — flush to immutable sorted files | ✅ built | [#2](https://github.com/Youdahe123/youdaheDB/issues/2) |
+| Storage engine — WAL + MemTable + SSTables behind one API | ✅ built | [#3](https://github.com/Youdahe123/youdaheDB/issues/3) |
+| Range and prefix scans — merge iterator across every layer | ✅ built | [#11](https://github.com/Youdahe123/youdaheDB/issues/11) [#69](https://github.com/Youdahe123/youdaheDB/issues/69) |
+| Compaction — merge all runs, reclaim tombstones | ✅ built | [#4](https://github.com/Youdahe123/youdaheDB/issues/4) |
+| Atomic SSTable install — temp file, rename, directory fsync | ✅ built | [#67](https://github.com/Youdahe123/youdaheDB/issues/67) |
+| Checksums — salted CRC per record, corruption refused not returned | ✅ built | [#7](https://github.com/Youdahe123/youdaheDB/issues/7) |
+| Crash-recovery harness — `kill -9` in a loop, in CI | ✅ built | [#13](https://github.com/Youdahe123/youdaheDB/issues/13) |
+| Thread-safe `Engine` — share one instance across threads | ✅ built | [#15](https://github.com/Youdahe123/youdaheDB/issues/15) |
+| REPL — put / get / delete / scan / flush / compact | ✅ built | |
+| Consistent hash ring — 256 virtual nodes (not yet wired in) | ✅ built | |
+| Benchmarks with published numbers | 🔜 next | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
+| MANIFEST, WAL rotation, bloom filters, block index, leveled compaction, frozen memtable | 🔜 M1 | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) [#9](https://github.com/Youdahe123/youdaheDB/issues/9) [#5](https://github.com/Youdahe123/youdaheDB/issues/5) [#6](https://github.com/Youdahe123/youdaheDB/issues/6) [#10](https://github.com/Youdahe123/youdaheDB/issues/10) [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
+| Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
+| Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
 ```bash
 cargo test     # full suite
