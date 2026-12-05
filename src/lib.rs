@@ -21,8 +21,10 @@ mod hash_ring;
 mod lsm;
 mod memtable;
 mod merge;
+mod record;
 mod sstable;
 mod wal;
 
 pub use engine::{Engine, Scan};
 pub use hash_ring::{HashRing, RingError};
+pub use record::{Corruption, Damage};

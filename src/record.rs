@@ -1,0 +1,292 @@
+use std::fmt;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+// One key/value record, shared by the WAL and the SSTable data section:
+// [head_crc][key_len: u32][val_len: u32 or TOMBSTONE][body_crc][key][value]
+// head_crc covers the two lengths and body_crc, and is checked before any
+// length is trusted: a flipped length bit is the dangerous case, since it
+// would desync the parser for every record after. body_crc covers key and
+// value. Both crcs also cover the file's random salt (never stored in the record), the same
+// trick as SQLite's WAL: a record copied into a user's value, or left over from
+// an older file, can't pass the check without knowing that file's salt.
+
+pub const TOMBSTONE: u32 = u32::MAX;
+const RECORD_HEAD: u64 = 16;
+
+/// Every WAL and SSTable file starts with [magic: 8][salt: u32][crc32: u32].
+/// The crc covers magic and salt: a flipped salt bit would otherwise make
+/// every record fail its check, which looks like one big torn tail. The magic
+/// says what the file is and which format version wrote it; a file without
+/// it was written by an older build (or is not ours), and gets refused
+/// untouched instead of misparsed.
+pub const WAL_MAGIC: [u8; 8] = *b"YDBWAL01";
+pub const SST_MAGIC: [u8; 8] = *b"YDBSST01";
+pub const HEADER_LEN: u64 = 16;
+
+/// Largest key and value accepted. Writes over the limit are refused, and
+/// reads reject bigger lengths before allocating, so a garbage length costs
+/// nothing and the torn-tail scan stays fast.
+pub const MAX_KEY_LEN: usize = 64 * 1024;
+pub const MAX_VALUE_LEN: usize = 4 * 1024 * 1024;
+
+pub fn new_salt() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let salt = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish() as u32;
+    salt.max(1) // keep 0 out, so tests that encode with salt 0 never collide
+}
+
+pub fn header(magic: [u8; 8], salt: u32) -> [u8; HEADER_LEN as usize] {
+    let mut h = [0u8; HEADER_LEN as usize];
+    h[..8].copy_from_slice(&magic);
+    h[8..12].copy_from_slice(&salt.to_le_bytes());
+    let crc = crc32(&h[..12]);
+    h[12..].copy_from_slice(&crc.to_le_bytes());
+    h
+}
+
+/// Checks a full header against `magic` and returns its salt.
+pub fn parse_header(file: &Path, header: &[u8], magic: [u8; 8]) -> io::Result<u32> {
+    if header.len() < HEADER_LEN as usize || header[..8] != magic {
+        return Err(Corruption::error(file, 0, Damage::UnknownFormat));
+    }
+    if crc32(&header[..12]) != u32_at(header, 12) {
+        return Err(Corruption::error(file, 0, Damage::Checksum));
+    }
+    Ok(u32_at(header, 8))
+}
+
+/// Refuses a write the reader would reject as corrupt.
+pub fn check_size(key: &str, value: Option<&str>) -> io::Result<()> {
+    if key.len() > MAX_KEY_LEN || value.is_some_and(|v| v.len() > MAX_VALUE_LEN) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("key max {MAX_KEY_LEN} bytes, value max {MAX_VALUE_LEN} bytes"),
+        ));
+    }
+    Ok(())
+}
+
+/// What kind of damage was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Damage {
+    /// a length points past the end of the region
+    Truncated,
+    /// a length is over MAX_KEY_LEN / MAX_VALUE_LEN
+    BadLength,
+    /// the bytes don't match their crc32
+    Checksum,
+    /// checksum passed but a key or value isn't utf-8
+    Utf8,
+    /// missing or unknown file header
+    UnknownFormat,
+    /// sstable footer points outside the file
+    BadFooter,
+}
+
+/// On-disk corruption, carried inside an `io::Error` of kind `InvalidData`.
+/// Get it back with [`Corruption::of`].
+#[derive(Debug)]
+pub struct Corruption {
+    pub file: PathBuf,
+    pub offset: u64,
+    pub damage: Damage,
+}
+
+impl Corruption {
+    pub fn error(file: &Path, offset: u64, damage: Damage) -> io::Error {
+        let file = file.to_path_buf();
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            Corruption {
+                file,
+                offset,
+                damage,
+            },
+        )
+    }
+
+    /// The corruption behind `e`, if that is what it is.
+    pub fn of(e: &io::Error) -> Option<&Corruption> {
+        e.get_ref()?.downcast_ref()
+    }
+}
+
+impl fmt::Display for Corruption {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let what = match self.damage {
+            Damage::Truncated => "length runs past the end",
+            Damage::BadLength => "length over the maximum",
+            Damage::Checksum => "checksum mismatch",
+            Damage::Utf8 => "invalid utf-8",
+            Damage::UnknownFormat => {
+                "unknown file format (missing YDB header: written by an older youdaheDB?)"
+            }
+            Damage::BadFooter => "footer points outside the file",
+        };
+        write!(
+            f,
+            "corrupt {} at offset {}: {what}",
+            self.file.display(),
+            self.offset
+        )
+    }
+}
+
+impl std::error::Error for Corruption {}
+
+// CRC-32 (IEEE), bitwise. Std only, and the WAL is fsync-bound anyway.
+pub fn crc32(bytes: &[u8]) -> u32 {
+    !crc32_update(!0, bytes)
+}
+
+fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
+    bytes.iter().fold(crc, |crc, &b| {
+        (0..8).fold(crc ^ b as u32, |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+        })
+    })
+}
+
+fn salted_crc(salt: u32, bytes: &[u8]) -> u32 {
+    !crc32_update(crc32_update(!0, &salt.to_le_bytes()), bytes)
+}
+
+fn u32_at(buf: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(buf[i..i + 4].try_into().unwrap())
+}
+
+pub fn encode(out: &mut Vec<u8>, salt: u32, key: &str, value: Option<&str>) {
+    let val_len = value.map_or(TOMBSTONE, |v| v.len() as u32);
+    let mut body = key.as_bytes().to_vec();
+    body.extend(value.unwrap_or("").as_bytes());
+
+    let mut head = Vec::with_capacity(12);
+    head.extend((key.len() as u32).to_le_bytes());
+    head.extend(val_len.to_le_bytes());
+    head.extend(salted_crc(salt, &body).to_le_bytes());
+
+    out.extend(salted_crc(salt, &head).to_le_bytes());
+    out.extend(head);
+    out.extend(body);
+}
+
+// Reads the record starting at `offset`, which must end by `end`. Any damage is
+// a Corruption error naming the file and offset; returns the entry and its encoded size.
+pub fn read(
+    r: &mut impl Read,
+    file: &Path,
+    salt: u32,
+    offset: u64,
+    end: u64,
+) -> io::Result<(String, Option<String>, u64)> {
+    let corrupt = |damage| Corruption::error(file, offset, damage);
+    // bounding every length by `end` means a garbage length can't make us
+    // allocate gigabytes or read into the next region
+    let avail = end.saturating_sub(offset);
+    if avail < RECORD_HEAD {
+        return Err(corrupt(Damage::Truncated));
+    }
+    let mut head = [0u8; RECORD_HEAD as usize];
+    r.read_exact(&mut head)?;
+    // the lengths are trusted only after their own crc passes, so garbage at
+    // any offset is rejected after 16 bytes: the torn-tail scan stays linear
+    if salted_crc(salt, &head[4..]) != u32_at(&head, 0) {
+        return Err(corrupt(Damage::Checksum));
+    }
+    let key_len = u32_at(&head, 4) as usize;
+    let val_len = u32_at(&head, 8);
+    let value_len = if val_len == TOMBSTONE {
+        0
+    } else {
+        val_len as usize
+    };
+    if key_len > MAX_KEY_LEN || value_len > MAX_VALUE_LEN {
+        return Err(corrupt(Damage::BadLength));
+    }
+    let size = RECORD_HEAD + (key_len + value_len) as u64;
+    if size > avail {
+        return Err(corrupt(Damage::Truncated));
+    }
+    let mut body = vec![0u8; key_len + value_len];
+    r.read_exact(&mut body)?;
+    if salted_crc(salt, &body) != u32_at(&head, 12) {
+        return Err(corrupt(Damage::Checksum));
+    }
+
+    let utf8 = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|_| corrupt(Damage::Utf8));
+    let key = utf8(&body[..key_len])?;
+    let value = match val_len {
+        TOMBSTONE => None,
+        _ => Some(utf8(&body[key_len..])?),
+    };
+    Ok((key, value, size))
+}
+
+/// Offset (relative to `bytes`) of the first intact record found after byte 0,
+/// if any. Used to tell a torn tail, where nothing valid follows the damage,
+/// from corruption in the middle, where acked records do.
+pub fn intact_record_after(bytes: &[u8], salt: u32) -> Option<usize> {
+    let end = bytes.len() as u64;
+    (1..bytes.len()).find(|&i| read(&mut &bytes[i..], Path::new(""), salt, i as u64, end).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_crc32_matches_the_standard_check_value() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn test_any_flipped_byte_is_rejected() {
+        let mut rec = Vec::new();
+        encode(&mut rec, 7, "key", Some("value"));
+        let end = rec.len() as u64;
+        assert!(read(&mut &rec[..], Path::new("t"), 7, 0, end).is_ok());
+
+        for i in 0..rec.len() {
+            let mut bad = rec.clone();
+            bad[i] ^= 0x01;
+            let err = read(&mut &bad[..], Path::new("t"), 7, 0, end).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "byte {i}");
+            assert_eq!(Corruption::of(&err).unwrap().offset, 0, "byte {i}");
+        }
+    }
+
+    #[test]
+    fn test_intact_record_after_finds_the_next_good_record() {
+        let mut bytes = Vec::new();
+        encode(&mut bytes, 7, "a", Some("1"));
+        let second = bytes.len();
+        encode(&mut bytes, 7, "b", Some("2"));
+        bytes[2] ^= 0xFF;
+        assert_eq!(intact_record_after(&bytes, 7), Some(second));
+        assert_eq!(intact_record_after(&bytes, 8), None, "other salt");
+        assert_eq!(intact_record_after(&bytes[second..second + 5], 7), None);
+    }
+
+    #[test]
+    fn test_garbage_lengths_are_rejected_before_allocating() {
+        // garbage head: rejected by its crc after 16 bytes
+        let rec = [0x22u8, 0, 0, 0].repeat(4);
+        let err = read(&mut &rec[..], Path::new("t"), 7, 0, u64::MAX).unwrap_err();
+        assert_eq!(Corruption::of(&err).unwrap().damage, Damage::Checksum);
+        // a head with a valid crc but a 4 GiB key_len: rejected before allocating
+        let mut head = Vec::new();
+        head.extend(u32::MAX.to_le_bytes());
+        head.extend(0u32.to_le_bytes());
+        head.extend(0u32.to_le_bytes());
+        let mut rec = salted_crc(7, &head).to_le_bytes().to_vec();
+        rec.extend(head);
+        let err = read(&mut &rec[..], Path::new("t"), 7, 0, u64::MAX).unwrap_err();
+        assert_eq!(Corruption::of(&err).unwrap().damage, Damage::BadLength);
+        assert!(check_size(&"k".repeat(MAX_KEY_LEN + 1), None).is_err());
+        assert!(check_size("k", Some(&"v".repeat(MAX_VALUE_LEN + 1))).is_err());
+        assert!(check_size("k", Some("v")).is_ok());
+    }
+}

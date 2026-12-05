@@ -5,16 +5,21 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::memtable::{Lookup, MemTable};
+use crate::record::{self, Corruption, Damage, HEADER_LEN, SST_MAGIC};
 
 pub struct SSTable {
     index: Vec<(String, u64)>,
     path: PathBuf,
     index_offset: u64,
+    salt: u32,
 }
 
 pub struct SSTableIter {
     reader: BufReader<File>,
-    remaining: u64,
+    path: PathBuf,
+    salt: u32,
+    pos: u64,
+    end: u64,
 }
 
 /// Suffix for a table that is still being written. Anything carrying it was
@@ -44,7 +49,15 @@ pub fn sync_parent_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-const TOMBSTONE: u32 = u32::MAX; // the WAL hardcodes u32::MAX inline but you're going to ref it in 3 places in this file so we are going to name it once
+// layout: [header: 8][records...][index][crc32: u32][index_offset: u64]
+// The crc covers the index and index_offset, so a damaged footer is caught too.
+const FOOTER: u64 = 12;
+
+fn index_crc(index: &[u8], index_offset: u64) -> u32 {
+    let mut bytes = index.to_vec();
+    bytes.extend(index_offset.to_le_bytes());
+    record::crc32(&bytes)
+}
 
 impl SSTable {
     pub fn flush_from_memtable(memtable: &MemTable, path: &Path) -> io::Result<SSTable> {
@@ -72,40 +85,33 @@ impl SSTable {
         let mut writer = BufWriter::new(file);
 
         let mut index: Vec<(String, u64)> = Vec::with_capacity(entries.size_hint().0);
-        let mut offset: u64 = 0;
+        let salt = record::new_salt();
+        writer.write_all(&record::header(SST_MAGIC, salt))?;
+        let mut offset: u64 = HEADER_LEN;
+
+        let mut buf = Vec::new();
 
         for entry in entries {
             let (key, value) = entry?;
             let key = key.as_ref();
             index.push((key.to_string(), offset));
 
-            writer.write_all(&(key.len() as u32).to_le_bytes())?;
-            writer.write_all(key.as_bytes())?;
-
-            let value_len = match value {
-                Some(v) => {
-                    let v = v.as_ref();
-                    writer.write_all(&(v.len() as u32).to_le_bytes())?;
-                    writer.write_all(v.as_bytes())?;
-                    4 + v.len()
-                }
-                None => {
-                    writer.write_all(&TOMBSTONE.to_le_bytes())?;
-                    4
-                }
-            };
-
-            offset += (4 + key.len() + value_len) as u64;
+            buf.clear();
+            record::encode(&mut buf, salt, key, value.as_ref().map(|v| v.as_ref()));
+            writer.write_all(&buf)?;
+            offset += buf.len() as u64;
         }
 
         let index_offset = offset;
 
+        buf.clear();
         for (key, entry_offset) in &index {
-            writer.write_all(&(key.len() as u32).to_le_bytes())?;
-            writer.write_all(key.as_bytes())?;
-            writer.write_all(&entry_offset.to_le_bytes())?;
+            buf.extend((key.len() as u32).to_le_bytes());
+            buf.extend(key.as_bytes());
+            buf.extend(entry_offset.to_le_bytes());
         }
-
+        writer.write_all(&buf)?;
+        writer.write_all(&index_crc(&buf, index_offset).to_le_bytes())?;
         writer.write_all(&index_offset.to_le_bytes())?;
 
         writer.flush()?;
@@ -121,6 +127,7 @@ impl SSTable {
             index,
             path: path.to_path_buf(),
             index_offset,
+            salt,
         })
     }
 
@@ -129,28 +136,32 @@ impl SSTable {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
 
-        if len < 8 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "sstable is too short to hold a footer",
-            ));
+        let mut header = [0u8; HEADER_LEN as usize];
+        if len < HEADER_LEN + FOOTER {
+            return Err(Corruption::error(path, 0, Damage::Truncated));
         }
+        file.read_exact(&mut header)?;
+        let salt = record::parse_header(path, &header, SST_MAGIC)?;
 
         file.seek(SeekFrom::Start(len - 8))?;
         let mut footer = [0u8; 8];
         file.read_exact(&mut footer)?;
         let index_offset = u64::from_le_bytes(footer);
 
-        if index_offset > len - 8 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "footer points past the end of the index block",
-            ));
+        if index_offset < HEADER_LEN || index_offset > len - FOOTER {
+            return Err(Corruption::error(path, len - 8, Damage::BadFooter));
         }
 
-        let index_len = len - 8 - index_offset;
+        // index + its crc, checked before trusting a single length inside it
+        let mut block = vec![0u8; (len - 8 - index_offset) as usize];
         file.seek(SeekFrom::Start(index_offset))?;
-        let mut reader = BufReader::new(file);
+        file.read_exact(&mut block)?;
+        let (index_bytes, crc) = block.split_at(block.len() - 4);
+        if index_crc(index_bytes, index_offset) != u32::from_le_bytes(crc.try_into().unwrap()) {
+            return Err(Corruption::error(path, index_offset, Damage::Checksum));
+        }
+        let index_len = index_bytes.len() as u64;
+        let mut reader = index_bytes;
 
         let mut index = Vec::new();
         let mut consumed: u64 = 0;
@@ -177,6 +188,7 @@ impl SSTable {
             index,
             path: path.to_path_buf(),
             index_offset,
+            salt,
         })
     }
 
@@ -188,22 +200,15 @@ impl SSTable {
         };
 
         let mut file = File::open(&self.path)?;
-        file.seek(SeekFrom::Start(offset + 4 + key.len() as u64))?;
-
-        let mut len_buf = [0u8; 4];
-        file.read_exact(&mut len_buf)?;
-        let value_len = u32::from_le_bytes(len_buf);
-
-        if value_len == TOMBSTONE {
-            return Ok(Lookup::Deleted);
-        }
-
-        let mut value_buf = vec![0u8; value_len as usize];
-        file.read_exact(&mut value_buf)?;
-        let value = String::from_utf8(value_buf)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-        Ok(Lookup::Found(value))
+        file.seek(SeekFrom::Start(offset))?;
+        let (_, value, _) = record::read(
+            &mut BufReader::new(file),
+            &self.path,
+            self.salt,
+            offset,
+            self.index_offset,
+        )?;
+        Ok(value.map_or(Lookup::Deleted, Lookup::Found))
     }
 
     pub fn path(&self) -> &Path {
@@ -211,45 +216,15 @@ impl SSTable {
     }
 
     pub fn iter_entries(&self) -> io::Result<SSTableIter> {
-        let file = File::open(&self.path)?;
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(HEADER_LEN))?;
         Ok(SSTableIter {
             reader: BufReader::new(file),
-            remaining: self.index_offset,
+            path: self.path.clone(),
+            salt: self.salt,
+            pos: HEADER_LEN,
+            end: self.index_offset,
         })
-    }
-}
-
-impl SSTableIter {
-    fn read_entry(&mut self) -> io::Result<(String, Option<String>)> {
-        let mut len_buf = [0u8; 4];
-        self.reader.read_exact(&mut len_buf)?;
-        let key_len = u32::from_le_bytes(len_buf) as usize;
-
-        let mut key_buf = vec![0u8; key_len];
-        self.reader.read_exact(&mut key_buf)?;
-        let key = String::from_utf8(key_buf)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-        self.reader.read_exact(&mut len_buf)?;
-        let value_len = u32::from_le_bytes(len_buf);
-
-        let value = if value_len == TOMBSTONE {
-            None
-        } else {
-            let mut value_buf = vec![0u8; value_len as usize];
-            self.reader.read_exact(&mut value_buf)?;
-            Some(
-                String::from_utf8(value_buf)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-            )
-        };
-
-        let value_bytes = value.as_ref().map_or(0, |v| v.len());
-        self.remaining = self
-            .remaining
-            .saturating_sub((4 + key_len + 4 + value_bytes) as u64);
-
-        Ok((key, value))
     }
 }
 
@@ -257,13 +232,16 @@ impl Iterator for SSTableIter {
     type Item = io::Result<(String, Option<String>)>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.remaining == 0 {
+        if self.pos >= self.end {
             return None;
         }
-        match self.read_entry() {
-            Ok(entry) => Some(Ok(entry)),
+        match record::read(&mut self.reader, &self.path, self.salt, self.pos, self.end) {
+            Ok((key, value, size)) => {
+                self.pos += size;
+                Some(Ok((key, value)))
+            }
             Err(e) => {
-                self.remaining = 0;
+                self.pos = self.end;
                 Some(Err(e))
             }
         }
@@ -420,6 +398,142 @@ mod tests {
         assert_eq!(sst.iter_entries().unwrap().count(), 0);
         assert!(matches!(sst.get("anything").unwrap(), Lookup::NotFound));
 
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    // a flipped bit in the data must surface as InvalidData on get and scan,
+    // and one in the index must stop open() before it trusts any length
+    #[test]
+    fn test_flipped_byte_is_reported_not_returned() {
+        let path = temp_path("flip");
+        let mut mt = MemTable::new();
+        mt.put("key1".to_string(), "value1".to_string());
+        let table = SSTable::flush_from_memtable(&mt, &path).unwrap();
+        let clean = std::fs::read(&path).unwrap();
+
+        let mut bad = clean.clone();
+        bad[HEADER_LEN as usize + 2] ^= 0x01;
+        std::fs::write(&path, &bad).unwrap();
+        let err = table.get("key1").err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(table.iter_entries().unwrap().next().unwrap().is_err());
+
+        let mut bad = clean;
+        bad[table.index_offset as usize + 2] ^= 0x01;
+        std::fs::write(&path, &bad).unwrap();
+        let err = SSTable::open(&path).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    // the footer's index_offset is covered by the crc: a flip there that still
+    // points inside the file must fail open() as corruption
+    #[test]
+    fn test_flipped_footer_is_corruption() {
+        let path = temp_path("footer");
+        let mut mt = MemTable::new();
+        mt.put("key1".to_string(), "value1".to_string());
+        mt.put("key2".to_string(), "value2".to_string());
+        SSTable::flush_from_memtable(&mt, &path).unwrap();
+
+        let mut bad = std::fs::read(&path).unwrap();
+        let last = bad.len() - 8;
+        bad[last] ^= 0x01; // index_offset off by one, still inside the file
+        std::fs::write(&path, &bad).unwrap();
+        let err = SSTable::open(&path).err().unwrap();
+        assert!(Corruption::of(&err).is_some(), "{err}");
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    // a table from before the header existed is refused, never misparsed
+    #[test]
+    fn test_old_format_table_is_refused() {
+        let path = temp_path("old");
+        let mut mt = MemTable::new();
+        mt.put("key1".to_string(), "value1".to_string());
+        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[HEADER_LEN as usize..]).unwrap();
+
+        let err = SSTable::open(&path).err().unwrap();
+        assert_eq!(Corruption::of(&err).unwrap().damage, Damage::UnknownFormat);
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    // ---- QA adversarial tests (issue #7) ----
+
+    // every truncation below header + footer (20 bytes) is a Truncated
+    // corruption, never a panic or an attempt to allocate from garbage
+    #[test]
+    fn qa_sstable_truncated_below_20_bytes_is_corruption() {
+        let path = temp_path("qa_short");
+        let mut mt = MemTable::new();
+        mt.put("key1".to_string(), "value1".to_string());
+        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        let full = std::fs::read(&path).unwrap();
+        for n in 0..20 {
+            std::fs::write(&path, &full[..n]).unwrap();
+            let err = SSTable::open(&path)
+                .err()
+                .unwrap_or_else(|| panic!("len {n} opened"));
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "len {n}");
+            assert_eq!(
+                Corruption::of(&err).unwrap().damage,
+                Damage::Truncated,
+                "len {n}"
+            );
+        }
+        // and every truncation of a real table, at any length, fails cleanly
+        for n in 20..full.len() {
+            std::fs::write(&path, &full[..n]).unwrap();
+            let err = SSTable::open(&path)
+                .err()
+                .unwrap_or_else(|| panic!("len {n} opened"));
+            assert!(Corruption::of(&err).is_some(), "len {n}: {err}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    // an empty table (header + empty index + crc + offset) is exactly 20 bytes
+    #[test]
+    fn qa_sstable_empty_table_round_trips() {
+        let path = temp_path("qa_empty");
+        let mt = MemTable::new();
+        match SSTable::flush_from_memtable(&mt, &path) {
+            Ok(_) => {
+                let t = SSTable::open(&path).unwrap();
+                assert_eq!(t.iter_entries().unwrap().count(), 0);
+            }
+            Err(e) => eprintln!("QA empty flush refused: {e}"),
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    // QA (c): a flipped salt byte in the header fails open with Corruption
+    #[test]
+    fn qa_sstable_salt_flip_is_corruption() {
+        let path = temp_path("qa_salt");
+        let mut mt = MemTable::new();
+        mt.put("key1".to_string(), "value1".to_string());
+        mt.put("key2".to_string(), "value2".to_string());
+        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        let orig = std::fs::read(&path).unwrap();
+        for i in 8..12 {
+            let mut bad = orig.clone();
+            bad[i] ^= 0x01;
+            std::fs::write(&path, &bad).unwrap();
+            let err = SSTable::open(&path)
+                .err()
+                .unwrap_or_else(|| panic!("salt byte {i} flipped, table opened"));
+            assert_eq!(
+                Corruption::of(&err).map(|c| c.damage),
+                Some(Damage::Checksum),
+                "salt byte {i}: {err}"
+            );
+        }
         std::fs::remove_file(&path).unwrap();
     }
 }

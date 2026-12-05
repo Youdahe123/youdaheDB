@@ -361,12 +361,12 @@ fn bounded_scans_surface_open_and_iteration_errors_and_release_lock() {
             if missing {
                 fs::remove_file(&path).unwrap();
             } else {
-                // One intact record followed by a truncated key length.
+                // 16 byte header, one intact 22 byte record, then 1 byte of the next.
                 fs::OpenOptions::new()
                     .write(true)
                     .open(&path)
                     .unwrap()
-                    .set_len(15)
+                    .set_len(16 + 22 + 1)
                     .unwrap();
             }
             let scan = if prefix {
@@ -393,4 +393,114 @@ fn bounded_scans_surface_open_and_iteration_errors_and_release_lock() {
             db.put("new", "v").unwrap();
         }
     }
+}
+
+// ---- QA adversarial tests (issue #7) ----
+
+fn qa_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                fs::read(&p).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+// A damaged record in the middle of the WAL with acked records after it:
+// Engine::open must fail with a Corruption and leave every file untouched,
+// and keep refusing on a second attempt.
+#[test]
+fn qa_engine_open_refuses_mid_wal_corruption_and_leaves_dir_untouched() {
+    let dir = TestDir::new();
+    {
+        let db = dir.open();
+        db.put("a", "1").unwrap();
+        db.flush().unwrap(); // also put an sstable in the dir
+        db.put("b", "2").unwrap();
+        db.put("c", "3").unwrap();
+        db.put("d", "4").unwrap();
+    }
+    let wal = dir.0.join("data.wal");
+    let mut bytes = fs::read(&wal).unwrap();
+    // header(16) + record "b"/"2" is 18 bytes; flip a byte inside "c"'s key length
+    bytes[16 + 18 + 5] ^= 0x01;
+    fs::write(&wal, &bytes).unwrap();
+    let before = qa_snapshot(&dir.0);
+
+    for _ in 0..2 {
+        let err = Engine::open(dir.0.to_str().unwrap())
+            .err()
+            .expect("open must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let c = crate::Corruption::of(&err).expect("Corruption payload");
+        assert_eq!(c.offset, 16 + 18);
+        assert_eq!(
+            qa_snapshot(&dir.0),
+            before,
+            "data dir modified by failed open"
+        );
+    }
+}
+
+// Torn tail at engine level: everything acked before the tear survives, and
+// new writes after reopen survive another reopen.
+#[test]
+fn qa_engine_torn_tail_recovers_and_keeps_new_writes() {
+    let dir = TestDir::new();
+    {
+        let db = dir.open();
+        for i in 0..10 {
+            db.put(&format!("k{i}"), &format!("v{i}")).unwrap();
+        }
+    }
+    let wal = dir.0.join("data.wal");
+    let len = fs::metadata(&wal).unwrap().len();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wal)
+        .unwrap()
+        .set_len(len - 2)
+        .unwrap();
+    {
+        let db = dir.open();
+        for i in 0..9 {
+            assert_eq!(db.get(&format!("k{i}")).unwrap(), Some(format!("v{i}")));
+        }
+        assert_eq!(db.get("k9").unwrap(), None);
+        db.put("new", "x").unwrap();
+    }
+    let db = dir.open();
+    assert_eq!(db.get("new").unwrap(), Some("x".into()));
+    assert_eq!(db.get("k8").unwrap(), Some("v8".into()));
+}
+
+// QA (b): an oversized key is refused with InvalidInput, the engine keeps
+// working, and a reopen still has the data written before and after
+#[test]
+fn qa_engine_oversized_key_refused_and_engine_survives() {
+    let dir = TestDir::new();
+    {
+        let db = dir.open();
+        db.put("before", "1").unwrap();
+        let big = "k".repeat(crate::record::MAX_KEY_LEN + 1);
+        assert_eq!(
+            db.put(&big, "v").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let max = "m".repeat(crate::record::MAX_KEY_LEN);
+        db.put(&max, "edge").unwrap();
+        db.put("after", "2").unwrap();
+        assert_eq!(db.get("before").unwrap(), Some("1".into()));
+    }
+    let db = dir.open();
+    assert_eq!(db.get("before").unwrap(), Some("1".into()));
+    assert_eq!(db.get("after").unwrap(), Some("2".into()));
+    let max = "m".repeat(crate::record::MAX_KEY_LEN);
+    assert_eq!(db.get(&max).unwrap(), Some("edge".into()));
 }
