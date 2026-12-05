@@ -41,6 +41,7 @@
 mod engine;
 mod hash_ring;
 mod lsm;
+mod manifest;
 mod memtable;
 mod merge;
 mod record;
