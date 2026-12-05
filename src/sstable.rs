@@ -4,8 +4,9 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 
 use std::path::{Path, PathBuf};
 
+use crate::bloom::{BloomFilter, BITS_PER_KEY};
 use crate::memtable::{Lookup, MemTable};
-use crate::record::{self, Corruption, Damage, HEADER_LEN, SST_MAGIC};
+use crate::record::{self, Corruption, Damage, HEADER_LEN, SST_MAGIC, SST_MAGIC_V1};
 
 pub struct SSTable {
     index: Vec<(String, u64)>,
@@ -13,6 +14,8 @@ pub struct SSTable {
     index_offset: u64,
     salt: u32,
     len: u64,
+    // None for a table written before filters existed: every key is a maybe
+    filter: Option<BloomFilter>,
 }
 
 pub struct SSTableIter {
@@ -50,12 +53,25 @@ pub fn sync_parent_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// layout: [header: 8][records...][index][crc32: u32][index_offset: u64]
-// The crc covers the index and index_offset, so a damaged footer is caught too.
-const FOOTER: u64 = 12;
+// layout (YDBSST02):
+//   [header: 16][records...][index][filter][crc32: u32][filter_offset: u64][index_offset: u64]
+// The crc covers index, filter and both offsets, so a damaged footer is caught
+// too. YDBSST01 tables have no filter and a 12-byte footer:
+//   [header: 16][records...][index][crc32: u32][index_offset: u64]
+const FOOTER: u64 = 20;
+const FOOTER_V1: u64 = 12;
 
 fn index_crc(index: &[u8], index_offset: u64) -> u32 {
     let mut bytes = index.to_vec();
+    bytes.extend(index_offset.to_le_bytes());
+    record::crc32(&bytes)
+}
+
+fn block_crc(index: &[u8], filter: &[u8], filter_offset: u64, index_offset: u64) -> u32 {
+    let mut bytes = Vec::with_capacity(index.len() + filter.len() + 16);
+    bytes.extend(index);
+    bytes.extend(filter);
+    bytes.extend(filter_offset.to_le_bytes());
     bytes.extend(index_offset.to_le_bytes());
     record::crc32(&bytes)
 }
@@ -111,8 +127,20 @@ impl SSTable {
             buf.extend(key.as_bytes());
             buf.extend(entry_offset.to_le_bytes());
         }
+        // every key goes in, tombstones included: a delete has to be found to
+        // shadow the older value below it
+        let mut filter = BloomFilter::new(index.len(), BITS_PER_KEY);
+        for (key, _) in &index {
+            filter.insert(key);
+        }
+        let filter_bytes = filter.to_bytes();
+        let filter_offset = index_offset + buf.len() as u64;
         writer.write_all(&buf)?;
-        writer.write_all(&index_crc(&buf, index_offset).to_le_bytes())?;
+        writer.write_all(&filter_bytes)?;
+        writer.write_all(
+            &block_crc(&buf, &filter_bytes, filter_offset, index_offset).to_le_bytes(),
+        )?;
+        writer.write_all(&filter_offset.to_le_bytes())?;
         writer.write_all(&index_offset.to_le_bytes())?;
 
         writer.flush()?;
@@ -129,7 +157,8 @@ impl SSTable {
             path: path.to_path_buf(),
             index_offset,
             salt,
-            len: index_offset + buf.len() as u64 + FOOTER,
+            len: filter_offset + filter_bytes.len() as u64 + FOOTER,
+            filter: Some(filter),
         })
     }
 
@@ -139,29 +168,54 @@ impl SSTable {
         let len = file.metadata()?.len();
 
         let mut header = [0u8; HEADER_LEN as usize];
-        if len < HEADER_LEN + FOOTER {
+        if len < HEADER_LEN + FOOTER_V1 {
             return Err(Corruption::error(path, 0, Damage::Truncated));
         }
         file.read_exact(&mut header)?;
-        let salt = record::parse_header(path, &header, SST_MAGIC)?;
+        let (magic, salt) = record::parse_header_any(path, &header, &[SST_MAGIC, SST_MAGIC_V1])?;
+        let v1 = magic == SST_MAGIC_V1;
+        let footer_len = if v1 { FOOTER_V1 } else { FOOTER };
+        if len < HEADER_LEN + footer_len {
+            return Err(Corruption::error(path, 0, Damage::Truncated));
+        }
 
-        file.seek(SeekFrom::Start(len - 8))?;
-        let mut footer = [0u8; 8];
+        file.seek(SeekFrom::Start(len - footer_len))?;
+        let mut footer = vec![0u8; footer_len as usize];
         file.read_exact(&mut footer)?;
-        let index_offset = u64::from_le_bytes(footer);
+        let u64_at = |at: usize| u64::from_le_bytes(footer[at..at + 8].try_into().unwrap());
+        let index_offset = u64_at(footer.len() - 8);
+        let filter_offset = if v1 { len - footer_len } else { u64_at(4) };
+        let crc = u32::from_le_bytes(footer[..4].try_into().unwrap());
 
-        if index_offset < HEADER_LEN || index_offset > len - FOOTER {
+        if index_offset < HEADER_LEN
+            || index_offset > filter_offset
+            || filter_offset > len - footer_len
+        {
             return Err(Corruption::error(path, len - 8, Damage::BadFooter));
         }
 
-        // index + its crc, checked before trusting a single length inside it
-        let mut block = vec![0u8; (len - 8 - index_offset) as usize];
+        // index (and filter) checked against the crc before trusting a single
+        // length inside them
+        let mut block = vec![0u8; (len - footer_len - index_offset) as usize];
         file.seek(SeekFrom::Start(index_offset))?;
         file.read_exact(&mut block)?;
-        let (index_bytes, crc) = block.split_at(block.len() - 4);
-        if index_crc(index_bytes, index_offset) != u32::from_le_bytes(crc.try_into().unwrap()) {
+        let (index_bytes, filter_bytes) = block.split_at((filter_offset - index_offset) as usize);
+        let expected = if v1 {
+            index_crc(index_bytes, index_offset)
+        } else {
+            block_crc(index_bytes, filter_bytes, filter_offset, index_offset)
+        };
+        if expected != crc {
             return Err(Corruption::error(path, index_offset, Damage::Checksum));
         }
+        let filter = if v1 {
+            None
+        } else {
+            Some(
+                BloomFilter::from_bytes(filter_bytes)
+                    .map_err(|_| Corruption::error(path, filter_offset, Damage::BadFooter))?,
+            )
+        };
         let index_len = index_bytes.len() as u64;
         let mut reader = index_bytes;
 
@@ -192,11 +246,15 @@ impl SSTable {
             index_offset,
             salt,
             len,
+            filter,
         })
     }
 
     // binary search the index and get the value, one seek one read
     pub fn get(&self, key: &str) -> io::Result<Lookup> {
+        if !self.may_contain(key) {
+            return Ok(Lookup::NotFound);
+        }
         let offset = match self.index.binary_search_by(|(k, _)| k.as_str().cmp(key)) {
             Ok(i) => self.index[i].1,
             Err(_) => return Ok(Lookup::NotFound),
@@ -212,6 +270,11 @@ impl SSTable {
             self.index_offset,
         )?;
         Ok(value.map_or(Lookup::Deleted, Lookup::Found))
+    }
+
+    /// False only when the key is certainly not in this table.
+    pub fn may_contain(&self, key: &str) -> bool {
+        self.filter.as_ref().is_none_or(|f| f.may_contain(key))
     }
 
     pub fn path(&self) -> &Path {
@@ -543,5 +606,96 @@ mod tests {
             );
         }
         std::fs::remove_file(&path).unwrap();
+    }
+
+    fn table_of(name: &str, entries: &[(&str, Option<&str>)]) -> (SSTable, PathBuf) {
+        let path = temp_path(name);
+        let t = SSTable::write_sorted(entries.iter().map(|&(k, v)| Ok((k, v))), &path).unwrap();
+        (t, path)
+    }
+
+    // a miss the filter rules out never opens the file: with the file gone,
+    // most absent keys still answer NotFound instead of an io error
+    #[test]
+    fn bloom_answers_most_misses_without_touching_disk() {
+        let keys: Vec<String> = (0..1000).map(|i| format!("key{i:04}")).collect();
+        let entries: Vec<(&str, Option<&str>)> =
+            keys.iter().map(|k| (k.as_str(), Some("v"))).collect();
+        let (t, path) = table_of("bloom_skip", &entries);
+        let t = SSTable::open(t.path()).unwrap(); // the filter survives a reopen
+        fs::remove_file(&path).unwrap();
+        let answered = (0..1000)
+            .filter(|i| matches!(t.get(&format!("absent{i}")), Ok(Lookup::NotFound)))
+            .count();
+        assert!(
+            answered > 950,
+            "only {answered} of 1000 misses skipped disk"
+        );
+        assert!(keys.iter().all(|k| t.may_contain(k)), "no false negatives");
+    }
+
+    // a tombstone has to pass the filter, or the value it deletes comes back
+    #[test]
+    fn tombstones_are_in_the_filter() {
+        let (t, path) = table_of("bloom_tombstone", &[("gone", None), ("kept", Some("v"))]);
+        let t = SSTable::open(t.path()).unwrap();
+        assert!(t.may_contain("gone"));
+        assert!(matches!(t.get("gone").unwrap(), Lookup::Deleted));
+        fs::remove_file(path).unwrap();
+    }
+
+    // tables written before #5 have no filter and a 12-byte footer; they
+    // still open and every key is a maybe
+    #[test]
+    fn version_1_table_without_a_filter_still_reads() {
+        let path = temp_path("v1_table");
+        let salt = 0x1234_5678;
+        let mut bytes = record::header(SST_MAGIC_V1, salt).to_vec();
+        let mut index = Vec::new();
+        for (k, v) in [("a", Some("1")), ("b", None), ("c", Some("3"))] {
+            let offset = bytes.len() as u64;
+            record::encode(&mut bytes, salt, k, v);
+            index.extend((k.len() as u32).to_le_bytes());
+            index.extend(k.as_bytes());
+            index.extend(offset.to_le_bytes());
+        }
+        let index_offset = bytes.len() as u64;
+        bytes.extend(&index);
+        bytes.extend(index_crc(&index, index_offset).to_le_bytes());
+        bytes.extend(index_offset.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+
+        let t = SSTable::open(&path).unwrap();
+        assert!(t.may_contain("anything"));
+        assert_eq!(expect_found(t.get("a").unwrap()), "1");
+        assert!(matches!(t.get("b").unwrap(), Lookup::Deleted));
+        assert!(matches!(t.get("z").unwrap(), Lookup::NotFound));
+        assert_eq!(t.iter_entries().unwrap().count(), 3);
+        fs::remove_file(path).unwrap();
+    }
+
+    // a flipped byte anywhere in the filter is caught by the footer crc
+    #[test]
+    fn flipped_filter_byte_is_corruption() {
+        let (t, path) = table_of("bloom_flip", &[("a", Some("1")), ("b", Some("2"))]);
+        let len = t.file_len();
+        let filter_offset = {
+            let bytes = fs::read(&path).unwrap();
+            u64::from_le_bytes(
+                bytes[(len - 16) as usize..(len - 8) as usize]
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        for at in filter_offset..len - FOOTER {
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[at as usize] ^= 0x01;
+            let flipped = temp_path("bloom_flip_copy");
+            fs::write(&flipped, &bytes).unwrap();
+            let err = SSTable::open(&flipped).err().expect("flip not caught");
+            assert!(Corruption::of(&err).is_some(), "{err}");
+            fs::remove_file(flipped).unwrap();
+        }
+        fs::remove_file(path).unwrap();
     }
 }

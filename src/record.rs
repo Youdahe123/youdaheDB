@@ -24,7 +24,9 @@ const RECORD_HEAD: u64 = 16;
 /// it was written by an older build (or is not ours), and gets refused
 /// untouched instead of misparsed.
 pub const WAL_MAGIC: [u8; 8] = *b"YDBWAL01";
-pub const SST_MAGIC: [u8; 8] = *b"YDBSST01";
+/// SSTables written before bloom filters (#5): still read, never written.
+pub const SST_MAGIC_V1: [u8; 8] = *b"YDBSST01";
+pub const SST_MAGIC: [u8; 8] = *b"YDBSST02";
 pub const HEADER_LEN: u64 = 16;
 
 /// Largest key and value accepted. Writes over the limit are refused, and
@@ -52,13 +54,30 @@ pub fn header(magic: [u8; 8], salt: u32) -> [u8; HEADER_LEN as usize] {
 
 /// Checks a full header against `magic` and returns its salt.
 pub fn parse_header(file: &Path, header: &[u8], magic: [u8; 8]) -> io::Result<u32> {
-    if header.len() < HEADER_LEN as usize || header[..8] != magic {
+    parse_header_any(file, header, &[magic]).map(|(_, salt)| salt)
+}
+
+/// Like `parse_header`, for a file type with more than one format version.
+/// Returns which of `magics` matched, and the salt.
+pub fn parse_header_any(
+    file: &Path,
+    header: &[u8],
+    magics: &[[u8; 8]],
+) -> io::Result<([u8; 8], u32)> {
+    let magic = match header
+        .get(..8)
+        .and_then(|m| magics.iter().find(|&&x| x == m))
+    {
+        Some(&m) => m,
+        None => return Err(Corruption::error(file, 0, Damage::UnknownFormat)),
+    };
+    if header.len() < HEADER_LEN as usize {
         return Err(Corruption::error(file, 0, Damage::UnknownFormat));
     }
     if crc32(&header[..12]) != u32_at(header, 12) {
         return Err(Corruption::error(file, 0, Damage::Checksum));
     }
-    Ok(u32_at(header, 8))
+    Ok((magic, u32_at(header, 8)))
 }
 
 /// Refuses a write the reader would reject as corrupt.
