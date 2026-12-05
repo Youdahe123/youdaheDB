@@ -293,13 +293,18 @@ An append-only file where every operation is recorded before it is applied anywh
 
 Appending is `O(1)` and needs no seek, which is why a WAL is fast despite touching disk on every write — sequential disk writes are cheap, random ones are not.
 
-**On-disk format** — length-prefixed, little-endian, no framing beyond the lengths:
+**On-disk format** — little-endian. The file starts with a 16-byte header, then one record per operation:
 
 ```
-[ key_len: u32 ][ key bytes ][ val_len: u32 ][ value bytes ]
+header: [ magic "YDBWAL01" ][ salt: u32 ][ header_crc: u32 ]
+record: [ head_crc: u32 ][ key_len: u32 ][ val_len: u32 ][ body_crc: u32 ][ key ][ value ]
 ```
+
+`head_crc` covers the lengths and `body_crc`, and is checked before any length is trusted. `body_crc` covers the key and value. Both are CRC-32 seeded with the file's random salt, so a record copied into a value, or left over from an older file, can't pass the check. Keys are capped at 64 KiB and values at 4 MiB. SSTables use the same records behind a `YDBSST01` header.
 
 A delete writes `u32::MAX` in the value-length slot as a tombstone sentinel, so replay can tell a deletion from a zero-length string.
+
+On replay, a damaged record with nothing intact after it is a write torn by a crash, and gets cut off. A damaged record with intact records after it is real corruption, so the engine refuses to open and leaves the file untouched rather than drop acknowledged writes. Data directories from before this format are refused with an `UnknownFormat` error.
 
 **Why a log can represent a map.** It doesn't, directly — it represents *history*. Replay it front to back and later records overwrite earlier ones; the final state is the map. That is also why replay is idempotent: re-running the same history twice lands on the same result, which is what makes crash recovery safe to retry.
 
