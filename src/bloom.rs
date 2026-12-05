@@ -13,6 +13,11 @@ use std::io;
 /// About a 1% false-positive rate at 7 probes.
 pub const BITS_PER_KEY: usize = 10;
 
+/// First byte of a serialized filter: which kind of filter follows, so a later
+/// one (a prefix filter, a different hash) is a new kind, not a new table
+/// format. 1 = whole-key filter, this hash, double hashing.
+const KIND_WHOLE_KEY: u8 = 1;
+
 /// The most probes a filter may claim; anything above is a damaged filter.
 const MAX_PROBES: u8 = 30;
 
@@ -71,9 +76,10 @@ impl BloomFilter {
             .all(|p| self.bits[p / 8] & (1 << (p % 8)) != 0)
     }
 
-    /// `[probes: u8][bits...]`
+    /// `[kind: u8][probes: u8][bits...]`
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(1 + self.bits.len());
+        let mut out = Vec::with_capacity(2 + self.bits.len());
+        out.push(KIND_WHOLE_KEY);
         out.push(self.probes);
         out.extend(&self.bits);
         out
@@ -82,8 +88,11 @@ impl BloomFilter {
     /// The caller has already checked the bytes' crc; this only refuses a
     /// shape no writer produces.
     pub fn from_bytes(bytes: &[u8]) -> io::Result<BloomFilter> {
-        match bytes.split_first() {
-            Some((&probes, bits)) if (1..=MAX_PROBES).contains(&probes) && !bits.is_empty() => {
+        match bytes {
+            [KIND_WHOLE_KEY, probes, bits @ ..]
+                if (1..=MAX_PROBES).contains(probes) && !bits.is_empty() =>
+            {
+                let probes = *probes;
                 Ok(BloomFilter {
                     bits: bits.to_vec(),
                     probes,
@@ -150,7 +159,13 @@ mod tests {
 
     #[test]
     fn malformed_bytes_are_refused() {
-        for bad in [&[][..], &[7][..], &[0, 1, 2][..], &[31, 1, 2][..]] {
+        for bad in [
+            &[][..],
+            &[1, 7][..],
+            &[1, 0, 1, 2][..],
+            &[1, 31, 1, 2][..],
+            &[2, 7, 1, 2][..], // an unknown kind
+        ] {
             assert!(BloomFilter::from_bytes(bad).is_err(), "{bad:?}");
         }
     }
@@ -180,5 +195,5 @@ mod tests {
         );
     }
 
-    const KNOWN_CRC: u32 = 3_080_446_864;
+    const KNOWN_CRC: u32 = 1_574_630_518;
 }

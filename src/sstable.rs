@@ -226,6 +226,13 @@ impl SSTable {
             let mut len_buf = [0u8; 4];
             reader.read_exact(&mut len_buf)?;
             let key_len = u32::from_le_bytes(len_buf) as usize;
+            if key_len > reader.len() {
+                return Err(Corruption::error(
+                    path,
+                    index_offset + consumed,
+                    Damage::BadLength,
+                ));
+            }
 
             let mut key_buf = vec![0u8; key_len];
             reader.read_exact(&mut key_buf)?;
@@ -697,5 +704,80 @@ mod tests {
             fs::remove_file(flipped).unwrap();
         }
         fs::remove_file(path).unwrap();
+    }
+
+    // QA #5 (d): crafted filter_offset/index_offset with the crc recomputed
+    // over whatever the crafted offsets select, so only the offset checks and
+    // parsers stand between the file and a panic. Every case must be Err.
+    #[test]
+    fn qa_crafted_v2_footer_offsets_error_never_panic() {
+        let entries: Vec<(String, Option<String>)> = (0..50)
+            .map(|i| (format!("key{i:03}"), Some(format!("value{i}"))))
+            .collect();
+        let path = temp_path("qa_crafted_footer");
+        let t = SSTable::write_sorted(entries.into_iter().map(Ok), &path).unwrap();
+        let good = fs::read(&path).unwrap();
+        let len = good.len() as u64;
+        assert_eq!(len, t.file_len());
+        let body = len - FOOTER;
+        let real_index = u64::from_le_bytes(good[(len - 8) as usize..].try_into().unwrap());
+        let real_filter = u64::from_le_bytes(
+            good[(len - 16) as usize..(len - 8) as usize]
+                .try_into()
+                .unwrap(),
+        );
+
+        let cases: Vec<(&str, u64, u64)> = vec![
+            ("filter before index", real_index - 1, real_index),
+            ("swapped", real_index, real_filter),
+            ("index inside header", real_filter, 0),
+            ("index at 15", real_filter, HEADER_LEN - 1),
+            ("filter past footer", body + 1, real_index),
+            ("filter u64::MAX", u64::MAX, real_index),
+            ("index u64::MAX", real_filter, u64::MAX),
+            ("both u64::MAX", u64::MAX, u64::MAX),
+            ("index at records start", real_filter, HEADER_LEN),
+            ("index mid-record", real_filter, HEADER_LEN + 5),
+            ("filter mid-index", real_index + 3, real_index),
+            ("filter one byte before end", body - 1, real_index),
+            ("empty filter", body, real_index),
+            ("both at footer", body, body),
+            ("index one past filter", real_filter, real_filter + 1),
+        ];
+        let mut failures = Vec::new();
+        for (name, filter_offset, index_offset) in cases {
+            let mut bytes = good[..body as usize].to_vec();
+            let crc = if index_offset <= filter_offset && filter_offset <= body {
+                block_crc(
+                    &good[index_offset as usize..filter_offset as usize],
+                    &good[filter_offset as usize..body as usize],
+                    filter_offset,
+                    index_offset,
+                )
+            } else {
+                // offsets out of the file: the reader must refuse before
+                // slicing, so any crc will do
+                0xdead_beef
+            };
+            bytes.extend(crc.to_le_bytes());
+            bytes.extend(filter_offset.to_le_bytes());
+            bytes.extend(index_offset.to_le_bytes());
+            let crafted = temp_path("qa_crafted_footer_copy");
+            fs::write(&crafted, &bytes).unwrap();
+            match std::panic::catch_unwind(|| SSTable::open(&crafted)) {
+                Err(_) => failures.push(format!("{name}: PANIC")),
+                Ok(Ok(t)) => failures.push(format!(
+                    "{name}: opened Ok with {} index entries",
+                    t.index.len()
+                )),
+                Ok(Err(_)) => {}
+            }
+            fs::remove_file(&crafted).unwrap();
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(
+            failures.is_empty(),
+            "crafted footers not refused: {failures:#?}"
+        );
     }
 }
