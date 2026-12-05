@@ -276,6 +276,15 @@ impl SSTable {
             index.push((key, offset));
             consumed += (4 + key_len + 8) as u64;
         }
+        // the blocks must cover the whole record region from its first byte,
+        // or get would miss records that compaction's full scan still sees
+        let covered = match index.first() {
+            Some(&(_, first)) => first == HEADER_LEN,
+            None => index_offset == HEADER_LEN,
+        };
+        if !covered {
+            return Err(Corruption::error(path, index_offset, Damage::BadFooter));
+        }
 
         Ok(SSTable {
             index,
@@ -951,5 +960,37 @@ mod tests {
             .expect("disordered index accepted");
         assert!(Corruption::of(&err).is_some(), "{err}");
         fs::remove_file(path).unwrap();
+    }
+
+    // a crc-valid index that skips the first record, or is empty over a
+    // non-empty record region, would hide records from get
+    #[test]
+    fn index_that_misses_records_is_refused() {
+        let salt = 0x0bad_f00d;
+        for skip in [1usize, 2] {
+            let path = temp_path(&format!("sparse_uncovered_{skip}"));
+            let mut bytes = record::header(SST_MAGIC_V1, salt).to_vec();
+            let mut offsets = Vec::new();
+            for (k, v) in [("a", "1"), ("b", "2")] {
+                offsets.push((k, bytes.len() as u64));
+                record::encode(&mut bytes, salt, k, Some(v));
+            }
+            let index_offset = bytes.len() as u64;
+            let mut index = Vec::new();
+            for (k, off) in offsets.into_iter().skip(skip) {
+                index.extend((k.len() as u32).to_le_bytes());
+                index.extend(k.as_bytes());
+                index.extend(off.to_le_bytes());
+            }
+            bytes.extend(&index);
+            bytes.extend(index_crc(&index, index_offset).to_le_bytes());
+            bytes.extend(index_offset.to_le_bytes());
+            fs::write(&path, &bytes).unwrap();
+            let err = SSTable::open(&path)
+                .err()
+                .expect("uncovered records accepted");
+            assert!(Corruption::of(&err).is_some(), "{err}");
+            fs::remove_file(path).unwrap();
+        }
     }
 }
