@@ -14,7 +14,7 @@
 
 <img src="docs/img/stats.png" alt="3 regions, one cluster · 1 Raft group per range · 3 consistency levels · 0 external crates" width="100%">
 
-A horizontally scalable database engine inspired by CockroachDB and Google Spanner: a custom Log-Structured Merge Tree storage engine, Raft-based consensus for fault-tolerant replication, a SQL-compatible query layer with latency-aware multi-region routing, ACID transactions via two-phase commit and optimistic concurrency control, and automatic resharding using consistent hashing — with configurable strong, eventual, and causal consistency.
+A horizontally scalable database engine inspired by CockroachDB and Google Spanner, built from the bottom up. The custom Log-Structured Merge Tree storage engine is built and tested today. Designed and next: Raft-based consensus for fault-tolerant replication, a SQL-compatible query layer with latency-aware multi-region routing, ACID transactions via two-phase commit and optimistic concurrency control, and automatic resharding using consistent hashing — with configurable strong, eventual, and causal consistency.
 
 Built layer by layer, in the open, with zero external crates.
 
@@ -338,7 +338,7 @@ In an LSM-tree, deleting data always makes the database bigger. It only gets sma
 
 ### Compaction
 
-As SSTables accumulate, every read miss searches more files and superseded values are never reclaimed. Leveled compaction merges SSTables from Level N into the overlapping tables at Level N+1: duplicate keys resolve to their newest version, tombstones are garbage collected, and the output is written with fresh Bloom filters and indexes. Compaction is rate-limited so background merging cannot starve foreground I/O.
+As SSTables accumulate, every read miss searches more files and superseded values are never reclaimed. Today `compact()` merges every SSTable into one run, keeping the newest version of each key and dropping tombstones. Planned ([#10](https://github.com/Youdahe123/youdaheDB/issues/10), [#17](https://github.com/Youdahe123/youdaheDB/issues/17)): leveled compaction, which merges SSTables from Level N into the overlapping tables at Level N+1: duplicate keys resolve to their newest version, tombstones are garbage collected, and the output is written with fresh Bloom filters and indexes. Compaction will be rate-limited so background merging cannot starve foreground I/O.
 
 A tombstone may only be dropped once **no older run can still hold that key**. Drop it early and the delete is undone.
 

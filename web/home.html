@@ -356,20 +356,20 @@ a.cell:hover .go{color:var(--t0)}
   <section class="sec">
     <div class="kicker">The reasoning</div>
     <h2>Why split it into pieces</h2>
-    <p class="lede plain">Adding data and searching data want opposite things. Keeping them apart is
-      the whole trick.</p>
+    <p class="lede plain"><span class="pill status designed">Designed</span>Adding data and searching data
+      want opposite things. Keeping them apart is the whole trick. None of this is built yet; it is the plan.</p>
     <div class="grid g2 feat">
       <div class="cell"><div class="n">01</div><h3>Updating shouldn't slow down searching</h3>
         <p>If a huge update writes straight into the thing answering searches, searches get slow. So updates
-           go into a queue, and the search side picks them up when it has room.</p></div>
+           will go into a queue, and the search side will pick them up when it has room.</p></div>
       <div class="cell"><div class="n">02</div><h3>Swap the AI model without downtime</h3>
-        <p>Old and new versions sit side by side instead of overwriting. Switching is just pointing at the
-           new one — and undoing it is pointing back.</p></div>
+        <p>Old and new versions will sit side by side instead of overwriting. Switching will be just pointing at
+           the new one — and undoing it is pointing back.</p></div>
       <div class="cell"><div class="n">03</div><h3>Leave out what you don't need</h3>
         <p>A search result showing up a second late is fine; it doesn't need a bank's guarantees. Skipping
            the features it never uses is exactly what makes it fast.</p></div>
       <div class="cell"><div class="n">04</div><h3>Only pay for the fast storage you use</h3>
-        <p>Everything is kept on cheap disk. Only the part people actually search gets copied onto the
+        <p>Everything will be kept on cheap disk. Only the part people actually search gets copied onto the
            expensive fast storage.</p></div>
     </div>
   </section>

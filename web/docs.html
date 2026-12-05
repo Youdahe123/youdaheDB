@@ -159,7 +159,7 @@ h1.big{font-size:36px;margin-bottom:12px}
       <h2>Storage engine <span class="pill status built">Built</span></h2>
       <p>A log-structured merge tree. Writes are sequential appends, never random writes.</p>
       <h3>Write-ahead log</h3>
-      <p>Every mutation is appended to <code>data.wal</code> and <code>fsync</code>ed before it is
+      <p>Every mutation is appended to <code>data/data.wal</code> and <code>fsync</code>ed before it is
         acknowledged. On startup the log is replayed to rebuild the memtable, so a process killed with
         <code>SIGKILL</code> loses nothing that was acknowledged.</p>
       <h3>Memtable</h3>
