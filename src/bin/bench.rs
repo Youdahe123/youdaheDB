@@ -397,6 +397,10 @@ fn main() -> io::Result<()> {
             before as f64 / live as f64,
             after as f64 / live as f64,
         );
+        println!(
+            "  index:  {} bytes of sparse index in memory for {} bytes of tables",
+            s.index_memory_bytes, s.sstable_bytes
+        );
         drop(db);
         if let Some(d) = temp_dir {
             std::fs::remove_dir_all(d)?;

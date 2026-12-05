@@ -42,6 +42,11 @@ fn splitmix64(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The 64-bit hash every probe position is derived from.
+pub fn key_hash(key: &str) -> u64 {
+    splitmix64(fnv1a(key.as_bytes()))
+}
+
 impl BloomFilter {
     pub fn new(expected_items: usize, bits_per_item: usize) -> BloomFilter {
         // at least 64 bits, so a tiny table still gets a useful filter
@@ -58,21 +63,27 @@ impl BloomFilter {
     // Double hashing (Kirsch-Mitzenmacher): probe i lands on h1 + i*h2. h2 is
     // odd so the probes don't collapse onto one bit when h2 shares a factor
     // with the bit count.
-    fn positions(&self, key: &str) -> impl Iterator<Item = usize> {
-        let h1 = splitmix64(fnv1a(key.as_bytes()));
+    fn positions(&self, h1: u64) -> impl Iterator<Item = usize> {
         let h2 = splitmix64(h1) | 1;
         let m = (self.bits.len() * 8) as u64;
         (0..self.probes as u64).map(move |i| (h1.wrapping_add(i.wrapping_mul(h2)) % m) as usize)
     }
 
+    #[cfg(test)]
     pub fn insert(&mut self, key: &str) {
-        for p in self.positions(key).collect::<Vec<_>>() {
+        self.insert_hash(key_hash(key));
+    }
+
+    /// Inserts a key by its `key_hash`, so a writer can collect 8 bytes per
+    /// key and size the filter once it knows the count.
+    pub fn insert_hash(&mut self, h1: u64) {
+        for p in self.positions(h1).collect::<Vec<_>>() {
             self.bits[p / 8] |= 1 << (p % 8);
         }
     }
 
     pub fn may_contain(&self, key: &str) -> bool {
-        self.positions(key)
+        self.positions(key_hash(key))
             .all(|p| self.bits[p / 8] & (1 << (p % 8)) != 0)
     }
 

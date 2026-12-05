@@ -4,11 +4,12 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 
 use std::path::{Path, PathBuf};
 
-use crate::bloom::{BloomFilter, BITS_PER_KEY};
+use crate::bloom::{self, BloomFilter, BITS_PER_KEY};
 use crate::memtable::{Lookup, MemTable};
 use crate::record::{self, Corruption, Damage, HEADER_LEN, SST_MAGIC, SST_MAGIC_V1};
 
 pub struct SSTable {
+    // sparse: the first key and offset of each block, not every key (#6)
     index: Vec<(String, u64)>,
     path: PathBuf,
     index_offset: u64,
@@ -53,6 +54,15 @@ pub fn sync_parent_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// A block is closed once it holds this many bytes of records. The index has
+/// one entry per block, so its size follows the data, not the key count.
+pub const BLOCK_SIZE: u64 = 4096;
+
+// A block is a run of records with no framing of its own: it ends where the
+// next index entry's block starts, or at the index. A dense index (every
+// key, as tables before #6 were written) is just one record per block, so
+// those tables read unchanged.
+//
 // layout (YDBSST02):
 //   [header: 16][records...][index][filter][crc32: u32][filter_offset: u64][index_offset: u64]
 // The crc covers index, filter and both offsets, so a damaged footer is caught
@@ -101,7 +111,11 @@ impl SSTable {
         let file = File::create(&tmp_path)?;
         let mut writer = BufWriter::new(file);
 
-        let mut index: Vec<(String, u64)> = Vec::with_capacity(entries.size_hint().0);
+        let mut index: Vec<(String, u64)> = Vec::new();
+        // the filter is sized by key count, known only at the end; 8 bytes a
+        // key here instead of holding every key
+        let mut hashes: Vec<u64> = Vec::with_capacity(entries.size_hint().0);
+        let mut block_start: Option<u64> = None;
         let salt = record::new_salt();
         writer.write_all(&record::header(SST_MAGIC, salt))?;
         let mut offset: u64 = HEADER_LEN;
@@ -111,7 +125,11 @@ impl SSTable {
         for entry in entries {
             let (key, value) = entry?;
             let key = key.as_ref();
-            index.push((key.to_string(), offset));
+            hashes.push(bloom::key_hash(key));
+            if block_start.is_none_or(|start| offset - start >= BLOCK_SIZE) {
+                index.push((key.to_string(), offset));
+                block_start = Some(offset);
+            }
 
             buf.clear();
             record::encode(&mut buf, salt, key, value.as_ref().map(|v| v.as_ref()));
@@ -129,9 +147,9 @@ impl SSTable {
         }
         // every key goes in, tombstones included: a delete has to be found to
         // shadow the older value below it
-        let mut filter = BloomFilter::new(index.len(), BITS_PER_KEY);
-        for (key, _) in &index {
-            filter.insert(key);
+        let mut filter = BloomFilter::new(hashes.len(), BITS_PER_KEY);
+        for h in hashes {
+            filter.insert_hash(h);
         }
         let filter_bytes = filter.to_bytes();
         let filter_offset = index_offset + buf.len() as u64;
@@ -243,6 +261,18 @@ impl SSTable {
             reader.read_exact(&mut offset_buf)?;
             let offset = u64::from_le_bytes(offset_buf);
 
+            // blocks start in order inside the record region, keys ascending,
+            // or a lookup would read the wrong range
+            let in_order = index
+                .last()
+                .is_none_or(|(prev, prev_off): &(String, u64)| *prev < key && *prev_off < offset);
+            if !in_order || offset < HEADER_LEN || offset >= index_offset {
+                return Err(Corruption::error(
+                    path,
+                    index_offset + consumed,
+                    Damage::BadFooter,
+                ));
+            }
             index.push((key, offset));
             consumed += (4 + key_len + 8) as u64;
         }
@@ -257,26 +287,49 @@ impl SSTable {
         })
     }
 
-    // binary search the index and get the value, one seek one read
+    // Bloom filter, then a binary search of the sparse index for the one
+    // block that could hold the key: the last whose first key is <= it. That
+    // block comes off disk in a single read and is scanned in memory.
     pub fn get(&self, key: &str) -> io::Result<Lookup> {
         if !self.may_contain(key) {
             return Ok(Lookup::NotFound);
         }
-        let offset = match self.index.binary_search_by(|(k, _)| k.as_str().cmp(key)) {
-            Ok(i) => self.index[i].1,
-            Err(_) => return Ok(Lookup::NotFound),
-        };
+        let i = self
+            .index
+            .partition_point(|(first, _)| first.as_str() <= key);
+        if i == 0 {
+            return Ok(Lookup::NotFound); // before the table's first key
+        }
+        let start = self.index[i - 1].1;
+        let end = self.index.get(i).map_or(self.index_offset, |&(_, off)| off);
 
+        let mut block = vec![0u8; (end - start) as usize];
         let mut file = File::open(&self.path)?;
-        file.seek(SeekFrom::Start(offset))?;
-        let (_, value, _) = record::read(
-            &mut BufReader::new(file),
-            &self.path,
-            self.salt,
-            offset,
-            self.index_offset,
-        )?;
-        Ok(value.map_or(Lookup::Deleted, Lookup::Found))
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut block)?;
+
+        let mut reader = &block[..];
+        let mut pos = start;
+        while pos < end {
+            let (k, value, size) = record::read(&mut reader, &self.path, self.salt, pos, end)?;
+            match k.as_str().cmp(key) {
+                std::cmp::Ordering::Less => pos += size,
+                std::cmp::Ordering::Equal => {
+                    return Ok(value.map_or(Lookup::Deleted, Lookup::Found))
+                }
+                std::cmp::Ordering::Greater => break,
+            }
+        }
+        Ok(Lookup::NotFound)
+    }
+
+    /// Bytes the in-memory index holds: keys plus offsets and per-entry
+    /// overhead. One entry per block, so it scales with data, not keys.
+    pub fn index_memory(&self) -> usize {
+        self.index
+            .iter()
+            .map(|(k, _)| k.capacity() + std::mem::size_of::<(String, u64)>())
+            .sum()
     }
 
     /// False only when the key is certainly not in this table.
@@ -779,5 +832,124 @@ mod tests {
             failures.is_empty(),
             "crafted footers not refused: {failures:#?}"
         );
+    }
+
+    fn numbered(n: usize) -> Vec<(String, String)> {
+        (0..n)
+            .map(|i| {
+                (
+                    format!("key{:06}", i * 2),
+                    format!("value-{i}-{}", "x".repeat(40)),
+                )
+            })
+            .collect()
+    }
+
+    fn write_numbered(name: &str, rows: &[(String, String)]) -> SSTable {
+        let path = temp_path(name);
+        SSTable::write_sorted(
+            rows.iter().map(|(k, v)| Ok((k.as_str(), Some(v.as_str())))),
+            &path,
+        )
+        .unwrap()
+    }
+
+    // every key found through the sparse index, and keys between them (odd
+    // numbers) missing, with the filter switched off so each miss really
+    // scans its block
+    #[test]
+    fn sparse_index_finds_every_key_and_rejects_the_gaps() {
+        let rows = numbered(10_000);
+        let t = write_numbered("sparse_lookup", &rows);
+        let mut t = SSTable::open(t.path()).unwrap();
+        assert!(
+            t.index.len() > 50 && t.index.len() < rows.len() / 20,
+            "{} blocks",
+            t.index.len()
+        );
+        t.filter = None;
+        for (k, v) in &rows {
+            assert_eq!(expect_found(t.get(k).unwrap()), *v, "{k}");
+        }
+        for i in 0..10_000 {
+            let gap = format!("key{:06}", i * 2 + 1);
+            assert!(matches!(t.get(&gap).unwrap(), Lookup::NotFound), "{gap}");
+        }
+        for outside in ["", "a", "key", "key999999", "zzz"] {
+            assert!(
+                matches!(t.get(outside).unwrap(), Lookup::NotFound),
+                "{outside}"
+            );
+        }
+        fs::remove_file(t.path()).unwrap();
+    }
+
+    // acceptance for #6: index memory far below one entry per key
+    #[test]
+    fn sparse_index_memory_is_far_below_dense() {
+        let rows = numbered(10_000);
+        let t = write_numbered("sparse_memory", &rows);
+        let dense: usize = rows
+            .iter()
+            .map(|(k, _)| k.len() + std::mem::size_of::<(String, u64)>())
+            .sum();
+        let sparse = t.index_memory();
+        eprintln!(
+            "10k keys: sparse index {sparse} B in {} blocks, dense {dense} B",
+            t.index.len()
+        );
+        assert!(sparse * 20 < dense, "sparse {sparse} B vs dense {dense} B");
+        fs::remove_file(t.path()).unwrap();
+    }
+
+    // a record bigger than a block gets a block to itself and still reads
+    #[test]
+    fn value_larger_than_a_block_reads_back() {
+        let big = "b".repeat(3 * BLOCK_SIZE as usize);
+        let path = temp_path("sparse_big");
+        let rows = [
+            ("a", Some("small")),
+            ("b", Some(big.as_str())),
+            ("c", None),
+            ("d", Some("after")),
+        ];
+        let t = SSTable::write_sorted(rows.iter().map(|&(k, v)| Ok((k, v))), &path).unwrap();
+        let t = SSTable::open(t.path()).unwrap();
+        assert_eq!(expect_found(t.get("b").unwrap()), big);
+        assert_eq!(expect_found(t.get("a").unwrap()), "small");
+        assert!(matches!(t.get("c").unwrap(), Lookup::Deleted));
+        assert_eq!(expect_found(t.get("d").unwrap()), "after");
+        fs::remove_file(path).unwrap();
+    }
+
+    // index entries out of order would send lookups to the wrong block; even
+    // with a matching crc, open refuses them
+    #[test]
+    fn out_of_order_index_is_refused() {
+        let path = temp_path("sparse_disorder");
+        let salt = 0x0bad_cafe;
+        let mut bytes = record::header(SST_MAGIC_V1, salt).to_vec();
+        let mut offsets = Vec::new();
+        for (k, v) in [("a", "1"), ("b", "2")] {
+            offsets.push((k, bytes.len() as u64));
+            record::encode(&mut bytes, salt, k, Some(v));
+        }
+        offsets.reverse(); // b before a
+        let index_offset = bytes.len() as u64;
+        let mut index = Vec::new();
+        for (k, off) in offsets {
+            index.extend((k.len() as u32).to_le_bytes());
+            index.extend(k.as_bytes());
+            index.extend(off.to_le_bytes());
+        }
+        bytes.extend(&index);
+        bytes.extend(index_crc(&index, index_offset).to_le_bytes());
+        bytes.extend(index_offset.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let err = SSTable::open(&path)
+            .err()
+            .expect("disordered index accepted");
+        assert!(Corruption::of(&err).is_some(), "{err}");
+        fs::remove_file(path).unwrap();
     }
 }

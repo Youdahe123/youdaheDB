@@ -77,6 +77,8 @@ pub struct Stats {
     pub compactions: u64,
     /// size of the SSTables live right now
     pub sstable_bytes: u64,
+    /// memory held by the live SSTables' sparse indexes (#6)
+    pub index_memory_bytes: u64,
 }
 
 impl Stats {
@@ -509,6 +511,7 @@ impl LsmTree {
         Stats {
             wal_bytes: self.retired_wal_bytes + self.wal.bytes_written(),
             sstable_bytes: self.sstables.iter().map(SSTable::file_len).sum(),
+            index_memory_bytes: self.sstables.iter().map(|t| t.index_memory() as u64).sum(),
             ..self.stats
         }
     }
