@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::manifest::{self, Edit, Manifest, Version, MANIFEST_NAME};
 use crate::memtable::{Lookup, MemTable};
 use crate::merge::{memtable_source, EntryIter, MergeIter};
 use crate::sstable::{sync_parent_dir, SSTable, TMP_SUFFIX};
@@ -60,6 +61,7 @@ pub struct LsmTree {
     dir: PathBuf,
     stats: Stats,
     wal: Wal,
+    manifest: Manifest,
     memtable: MemTable,
     sstables: Vec<SSTable>, // newest first
     next_id: u64,
@@ -89,25 +91,81 @@ impl LsmTree {
             fs::TryLockError::Error(error) => error,
         })?;
 
-        // a .tmp is a table whose flush never finished; its data is still in
-        // the wal, so the file is garbage
-        let mut ids = Vec::new();
+        // Startup reads and checks everything before it writes anything, so
+        // an open that fails partway leaves the directory exactly as it was.
+        let mut on_disk = Vec::new();
+        let mut tmp_tables = Vec::new();
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             if is_tmp_table(&path) {
-                fs::remove_file(&path)?;
+                tmp_tables.push(path);
             } else if let Some(id) = sst_id(&path) {
-                ids.push(id);
+                on_disk.push(id);
             }
         }
-        ids.sort_unstable_by(|a, b| b.cmp(a)); // newest first
+        let highest_next = on_disk.iter().max().map_or(0, |highest| highest + 1);
 
-        let next_id = ids.first().map_or(0, |highest| highest + 1);
+        // The manifest, not the listing, says which tables are live (#8).
+        // No manifest means a new directory or one written before it existed;
+        // there every table on disk was installed by an atomic rename, so the
+        // listing is the live set, and it becomes the first manifest.
+        let manifest = Manifest::open(&dir)?;
+        let version = match &manifest {
+            Some(manifest) => manifest.version().clone(),
+            None => Version {
+                live: on_disk.iter().copied().collect(),
+                next: highest_next,
+            },
+        };
 
-        let mut sstables = Vec::with_capacity(ids.len());
-        for id in ids {
-            sstables.push(SSTable::open(&dir.join(sst_name(id)))?);
+        let mut tables = Vec::new();
+        for id in version.newest_first() {
+            let path = dir.join(sst_name(id));
+            let table = SSTable::open(&path).map_err(|e| match manifest {
+                Some(_) => io::Error::new(
+                    e.kind(),
+                    format!(
+                        "manifest lists {}, which can't be opened: {e}",
+                        path.display()
+                    ),
+                ),
+                None => e,
+            })?;
+            tables.push((id, table));
         }
+
+        // Tables on disk that the manifest doesn't list. Every one was fully
+        // written and fsynced before its atomic rename, so:
+        // - below `next`, a committed compaction removed it: garbage.
+        // - at or past `next`, its commit never landed. Either a flush whose
+        //   data is still in the wal, or a compaction output that shadows its
+        //   inputs correctly. Or a committed edit lost to bit rot in the
+        //   manifest's last record, which looks the same as a torn tail. In
+        //   every case adopting it reads correctly, and deleting it could lose
+        //   a committed table, so it is adopted. One that won't open is set
+        //   aside as .orphan rather than deleted.
+        let mut garbage = Vec::new();
+        let mut adopted = Vec::new();
+        let mut unreadable = Vec::new();
+        for &id in &on_disk {
+            if version.live.contains(&id) {
+                continue;
+            }
+            if id < version.next {
+                garbage.push(id);
+                continue;
+            }
+            match SSTable::open(&dir.join(sst_name(id))) {
+                Ok(table) => {
+                    adopted.push(id);
+                    tables.push((id, table));
+                }
+                Err(e) => unreadable.push((id, e)),
+            }
+        }
+        adopted.sort_unstable();
+        tables.sort_unstable_by(|a, b| b.0.cmp(&a.0)); // newest first
+        let sstables: Vec<SSTable> = tables.into_iter().map(|(_, t)| t).collect();
 
         let wal_path = dir.join(WAL_NAME);
         let wal_path = wal_path.to_str().ok_or_else(|| {
@@ -126,8 +184,50 @@ impl LsmTree {
             }
         }
 
+        // Everything checked out; now write. A .tmp table is a flush that
+        // never finished (its data is still in the wal) and a MANIFEST.tmp is
+        // a rewrite that never renamed.
+        let mut manifest = match manifest {
+            Some(mut manifest) => {
+                manifest.repair_tail()?;
+                manifest
+            }
+            None => Manifest::create(&dir, version.clone())?,
+        };
+        if let Some(&newest) = adopted.last() {
+            eprintln!("manifest: adopting uncommitted tables {adopted:?}");
+            manifest.append(&Edit {
+                add: adopted.clone(),
+                del: vec![],
+                next: newest + 1,
+            })?;
+        }
+        manifest.compact_log()?;
+
+        let mut removed = manifest::remove_tmp(&dir)?;
+        for path in &tmp_tables {
+            fs::remove_file(path)?;
+            removed = true;
+        }
+        for &id in &garbage {
+            fs::remove_file(dir.join(sst_name(id)))?;
+            removed = true;
+        }
+        for (id, e) in &unreadable {
+            let path = dir.join(sst_name(*id));
+            let aside = dir.join(format!("{}.orphan", sst_name(*id)));
+            eprintln!("manifest: setting aside unreadable {}: {e}", path.display());
+            fs::rename(&path, &aside)?;
+            removed = true;
+        }
+        if removed {
+            sync_parent_dir(&dir.join(MANIFEST_NAME))?;
+        }
+        let next_id = manifest.version().next.max(highest_next);
+
         Ok(LsmTree {
             wal: Wal::open(wal_path)?,
+            manifest,
             stats: Stats::default(),
             dir,
             memtable,
@@ -191,18 +291,28 @@ impl LsmTree {
             return Ok(());
         }
 
-        let path = self.dir.join(sst_name(self.next_id));
+        let id = self.next_id;
+        let path = self.dir.join(sst_name(id));
         let sstable = SSTable::flush_from_memtable(&self.memtable, &path)?;
         self.next_id += 1;
+
+        // the manifest edit is the commit: a crash before it leaves an orphan
+        // that startup deletes, with the data still in the wal
+        self.manifest.append(&Edit {
+            add: vec![id],
+            del: vec![],
+            next: self.next_id,
+        })?;
         self.stats.flushes += 1;
         self.stats.flush_bytes += sstable.file_len();
+        self.sstables.insert(0, sstable);
 
-        // the log can only be dropped once the table is durable - clearing it
-        // first leaves a window where a crash loses data held in neither place
+        // the log can only be dropped once the table is committed - clearing
+        // it first leaves a window where a crash loses data held in neither
+        // place. If clear fails, the table is live and the memtable duplicates
+        // it, which reads the same.
         self.wal.clear()?;
         self.memtable.clear();
-
-        self.sstables.insert(0, sstable);
         Ok(())
     }
 
@@ -218,7 +328,8 @@ impl LsmTree {
             return Ok(());
         }
 
-        let path = self.dir.join(sst_name(self.next_id));
+        let id = self.next_id;
+        let path = self.dir.join(sst_name(id));
 
         let mut sources: Vec<EntryIter> = Vec::with_capacity(self.sstables.len());
         for sstable in &self.sstables {
@@ -234,37 +345,47 @@ impl LsmTree {
             Some(_) => {
                 let sstable = SSTable::write_sorted(merged, &path)?;
                 self.next_id += 1;
-                self.stats.compaction_bytes += sstable.file_len();
                 Some(sstable)
             }
             None => None,
         };
 
-        // The merged table has the highest id, so while the old tables still
-        // exist it shadows them - except for keys it dropped as deleted. A crash
-        // partway through leaves some old tables behind, and one of them could
-        // still hold a value whose tombstone the merge discarded.
-        //
-        // Deleting oldest-first closes that hole. A tombstone always lives in a
-        // newer table than the value it hides, so the value's table goes first,
-        // and whatever survives a crash still reads the same. Each unlink is
-        // made durable before the next so the disk can't reorder them.
-        // #8's MANIFEST replaces this with a single atomic switch.
+        // One edit swaps the whole set atomically: the merged table in, every
+        // input out. A crash before it leaves the inputs live and the output an
+        // orphan; after it, the inputs are orphans. Either way startup deletes
+        // the leftovers, and no tombstone the merge dropped can be undone.
+        // every live table was opened by its sst name, so this can't fail; if
+        // it ever did, committing without that id would unlink a live table
+        let old_ids = self
+            .sstables
+            .iter()
+            .map(|t| {
+                sst_id(t.path()).ok_or_else(|| {
+                    io::Error::other(format!("not an sstable name: {}", t.path().display()))
+                })
+            })
+            .collect::<io::Result<Vec<u64>>>()?;
+        self.manifest.append(&Edit {
+            add: compacted.iter().map(|_| id).collect(),
+            del: old_ids,
+            next: self.next_id,
+        })?;
         self.stats.compactions += 1;
-        let old = std::mem::take(&mut self.sstables);
-        self.sstables.extend(compacted);
+        self.stats.compaction_bytes += compacted.as_ref().map_or(0, SSTable::file_len);
 
-        for i in (0..old.len()).rev() {
-            // on failure, keep serving the tables still on disk rather than
-            // reading as if they were gone until the next reopen
-            if let Err(e) = fs::remove_file(old[i].path()) {
-                self.sstables.extend(old.into_iter().take(i + 1));
-                return Err(e);
+        let old = std::mem::replace(&mut self.sstables, compacted.into_iter().collect());
+
+        // committed: from here a failed unlink only leaves an orphan behind
+        for table in &old {
+            if let Err(e) = fs::remove_file(table.path()) {
+                eprintln!(
+                    "compaction: {} left for startup to delete: {e}",
+                    table.path().display()
+                );
             }
-            if let Err(e) = sync_parent_dir(old[i].path()) {
-                self.sstables.extend(old.into_iter().take(i));
-                return Err(e);
-            }
+        }
+        if let Err(e) = sync_parent_dir(&self.dir.join(MANIFEST_NAME)) {
+            eprintln!("compaction: directory sync after unlink failed: {e}");
         }
 
         Ok(())
@@ -838,6 +959,320 @@ mod tests {
             .sum();
         assert_eq!(s.sstable_bytes, on_disk);
         assert_eq!(s.compaction_bytes, on_disk);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn copy_table(dir: &Path, from: u64, to: u64) {
+        fs::copy(dir.join(sst_name(from)), dir.join(sst_name(to))).unwrap();
+    }
+
+    // crash after a flush wrote its table but before the manifest edit: the
+    // table is an orphan, and its data is still in the wal
+    #[test]
+    fn uncommitted_flush_is_adopted_and_wal_data_survives() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "1").unwrap();
+        db.flush().unwrap();
+        db.put("b", "2").unwrap();
+        drop(db);
+        copy_table(&dir, 0, 1); // table 1 never got its manifest edit
+
+        let mut db = open(&dir);
+        assert_eq!(db.sstable_count(), 2, "adopted: it may hold committed data");
+        assert_eq!(db.get("a").unwrap(), Some("1".into()));
+        assert_eq!(db.get("b").unwrap(), Some("2".into()));
+        db.flush().unwrap(); // and the next id doesn't collide
+        drop(db);
+        assert_eq!(open(&dir).sstable_count(), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // crash after the compaction commit but before the inputs were unlinked:
+    // the inputs are orphans, and the tombstone the merge dropped must not
+    // let the old value come back
+    #[test]
+    fn committed_compaction_leftovers_are_deleted_without_resurrection() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("k", "old").unwrap();
+        db.flush().unwrap();
+        db.delete("k").unwrap();
+        db.flush().unwrap();
+        let saved: Vec<_> = [0, 1]
+            .iter()
+            .map(|&i| fs::read(dir.join(sst_name(i))).unwrap())
+            .collect();
+        db.compact().unwrap();
+        assert_eq!(db.sstable_count(), 0, "everything was deleted");
+        drop(db);
+        for (i, bytes) in saved.iter().enumerate() {
+            fs::write(dir.join(sst_name(i as u64)), bytes).unwrap(); // the unlinks never happened
+        }
+
+        let db = open(&dir);
+        assert_eq!(db.get("k").unwrap(), None);
+        assert!(!dir.join(sst_name(0)).exists() && !dir.join(sst_name(1)).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // crash mid-compaction, before the commit: the inputs stay live and the
+    // half-made output is deleted
+    #[test]
+    fn uncommitted_compaction_keeps_the_pre_compaction_set() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("k", "old").unwrap();
+        db.flush().unwrap();
+        db.put("k", "new").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        copy_table(&dir, 1, 2); // the merged output {k: new}, never committed
+
+        let mut db = open(&dir);
+        assert_eq!(db.get("k").unwrap(), Some("new".into()));
+        assert!(dir.join(sst_name(0)).exists() && dir.join(sst_name(1)).exists());
+        db.compact().unwrap(); // and the next compaction tidies up
+        assert_eq!(db.sstable_count(), 1);
+        assert_eq!(db.get("k").unwrap(), Some("new".into()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // a directory written before the manifest existed is adopted as-is
+    #[test]
+    fn directory_without_a_manifest_is_upgraded() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "1").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        fs::remove_file(dir.join(MANIFEST_NAME)).unwrap();
+
+        let db = open(&dir);
+        assert_eq!(db.get("a").unwrap(), Some("1".into()));
+        assert!(dir.join(MANIFEST_NAME).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // a live table that's gone is an error, never silently skipped
+    #[test]
+    fn missing_live_table_refuses_to_open() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "1").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        fs::remove_file(dir.join(sst_name(0))).unwrap();
+        let err = LsmTree::open(dir.to_str().unwrap()).err().unwrap();
+        assert!(err.to_string().contains("manifest lists"), "{err}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- QA adversarial tests (issue #8) ----
+
+    fn qa_sst_files(dir: &Path) -> std::collections::BTreeSet<u64> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| sst_id(&e.unwrap().path()))
+            .collect()
+    }
+
+    fn qa_assert_no_stray(dir: &Path, db: &LsmTree, ctx: &str) {
+        let live = db.manifest.version().live.clone();
+        assert_eq!(
+            qa_sst_files(dir),
+            live,
+            "{ctx}: sst files on disk != manifest live set"
+        );
+        let open_ids: std::collections::BTreeSet<u64> = db
+            .sstables
+            .iter()
+            .filter_map(|t| sst_id(t.path()))
+            .collect();
+        assert_eq!(open_ids, live, "{ctx}: open tables != manifest live set");
+        for e in fs::read_dir(dir).unwrap() {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.ends_with(".tmp") && !name.ends_with(TMP_SUFFIX),
+                "{ctx}: stray temp file {name}"
+            );
+        }
+    }
+
+    // (a) many flush/compact cycles with a reopen after each: data matches a
+    // model, and the directory holds exactly the manifest's live tables
+    #[test]
+    fn qa_many_flush_compact_reopen_cycles_leave_no_strays() {
+        let dir = temp_dir();
+        let mut model: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for cycle in 0..25u32 {
+            let mut db = open(&dir);
+            qa_assert_no_stray(&dir, &db, &format!("cycle {cycle} after reopen"));
+            for (k, v) in &model {
+                assert_eq!(
+                    db.get(k).unwrap().as_ref(),
+                    Some(v),
+                    "cycle {cycle} key {k}"
+                );
+            }
+            for i in 0..8u32 {
+                let k = format!("k{}", (cycle * 3 + i) % 20);
+                if (cycle + i) % 5 == 0 {
+                    db.delete(&k).unwrap();
+                    model.remove(&k);
+                } else {
+                    let v = format!("v{cycle}-{i}");
+                    db.put(&k, &v).unwrap();
+                    model.insert(k, v);
+                }
+            }
+            db.flush().unwrap();
+            if cycle % 3 == 2 {
+                db.compact().unwrap();
+            }
+            if cycle % 4 == 1 {
+                db.put("unflushed", &cycle.to_string()).unwrap(); // stays in the wal
+                model.insert("unflushed".into(), cycle.to_string());
+            }
+            qa_assert_no_stray(&dir, &db, &format!("cycle {cycle} before drop"));
+        }
+        let db = open(&dir);
+        for k in (0..20).map(|i| format!("k{i}")) {
+            assert_eq!(db.get(&k).unwrap(), model.get(&k).cloned(), "final {k}");
+        }
+        qa_assert_no_stray(&dir, &db, "final");
+        drop(db);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // (b) every single-byte corruption of a multi-edit MANIFEST: open either
+    // succeeds with the full live set and all data, or errors without
+    // deleting any sst file
+    #[test]
+    fn qa_corrupt_manifest_byte_never_loses_a_committed_table() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        for i in 0..3 {
+            db.put(&format!("k{i}"), &format!("v{i}")).unwrap();
+            db.flush().unwrap(); // wal cleared each time: the data is only in sst-i
+        }
+        drop(db);
+        let saved: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap() != "LOCK")
+            .map(|p| {
+                let b = fs::read(&p).unwrap();
+                (p, b)
+            })
+            .collect();
+        let man = dir.join(MANIFEST_NAME);
+        let pristine = fs::read(&man).unwrap();
+        let mut failures = Vec::new();
+        for i in 0..pristine.len() {
+            for (p, b) in &saved {
+                fs::write(p, b).unwrap();
+            }
+            let _ = fs::remove_file(dir.join("MANIFEST.tmp"));
+            let mut bad = pristine.clone();
+            bad[i] ^= 0xFF;
+            fs::write(&man, &bad).unwrap();
+            match LsmTree::open(dir.to_str().unwrap()) {
+                Ok(db) => {
+                    let live = db.manifest.version().live.clone();
+                    let reads: Vec<_> = (0..3).map(|k| db.get(&format!("k{k}")).unwrap()).collect();
+                    let ok = live == [0, 1, 2].into_iter().collect()
+                        && reads
+                            .iter()
+                            .enumerate()
+                            .all(|(k, r)| r == &Some(format!("v{k}")));
+                    if !ok {
+                        failures.push(format!(
+                            "byte {i}/{}: open Ok but live={live:?} reads={reads:?} on_disk={:?}",
+                            pristine.len(),
+                            qa_sst_files(&dir)
+                        ));
+                    }
+                }
+                Err(_) => {
+                    for id in 0..3u64 {
+                        if !dir.join(sst_name(id)).exists() {
+                            failures.push(format!("byte {i}: open Err but deleted sst {id}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} bad outcomes:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // (c) a MANIFEST.tmp from a rewrite that crashed before its rename -
+    // here a well-formed manifest naming a different (empty) live set - is
+    // deleted at open, and the real MANIFEST decides the live set
+    #[test]
+    fn qa_leftover_manifest_tmp_is_ignored_and_deleted() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "1").unwrap();
+        db.flush().unwrap();
+        db.put("b", "2").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        let other = temp_dir();
+        fs::create_dir_all(&other).unwrap();
+        drop(Manifest::create(&other, Version::default()).unwrap());
+        for tmp in [
+            fs::read(other.join(MANIFEST_NAME)).unwrap(),
+            b"\x00garbage\xff".to_vec(),
+        ] {
+            fs::write(dir.join("MANIFEST.tmp"), &tmp).unwrap();
+            let db = open(&dir);
+            assert!(
+                !dir.join("MANIFEST.tmp").exists(),
+                "MANIFEST.tmp not deleted"
+            );
+            assert_eq!(db.sstable_count(), 2);
+            assert_eq!(db.get("a").unwrap(), Some("1".into()));
+            assert_eq!(db.get("b").unwrap(), Some("2".into()));
+            qa_assert_no_stray(&dir, &db, "after tmp");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+    }
+
+    // (d) a garbage sst-000099.sst next to a valid manifest is deleted at
+    // open, and later flushes don't collide with anything
+    #[test]
+    fn qa_stray_garbage_sst_is_deleted_and_next_flush_is_clean() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "1").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        fs::write(dir.join(sst_name(99)), b"not an sstable at all").unwrap();
+
+        let mut db = open(&dir);
+        assert!(!dir.join(sst_name(99)).exists(), "stray sst not deleted");
+        db.put("b", "2").unwrap();
+        db.flush().unwrap();
+        db.put("c", "3").unwrap();
+        db.flush().unwrap();
+        qa_assert_no_stray(&dir, &db, "after flushes");
+        drop(db);
+        let db = open(&dir);
+        for (k, v) in [("a", "1"), ("b", "2"), ("c", "3")] {
+            assert_eq!(db.get(k).unwrap(), Some(v.into()));
+        }
+        assert_eq!(db.sstable_count(), 3);
+        qa_assert_no_stray(&dir, &db, "after reopen");
+        drop(db);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

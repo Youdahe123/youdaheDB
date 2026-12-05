@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use crate::record::{self, Corruption, Damage, HEADER_LEN, WAL_MAGIC};
@@ -118,33 +118,17 @@ impl Wal {
 
         // a full header that fails its crc is corruption, never a torn tail
         let salt = record::parse_header(file_path, &header, WAL_MAGIC)?;
-        let mut entries = Vec::new();
-        let mut pos = HEADER_LEN;
-
-        while pos < len {
-            match record::read(&mut reader, file_path, salt, pos, len) {
-                Ok((key, value, size)) => {
-                    entries.push(WalEntry { key, value });
-                    pos += size;
-                }
-                Err(e) if is_torn_damage(&e) => {
-                    let mut rest = Vec::new();
-                    let mut f = &file;
-                    f.seek(SeekFrom::Start(pos))?;
-                    f.read_to_end(&mut rest)?;
-                    if record::intact_record_after(&rest, salt).is_some() {
-                        return Err(e);
-                    }
-                    eprintln!("wal: {e}, discarding the torn last {} bytes", len - pos);
-                    file.set_len(pos)?;
-                    file.sync_all()?;
-                    break;
-                }
-                Err(e) => return Err(e),
-            }
+        let (records, torn_at) = record::read_log(&file, file_path, salt, HEADER_LEN, len)?;
+        if let Some(pos) = torn_at {
+            // cut it off, or new appends land behind the garbage and are
+            // unreachable on the next replay
+            file.set_len(pos)?;
+            file.sync_all()?;
         }
-
-        Ok(entries)
+        Ok(records
+            .into_iter()
+            .map(|(key, value)| WalEntry { key, value })
+            .collect())
     }
 
     /// Bytes this handle has appended to the log, headers included.
@@ -168,16 +152,6 @@ impl Wal {
 
 fn unknown(path: &str) -> io::Error {
     Corruption::error(Path::new(path), 0, Damage::UnknownFormat)
-}
-
-// damage a crash mid-append can produce; utf-8 errors and bad headers can't.
-// Accepted risk: bit rot in the LAST acked record looks exactly like a torn
-// tail and gets truncated. Postgres makes the same call.
-fn is_torn_damage(e: &io::Error) -> bool {
-    matches!(
-        Corruption::of(e).map(|c| c.damage),
-        Some(Damage::Truncated | Damage::BadLength | Damage::Checksum)
-    )
 }
 
 #[cfg(test)]

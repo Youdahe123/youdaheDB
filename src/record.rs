@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 // an older file, can't pass the check without knowing that file's salt.
 
 pub const TOMBSTONE: u32 = u32::MAX;
+
+/// A decoded record: key, and value or None for a tombstone.
+pub type Entry = (String, Option<String>);
 const RECORD_HEAD: u64 = 16;
 
 /// Every WAL and SSTable file starts with [magic: 8][salt: u32][crc32: u32].
@@ -223,6 +226,57 @@ pub fn read(
         _ => Some(utf8(&body[key_len..])?),
     };
     Ok((key, value, size))
+}
+
+/// Reads every record of an append-only log from `start` to `len`. Returns them,
+/// plus the offset to truncate at when the log ends in a torn tail.
+///
+/// A crash can only tear the LAST record, so damage with nothing intact after
+/// it is a torn tail; damage with intact records after it is corruption with
+/// acked data behind it, and is an error. Accepted risk: bit rot in the last
+/// acked record looks exactly like a torn tail. Postgres makes the same call.
+pub fn read_log(
+    file: &std::fs::File,
+    path: &Path,
+    salt: u32,
+    start: u64,
+    len: u64,
+) -> io::Result<(Vec<Entry>, Option<u64>)> {
+    use std::io::{BufReader, Seek, SeekFrom};
+    let mut f = file;
+    f.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::new(f);
+    let mut entries = Vec::new();
+    let mut pos = start;
+    while pos < len {
+        match read(&mut reader, path, salt, pos, len) {
+            Ok((key, value, size)) => {
+                entries.push((key, value));
+                pos += size;
+            }
+            Err(e) if is_torn_damage(&e) => {
+                let mut rest = Vec::new();
+                let mut f = file;
+                f.seek(SeekFrom::Start(pos))?;
+                f.read_to_end(&mut rest)?;
+                if intact_record_after(&rest, salt).is_some() {
+                    return Err(e);
+                }
+                eprintln!("{e}, discarding the torn last {} bytes", len - pos);
+                return Ok((entries, Some(pos)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((entries, None))
+}
+
+// damage a crash mid-append can produce; utf-8 errors and bad headers can't
+fn is_torn_damage(e: &io::Error) -> bool {
+    matches!(
+        Corruption::of(e).map(|c| c.damage),
+        Some(Damage::Truncated | Damage::BadLength | Damage::Checksum)
+    )
 }
 
 /// Offset (relative to `bytes`) of the first intact record found after byte 0,
