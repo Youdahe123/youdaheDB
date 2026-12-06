@@ -16,11 +16,11 @@ var NODES = {
   client: { x:.07, y:.50, r:12, label:'client',   sub:'',              tip:'Your process. Today it calls the engine as a Rust library; the psql wire protocol is planned (#44).' },
   wal:    { x:.29, y:.19, r:15, label:'WAL',      sub:'append-only',   tip:'Write-ahead log. Every mutation lands here and is fsynced before the write is acknowledged.' },
   mem:    { x:.29, y:.62, r:18, label:'memtable', sub:'sorted, in RAM',tip:'A sorted in-memory map. Absorbs writes; flushed to an SSTable once it fills.' },
-  bloom:  { x:.53, y:.62, r:13, label:'bloom',    sub:'skip filter',   tip:'Planned (#5): one probabilistic filter per SSTable. Answers "definitely not here" without a disk seek.' },
-  l0:     { x:.79, y:.16, r:14, label:'L0', sub:'6 files', lv:0, tip:'Freshly flushed SSTables. Key ranges can overlap here. Levels are planned (#10); today there is one flat list.' },
-  l1:     { x:.79, y:.37, r:14, label:'L1', sub:'3 files', lv:1, tip:'Planned (#10). First compacted level. Non-overlapping ranges, so at most one file per key.' },
+  bloom:  { x:.53, y:.62, r:13, label:'bloom',    sub:'skip filter',   tip:'One probabilistic filter per SSTable (10 bits/key, 0.82% false positives). Answers "definitely not here" without a disk seek.' },
+  l0:     { x:.79, y:.16, r:14, label:'L0', sub:'6 files', lv:0, tip:'Freshly flushed SSTables. Key ranges can overlap here. At 4 files, all of L0 merges into L1.' },
+  l1:     { x:.79, y:.37, r:14, label:'L1', sub:'3 files', lv:1, tip:'First compacted level, 10 MiB target. Non-overlapping ranges, so at most one file per key.' },
   l2:     { x:.79, y:.58, r:14, label:'L2', sub:'2 files', lv:2, tip:'Planned (#10). Larger, older runs. Reads here are one block read.' },
-  l3:     { x:.79, y:.79, r:14, label:'L3', sub:'1 file',  lv:3, tip:'Planned (#10). The coldest level. Tombstones can finally be dropped once nothing older holds the key.' }
+  l3:     { x:.79, y:.79, r:14, label:'L3', sub:'1 file',  lv:3, tip:'The bottom level. Tombstones are dropped once no deeper file can still hold the key.' }
 };
 
 var EDGES = [

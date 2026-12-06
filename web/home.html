@@ -514,21 +514,21 @@ a.cell:hover .go{color:var(--t0)}
       <div><span class="tag live">Live</span><h3>Memory, then immutable files</h3>
         <p>Writes are sorted in memory, then written out as files that are never edited. Compaction merges
           them, keeps the newest value of each key and reclaims deleted data.</p></div>
-      <div><span class="tag next">Next release</span><h3>Manifest</h3>
+      <div><span class="tag live">Live</span><h3>Manifest</h3>
         <p>A flush or compaction becomes real with one fsynced append to the manifest. A crash leaves either
           the old state or the new one, never a mix.</p></div>
-      <div><span class="tag next">Next release</span><h3>Self-cleaning log</h3>
+      <div><span class="tag live">Live</span><h3>Self-cleaning log</h3>
         <p>The log rotates into 1 MiB segments. Old segments are deleted only after the file holding their data
           is committed, so cleanup can never lose a write.</p></div>
-      <div><span class="tag next">Next release</span><h3>Bloom filters</h3>
+      <div><span class="tag live">Live</span><h3>Bloom filters</h3>
         <p>10 bits per key per file, 0.82% false positives. A key that isn't there is ruled out in memory,
           with no disk read.</p></div>
-      <div><span class="tag next">Next release</span><h3>Sparse index</h3>
+      <div><span class="tag live">Live</span><h3>Sparse index</h3>
         <p>Records are grouped into ~4 KiB blocks and only each block's first key stays in memory: one read
           per lookup, 54&times; less index memory.</p></div>
-      <div><span class="tag plan">Building next</span><h3>Leveled compaction</h3>
-        <p>Instead of merging every file at once, merge each file only into the overlapping files one level
-          down. Far less rewriting as data grows.</p></div>
+      <div><span class="tag live">Live</span><h3>Leveled compaction</h3>
+        <p>Each file merges only into the overlapping files one level down, instead of rewriting everything.
+          On 3M keys: 11.8&times; write amplification vs 19.7&times; for a full merge.</p></div>
     </div>
   </section>
 
@@ -648,9 +648,9 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
     <div class="kicker">Roadmap</div>
     <h2>What's live, and what's next</h2>
     <div class="road">
-      <div><span class="tag live">Live</span><ul><li>Durable writes, fsync before OK</li><li>Checksums on every record</li><li>Crash recovery</li><li>Compaction</li><li>Sorted prefix scans</li><li>Thread-safe engine</li></ul></div>
-      <div><span class="tag next">Next release</span><ul><li>Manifest</li><li>Self-cleaning log segments</li><li>Bloom filters</li><li>Sparse index</li><li>Benchmark harness</li></ul></div>
-      <div><span class="tag next">Building next</span><ul><li>MCP server</li><li>Batched reads</li><li>Leveled compaction</li><li>Group commit</li><li>TCP server with auth</li></ul></div>
+      <div><span class="tag live">Live</span><ul><li>Durable writes, fsync before OK</li><li>Checksums on every record</li><li>Crash recovery</li><li>Leveled compaction</li><li>Manifest and self-cleaning log</li><li>Bloom filters and sparse index</li><li>Sorted prefix scans</li><li>Thread-safe engine</li><li>Benchmark harness</li></ul></div>
+      <div><span class="tag next">Next release</span><ul><li>Frozen memtable</li><li>Group commit</li></ul></div>
+      <div><span class="tag next">Building next</span><ul><li>MCP server</li><li>Batched reads</li><li>TCP server with auth</li></ul></div>
       <div><span class="tag plan">Later</span><ul><li>Vector and keyword search</li><li>SQL over the Postgres protocol</li><li>Replication</li><li>Hosted projects</li></ul></div>
     </div>
   </section>
