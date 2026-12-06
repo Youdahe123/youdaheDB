@@ -17,20 +17,24 @@ $FF -y -ss 2 -i out/youdahedb-demo.webm -frames:v 1 ../../web/media/youdahedb-de
 ```
 
 Check a few frames (`$FF -ss <sec> -i out/youdahedb-demo.webm -frames:v 1 f.png`)
-before committing: the scene-1 zooms target `.lab-trace` and `.lab-grid` and the
-`[data-lab=…]` buttons on the live page, so renamed selectors break them.
+before committing.
 
-## What the film shows, and the honesty rule
+## The film, screen by screen
 
-| Scene | Tag | Source |
-|---|---|---|
-| The database: write, flush, missing key | Live | the real home page walkthrough |
-| IDE: Cargo.toml + main.rs + `cargo run` | Live | output from a real app embedding the crate |
-| CLI: put / scan / flush / restart / get | Live | output from `cargo run --release` |
-| Agent setup prompt | Live | read from the page's copy button at record time |
-| Console pages + Connect API (link, optional no key) | Coming next | design preview, bannered "Not available yet" |
-| TCP server with auth, MCP agent memory | Coming next | design preview, bannered "Not available yet" |
+`film.html` is a self-contained console mock; the cursor clicks stable ids, so
+keep them when restyling.
 
-Anything not built stays tagged Coming next and bannered. When a feature lands,
-replace its preview scene with a real capture and flip the tag to Live, and
-update the figcaption in `web/home.html` to match.
+| # | Screen | Clicks / zooms (ids) | Caption |
+|---|---|---|---|
+| 1 | Title | none | youdaheDB, the database for your app and your agents |
+| 2 | Overview | zoom `#card-writes` | Every project opens on its health: reads, durable writes, storage |
+| 3 | Table editor | `#nav-tables` → `#btn-insert` → `#f-key` `#f-title` `#f-body` → `#btn-save-row`, zoom `#row-new` | Table editor: browse rows and insert new ones |
+| 4 | API keys: create | `#nav-keys` → `#btn-create-key` → `#f-keyname` → `#seg-rw` → `#btn-create-confirm` → `#btn-copy-key` | API keys: a publishable key for browsers, secret keys for servers |
+| 5 | API keys: regenerate | `#btn-regen` → `#btn-regen-confirm` | Regenerate a key in one step; the old one stops working |
+| 6 | Connect dialog | `#btn-connect` → `#tab-cli` → `#tab-mcp` (zoom `#p-mcp`) → `#tab-prompt` → `#btn-copy-conn` → `#btn-connect-done` | Connect: embed it, use the CLI, or hand it to your agent over MCP |
+| 7 | Agent memory | `#nav-memory` → `#f-search`, zoom `#h1`, point `#card-calls` | Agent memory: what your agents remember, searchable and durable |
+| 8 | End card | none | Every write saved. Every read in microseconds. |
+
+The console, keys, CLI connect and MCP shown here are the product design, not
+shipped yet; the page caption labels the video "Product preview". When a screen
+ships, swap its mock for a capture of the real thing.

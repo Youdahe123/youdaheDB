@@ -1,295 +1,354 @@
 <!doctype html>
-<!-- The youdaheDB demo film. Served from the repo root so it can drive the real
-     home page in an iframe (same origin). record.js loads it and waits. Every
-     terminal and editor output below was captured from a real run; see the
-     README. Scenes for features that aren't built are tagged Coming next. -->
+<!-- youdaheDB product film: the console end to end (overview, table editor,
+     API keys, connect, agent memory). record.js loads this and waits for
+     document.title === 'done'. Cursor targets use the stable ids below
+     (#nav-*, #btn-*, #tab-*, #f-*); keep them when restyling. -->
 <html><head><meta charset="utf-8">
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-html,body{margin:0;width:1280px;height:720px;background:#000;color:#fff;overflow:hidden;font-family:Geist,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+:root{--bg:#0a0a0a;--panel:#111;--line:rgba(255,255,255,.09);--line2:rgba(255,255,255,.16);--t1:#fff;--t2:rgba(255,255,255,.62);--t3:rgba(255,255,255,.4);--acc:#3987e5;--ok:#1fb85a}
+*{box-sizing:border-box}
+html,body{margin:0;width:1280px;height:720px;background:#000;color:var(--t1);overflow:hidden;font:14px/1.45 Geist,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
 .mono{font-family:"Geist Mono",ui-monospace,Menlo,monospace}
+#stage{position:absolute;inset:0;transform-origin:0 0;transition:transform .9s cubic-bezier(.65,0,.35,1)}
 .scene{position:absolute;inset:0;opacity:0;transition:opacity .5s;pointer-events:none}
 .scene.on{opacity:1}
 .grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.04) 1px,transparent 1px);background-size:40px 40px;mask-image:radial-gradient(ellipse at center,#000 30%,transparent 75%)}
 .center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
-h1{font-weight:400;font-size:64px;letter-spacing:-.035em;margin:0;line-height:1.08}
+h1{font-weight:400;font-size:62px;letter-spacing:-.035em;margin:0;line-height:1.08}
 h1 em{font-style:normal;color:rgba(255,255,255,.5)}
-.sub{color:rgba(255,255,255,.55);font-size:20px;margin-top:18px}
-.tag{font:500 12px "Geist Mono",monospace;letter-spacing:.12em;padding:3px 9px;border:1px solid;display:inline-block}
-.live{color:#0ca30c;border-color:#0ca30c} .next{color:#3987e5;border-color:#3987e5}
-/* chapter label, top left */
-.chap{position:absolute;left:36px;top:28px;display:flex;gap:12px;align-items:center;font:500 13px "Geist Mono",monospace;letter-spacing:.1em;color:rgba(255,255,255,.6);z-index:5}
-/* caption */
-#cap{position:absolute;left:50%;bottom:28px;transform:translateX(-50%);background:rgba(0,0,0,.88);border:1px solid rgba(255,255,255,.15);padding:11px 20px;font-size:18px;font-weight:500;max-width:1000px;text-align:center;z-index:50;transition:opacity .3s;opacity:0;white-space:nowrap}
-#cap .tag{margin-right:10px;vertical-align:2px}
-/* cursor */
-#cur{position:absolute;left:0;top:0;z-index:60;transition:transform .8s cubic-bezier(.65,0,.35,1);pointer-events:none}
-#ring{position:absolute;width:38px;height:38px;margin:-19px 0 0 -19px;border:2px solid #3987e5;border-radius:50%;z-index:59;opacity:0;pointer-events:none}
+.sub{color:var(--t2);font-size:20px;margin-top:18px}
+#console{display:grid;grid-template-columns:220px 1fr;grid-template-rows:48px 1fr;background:var(--bg)}
+.top{grid-column:1/3;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--line)}
+.logo{width:22px;display:grid;gap:3px}.logo i{display:block;height:4px;background:#fff;opacity:.9}.logo i:nth-child(2){opacity:.6}.logo i:nth-child(3){opacity:.35}
+.crumb{display:flex;gap:8px;align-items:center;color:var(--t2)}.crumb b{color:var(--t1);font-weight:500}.crumb .sep{color:var(--t3)}
+.pill{font:500 11px "Geist Mono",monospace;border:1px solid var(--line2);padding:2px 7px;color:var(--t2)}
+.top .sp{flex:1}
+.btn{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line2);padding:6px 12px;font-size:13px;color:var(--t1);white-space:nowrap}
+.btn.pri{background:#fff;color:#000;border-color:#fff}
+.btn.danger{border-color:#c2412d;color:#ff8a75}
+.btn.sm{padding:4px 9px;font-size:12px}
+.avatar{width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,#3987e5,#7b5be5)}
+.side{border-right:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+.side .grp{font:500 10.5px "Geist Mono",monospace;letter-spacing:.12em;color:var(--t3);padding:12px 10px 6px}
+.nav{display:flex;align-items:center;gap:10px;padding:7px 10px;color:var(--t2);font-size:13.5px}
+.nav svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;opacity:.85}
+.nav.on{background:rgba(255,255,255,.07);color:#fff}
+.view{position:relative;overflow:hidden}
+.page{position:absolute;inset:0;padding:22px 26px;opacity:0;transition:opacity .35s;overflow:hidden}
+.page.on{opacity:1}
+.ph{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:18px}
+.ph h2{margin:0;font-weight:500;font-size:22px;letter-spacing:-.01em}
+.ph p{margin:4px 0 0;color:var(--t2);font-size:13.5px}
+.card{border:1px solid var(--line);background:var(--panel)}
+.card .hd{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);font-weight:500}
+.muted{color:var(--t2)} .dim{color:var(--t3)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.stat{padding:16px}.stat .k{font:500 11px "Geist Mono",monospace;letter-spacing:.1em;color:var(--t3)}.stat .v{font-size:28px;letter-spacing:-.02em;margin-top:6px}.stat .d{font-size:12.5px;color:var(--t2);margin-top:2px}
+.spark{display:flex;align-items:flex-end;gap:3px;height:150px;padding:14px 16px}
+.spark i{flex:1;background:rgba(57,135,229,.55)}
+.two{display:grid;grid-template-columns:1.4fr 1fr;gap:12px;margin-top:12px}
+.row{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.row:last-child{border-bottom:0}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:8px}
+.te{position:absolute;inset:0;display:grid;grid-template-columns:200px 1fr}
+.tlist{border-right:1px solid var(--line);padding:14px 10px}
+.tlist .schema{border:1px solid var(--line2);padding:6px 10px;font-size:12.5px;display:flex;justify-content:space-between;margin-bottom:12px}
+.tlist .t{padding:6px 10px;font-size:13px;color:var(--t2)}
+.tlist .t.on{background:rgba(255,255,255,.07);color:#fff}
+.tmain{display:flex;flex-direction:column;min-width:0}
+.tbar{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:9px 12px;text-align:left;white-space:nowrap}
+th{font:500 12px "Geist Mono",monospace;color:var(--t2);background:#0e0e0e}
+th small{color:var(--t3);font-weight:400;margin-left:6px}
+td.mono{font-size:12.5px}
+tr.new td{background:rgba(31,184,90,.14)}
+.drawer{position:absolute;top:0;right:0;bottom:0;width:420px;background:#121212;border-left:1px solid var(--line2);transform:translateX(100%);transition:transform .45s cubic-bezier(.65,0,.35,1);padding:20px;box-shadow:-30px 0 60px rgba(0,0,0,.5)}
+.drawer.on{transform:none}
+.drawer h3,.modal h3{margin:0 0 4px;font-weight:500;font-size:17px}
+.field{margin-top:14px}.field label{display:flex;justify-content:space-between;font-size:12.5px;color:var(--t2);margin-bottom:6px}
+.input{border:1px solid var(--line2);background:#0a0a0a;padding:8px 10px;font:13.5px "Geist Mono",monospace;min-height:36px}
+.caret::after{content:"";display:inline-block;width:7px;height:15px;background:#fff;vertical-align:-2px;margin-left:1px}
+.foot{position:absolute;left:20px;right:20px;bottom:20px;display:flex;justify-content:flex-end;gap:8px}
+.keyrow{display:grid;grid-template-columns:160px 1fr 120px 170px;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.keyrow:last-child{border-bottom:0}
+.keyval{font:12.5px "Geist Mono",monospace;border:1px solid var(--line);padding:6px 9px;background:#0a0a0a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.keyrow .acts{display:flex;gap:6px;justify-content:flex-end}
+.badge{font:500 11px "Geist Mono",monospace;padding:2px 7px;border:1px solid;width:max-content}
+.b-ok{color:var(--ok);border-color:rgba(31,184,90,.5)} .b-acc{color:#7fb3f0;border-color:rgba(57,135,229,.5)}
+.flash{animation:fl 1.8s}
+@keyframes fl{0%{background:rgba(57,135,229,.35)}100%{background:transparent}}
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.6);opacity:0;transition:opacity .3s;z-index:30}
+.scrim.on{opacity:1}
+.modal{position:absolute;left:50%;top:50%;width:560px;transform:translate(-50%,-46%);background:#141414;border:1px solid var(--line2);padding:22px;opacity:0;transition:opacity .3s,transform .3s;z-index:31;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+.modal.on{opacity:1;transform:translate(-50%,-50%)}
+.modal.wide{width:760px}
+.seg{display:flex;border:1px solid var(--line2);width:max-content}
+.seg span{padding:6px 14px;font-size:13px;color:var(--t2)} .seg span.on{background:rgba(255,255,255,.12);color:#fff}
+.note{margin-top:14px;border:1px solid rgba(229,163,57,.4);background:rgba(229,163,57,.08);color:#f0c27a;padding:9px 12px;font-size:12.5px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:14px 0 0}
+.tabs span{padding:8px 14px;font-size:13px;color:var(--t2);border-bottom:2px solid transparent}
+.tabs span.on{color:#fff;border-color:#fff}
+pre.code{margin:14px 0 0;background:#0a0a0a;border:1px solid var(--line);padding:14px 16px;font:13px/1.65 "Geist Mono",monospace;color:rgba(255,255,255,.88);white-space:pre;min-height:190px}
+.s{color:#98c379}.k{color:#c678dd}.c{color:rgba(255,255,255,.35)}.p{color:var(--ok)}
+.tpane{display:none}.tpane.on{display:block}
+.mem{display:grid;grid-template-columns:1fr 330px;gap:12px}
+.search{display:flex;gap:8px;align-items:center;border:1px solid var(--line2);padding:8px 12px;background:#0a0a0a;font:13.5px "Geist Mono",monospace;min-height:36px}
+.hit{display:grid;grid-template-columns:60px 1fr;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:13.5px;opacity:0;transform:translateY(6px);transition:all .35s}
+.hit.on{opacity:1;transform:none}
+.score{font:12px "Geist Mono",monospace;color:#7fb3f0;padding-top:2px}
+.hit .mk{font:12px "Geist Mono",monospace;color:var(--t3);margin-top:2px}
+.call{font:12px/1.5 "Geist Mono",monospace;padding:9px 16px;border-bottom:1px solid var(--line);color:var(--t2);opacity:0;transition:opacity .3s}
+.call.on{opacity:1} .call b{color:#fff;font-weight:500}
+.toast{position:absolute;right:22px;bottom:22px;background:#1a1a1a;border:1px solid var(--line2);padding:10px 14px;font-size:13px;opacity:0;transform:translateY(8px);transition:all .3s;z-index:40}
+.toast.on{opacity:1;transform:none}
+#cap{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);background:rgba(0,0,0,.9);border:1px solid rgba(255,255,255,.16);padding:11px 20px;font-size:18px;font-weight:500;text-align:center;z-index:50;transition:opacity .3s;opacity:0;white-space:nowrap}
+#cur{position:absolute;left:0;top:0;z-index:60;transition:transform .8s cubic-bezier(.65,0,.35,1);pointer-events:none;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5))}
+#ring{position:absolute;width:38px;height:38px;margin:-19px 0 0 -19px;border:2px solid var(--acc);border-radius:50%;z-index:59;opacity:0;pointer-events:none}
 #ring.go{animation:rg .5s ease-out}
 @keyframes rg{from{opacity:.9;transform:scale(.4)}to{opacity:0;transform:scale(1.6)}}
-/* window chrome */
-.win{position:absolute;border:1px solid rgba(255,255,255,.14);background:#0b0b0b;overflow:hidden}
-.bar{display:flex;align-items:center;gap:7px;height:34px;padding:0 14px;border-bottom:1px solid rgba(255,255,255,.08);background:#111}
-.bar i{width:10px;height:10px;border-radius:50%;background:rgba(255,255,255,.16)}
-.bar b{margin-left:12px;font:400 12px "Geist Mono",monospace;color:rgba(255,255,255,.5)}
-.term{padding:16px 20px;font:15px/1.65 "Geist Mono",monospace;white-space:pre;color:rgba(255,255,255,.85)}
-.term .p{color:#0ca30c} .term .dim{color:rgba(255,255,255,.45)} .term .ok{color:#0ca30c}
-/* zoomable frame for the live page */
-#pageframe{position:absolute;left:0;top:0;width:1280px;height:720px;transform-origin:0 0;transition:transform .9s cubic-bezier(.65,0,.35,1)}
-#pageframe iframe{width:1280px;height:720px;border:0;background:#000}
-/* editor */
-.ide{display:grid;grid-template-columns:200px 1fr;height:calc(100% - 34px)}
-.tree{border-right:1px solid rgba(255,255,255,.08);padding:12px 0;font:13px "Geist Mono",monospace;color:rgba(255,255,255,.55)}
-.tree div{padding:4px 16px} .tree .sel{background:rgba(57,135,229,.18);color:#fff}
-.code{font:14.5px/1.7 "Geist Mono",monospace;padding:14px 0;white-space:pre;color:rgba(255,255,255,.85);position:relative}
-.code .ln{display:inline-block;width:44px;text-align:right;padding-right:18px;color:rgba(255,255,255,.22)}
-.k{color:#c678dd} .s{color:#98c379} .c{color:rgba(255,255,255,.35)} .f{color:#61afef}
-.tabs{display:flex;border-bottom:1px solid rgba(255,255,255,.08);font:12.5px "Geist Mono",monospace}
-.tabs span{padding:8px 16px;color:rgba(255,255,255,.45);border-right:1px solid rgba(255,255,255,.08)} .tabs span.on{color:#fff;background:#0b0b0b}
-.hl{background:rgba(57,135,229,.16)}
-/* agent panel */
-.chat{padding:18px 22px;font-size:14.5px;line-height:1.6;color:rgba(255,255,255,.85)}
-.chat .who{font:500 11px "Geist Mono",monospace;letter-spacing:.12em;color:rgba(255,255,255,.4);margin-bottom:8px}
-.chat .msg{border:1px solid rgba(255,255,255,.12);padding:12px 14px;background:rgba(255,255,255,.03);white-space:pre-wrap}
-/* coming-next console preview */
-.banner{position:absolute;left:0;right:0;top:0;height:40px;background:#3987e5;color:#fff;display:flex;align-items:center;justify-content:center;gap:12px;font:500 14px Geist,sans-serif;z-index:20}
-.banner .tag{color:#fff;border-color:#fff}
-.app{position:absolute;left:60px;right:60px;top:84px;bottom:90px;border:1px solid rgba(255,255,255,.14);display:grid;grid-template-columns:210px 1fr;background:#0a0a0a}
-.side{border-right:1px solid rgba(255,255,255,.08);padding:16px 0;font-size:14px}
-.side .proj{padding:0 18px 14px;font-weight:500;border-bottom:1px solid rgba(255,255,255,.08);margin-bottom:10px}
-.side div.it{padding:8px 18px;color:rgba(255,255,255,.55)} .side div.it.on{color:#fff;background:rgba(255,255,255,.06)}
-.main{position:relative;padding:22px 26px}
-.main h3{margin:0 0 4px;font-weight:500;font-size:20px}
-.main .muted{color:rgba(255,255,255,.45);font-size:13.5px}
-.btn{display:inline-block;border:1px solid rgba(255,255,255,.2);padding:8px 14px;font-size:13.5px}
-.btn.pri{background:#fff;color:#000;border-color:#fff}
-table{border-collapse:collapse;width:100%;margin-top:18px;font-size:13.5px}
-td,th{border-bottom:1px solid rgba(255,255,255,.08);padding:9px 10px;text-align:left} th{color:rgba(255,255,255,.5);font-weight:500;font:500 12px "Geist Mono",monospace}
-.modal{position:absolute;left:50%;top:50%;width:520px;transform:translate(-50%,-46%);background:#111;border:1px solid rgba(255,255,255,.18);padding:24px;opacity:0;transition:opacity .35s,transform .35s;box-shadow:0 30px 80px rgba(0,0,0,.6)}
-.modal.on{opacity:1;transform:translate(-50%,-50%)}
-.field{margin-top:14px} .field label{display:block;font-size:12.5px;color:rgba(255,255,255,.5);margin-bottom:6px}
-.input{border:1px solid rgba(255,255,255,.2);padding:9px 11px;font:14px "Geist Mono",monospace;min-height:20px}
-.toggle{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px}
-.sw{width:36px;height:20px;background:rgba(255,255,255,.18);position:relative;transition:background .3s}
-.sw::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;background:#fff;transition:left .3s}
-.sw.on{background:#0ca30c} .sw.on::after{left:18px}
-.gen{opacity:0;transition:opacity .5s} .gen.on{opacity:1}
-.caret::after{content:"";display:inline-block;width:8px;height:16px;background:#fff;vertical-align:-2px;animation:bl 1s steps(1) infinite}
-@keyframes bl{50%{opacity:0}}
-.end{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:34px;text-align:left}
-.end ul{margin:12px 0 0;padding-left:20px;font-size:17px;line-height:1.85;color:rgba(255,255,255,.85)}
 </style></head>
 <body>
+<div id="stage">
 
-<!-- S0 title -->
-<section class="scene" id="s0"><div class="grid"></div><div class="center">
-  <h1>youdaheDB<br><em>from database to app.</em></h1>
-  <div class="sub">What works today, and what's coming next.</div></div></section>
+<section class="scene" id="s-title"><div class="grid"></div><div class="center">
+  <h1>youdaheDB<br><em>the database for your app and your agents.</em></h1>
+  <div class="sub">Tables, keys and agent memory, every write on disk before OK.</div></div></section>
 
-<!-- S1 live page -->
-<section class="scene" id="s1"><div id="pageframe"><iframe id="page" src="/web/home.html"></iframe></div></section>
-
-<!-- S2 IDE -->
-<section class="scene" id="s2"><div class="grid"></div>
-  <div class="win" style="left:70px;top:70px;width:1140px;height:400px">
-    <div class="bar"><i></i><i></i><i></i><b>notes-app — your IDE</b></div>
-    <div class="ide">
-      <div class="tree"><div>notes-app</div><div id="t-cargo">  Cargo.toml</div><div>  src/</div><div id="t-main">    main.rs</div></div>
-      <div><div class="tabs"><span id="tab-cargo" class="on">Cargo.toml</span><span id="tab-main">main.rs</span></div>
-        <div class="code" id="ide-code"></div></div>
-    </div>
+<section class="scene" id="console">
+  <div class="top">
+    <div class="logo"><i></i><i></i><i></i></div>
+    <div class="crumb"><b>youdaheDB</b><span class="sep">/</span><b>notes-app</b><span class="pill">production</span></div>
+    <div class="sp"></div>
+    <span class="btn" id="btn-connect"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 15l6-6M10 6l1-1a5 5 0 017 7l-1 1M14 18l-1 1a5 5 0 01-7-7l1-1"/></svg>Connect</span>
+    <span class="btn">Docs</span><div class="avatar"></div>
   </div>
-  <div class="win" style="left:70px;top:488px;width:1140px;height:150px">
-    <div class="bar"><b>terminal</b></div><div class="term" id="ide-term"></div></div>
-</section>
+  <nav class="side">
+    <div class="nav on" id="nav-overview"><svg viewBox="0 0 24 24"><path d="M3 12l9-8 9 8M5 10v10h14V10"/></svg>Overview</div>
+    <div class="nav" id="nav-tables"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16"/><path d="M3 10h18M9 4v16"/></svg>Table editor</div>
+    <div class="nav" id="nav-memory"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>Agent memory</div>
+    <div class="grp">PROJECT</div>
+    <div class="nav" id="nav-keys"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></svg>API keys</div>
+    <div class="nav" id="nav-logs"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Logs</div>
+    <div class="nav" id="nav-settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/></svg>Settings</div>
+  </nav>
+  <main class="view">
 
-<!-- S3 CLI -->
-<section class="scene" id="s3"><div class="grid"></div>
-  <div class="win" style="left:150px;top:70px;width:980px;height:560px">
-    <div class="bar"><i></i><i></i><i></i><b>~/rust-db — zsh</b></div><div class="term" id="cli"></div></div>
-</section>
-
-<!-- S4 agent prompt -->
-<section class="scene" id="s4"><div class="grid"></div>
-  <div class="win" style="left:70px;top:80px;width:520px;height:300px">
-    <div class="bar"><b>youdahedb.dev</b></div>
-    <div class="center" style="top:34px"><div style="font-size:30px;letter-spacing:-.02em">Every write saved.</div>
-      <div style="margin-top:22px" class="btn" id="copybtn">Copy setup prompt for your agent</div></div></div>
-  <div class="win" style="left:620px;top:80px;width:590px;height:540px">
-    <div class="bar"><b>coding agent</b></div>
-    <div class="chat"><div class="who">YOU</div><div class="msg" id="prompt"></div></div></div>
-</section>
-
-<!-- S5 coming next: supabase-style pages + API -->
-<section class="scene" id="s5">
-  <div class="banner"><span class="tag">COMING NEXT</span> Design preview of the youdaheDB console. Not available yet.</div>
-  <div class="app">
-    <div class="side"><div class="proj">notes-app <span style="color:rgba(255,255,255,.4);font-weight:400">· project</span></div>
-      <div class="it on" id="nav-pages">Pages</div><div class="it">Tables</div><div class="it" id="nav-api">API</div><div class="it">Auth</div><div class="it">Settings</div></div>
-    <div class="main">
-      <div style="display:flex;justify-content:space-between;align-items:center"><div><h3>Pages</h3><div class="muted">Generate a page from a table, then connect it to an API.</div></div>
-        <div style="display:flex;gap:8px"><span class="btn" id="b-api">Connect API</span><span class="btn pri" id="b-new">New page</span></div></div>
-      <div class="gen" id="genpage">
-        <div style="margin-top:20px" class="muted mono">generated from table <b style="color:#fff">notes</b></div>
-        <table><tr><th>KEY</th><th>VALUE</th><th>UPDATED</th></tr>
-          <tr><td class="mono">note:1</td><td>ship the manifest</td><td class="muted">just now</td></tr>
-          <tr><td class="mono">note:2</td><td>record the demo</td><td class="muted">just now</td></tr></table>
+    <div class="page on" id="pg-overview">
+      <div class="ph"><div><h2>notes-app</h2><p>Embedded in your service · data dir <span class="mono">./data</span></p></div><span class="badge b-ok"><span class="dot"></span>Healthy</span></div>
+      <div class="stats">
+        <div class="card stat"><div class="k">MEDIAN READ</div><div class="v">1.5 µs</div><div class="d">in-process, no network hop</div></div>
+        <div class="card stat"><div class="k">WRITES</div><div class="v">1,240/s</div><div class="d">fsynced before OK</div></div>
+        <div class="card stat"><div class="k">TABLES</div><div class="v">3</div><div class="d">12,480 rows</div></div>
+        <div class="card stat"><div class="k">AGENT MEMORIES</div><div class="v">864</div><div class="d">2 agents connected</div></div>
       </div>
-      <div class="modal" id="apimodal"><h3>Connect an API</h3><div class="muted">Point this page at any HTTP endpoint.</div>
-        <div class="field"><label>API link</label><div class="input" id="apiurl"></div></div>
-        <div class="toggle"><div class="sw" id="nokey"></div>No API key (public or local endpoint)</div>
-        <div class="field" id="keyfield"><label>API key</label><div class="input" style="color:rgba(255,255,255,.3)">sk_••••••••</div></div>
-        <div style="margin-top:20px;text-align:right"><span class="btn pri" id="b-connect">Connect</span></div></div>
+      <div class="two">
+        <div class="card" id="card-writes"><div class="hd">Writes, last hour<span class="dim mono" style="font-weight:400;font-size:12px">0 lost · 0 corrupt</span></div>
+          <div class="spark" id="spark"></div></div>
+        <div class="card"><div class="hd">Storage</div>
+          <div class="row"><span>Log segments</span><span class="mono muted">2 · 1.3 MiB</span></div>
+          <div class="row"><span>Data files</span><span class="mono muted">6 · 18.2 MiB</span></div>
+          <div class="row"><span>Last flush</span><span class="mono muted">12 s ago</span></div>
+          <div class="row"><span>Checksums verified</span><span class="mono" style="color:var(--ok)">100%</span></div></div>
+      </div>
     </div>
-  </div>
-</section>
 
-<!-- S6 coming next: TCP + auth, MCP -->
-<section class="scene" id="s6">
-  <div class="banner"><span class="tag">COMING NEXT</span> Server, auth and MCP are on the roadmap. Not available yet.</div>
-  <div class="win" style="left:70px;top:90px;width:560px;height:290px"><div class="bar"><b>TCP server with auth</b></div>
-    <div class="term"><span class="p">$</span> youdahedb-server --dir ./data --port 6380
-<span class="dim">  listening on 0.0.0.0:6380 · auth: token</span>
+    <div class="page" id="pg-tables" style="padding:0">
+      <div class="te">
+        <div class="tlist"><div class="schema"><span>schema <b>public</b></span><span class="dim">▾</span></div>
+          <div class="t on" id="t-notes">▦ notes</div><div class="t">▦ users</div><div class="t">▦ sessions</div>
+          <div class="btn sm" style="margin-top:12px" id="btn-new-table">+ New table</div></div>
+        <div class="tmain">
+          <div class="tbar"><b style="font-weight:500">notes</b><span class="dim" style="font-size:12.5px" id="rowcount">4 rows</span><div style="flex:1"></div>
+            <span class="btn sm">Filter</span><span class="btn sm">Sort</span><span class="btn sm pri" id="btn-insert">+ Insert row</span></div>
+          <table id="grid"><tr><th>key<small>text</small></th><th>title<small>text</small></th><th>body<small>text</small></th><th>updated_at<small>time</small></th></tr>
+            <tr><td class="mono">note:1</td><td>Ship the manifest</td><td class="muted">Atomic file list, one fsync</td><td class="mono muted">09:41:02</td></tr>
+            <tr><td class="mono">note:2</td><td>Bloom filters</td><td class="muted">10 bits per key</td><td class="mono muted">09:44:17</td></tr>
+            <tr><td class="mono">note:3</td><td>Sparse index</td><td class="muted">One read per lookup</td><td class="mono muted">09:52:40</td></tr>
+            <tr><td class="mono">note:4</td><td>Crash test</td><td class="muted">10,533 of 10,533 recovered</td><td class="mono muted">10:03:11</td></tr></table>
+        </div>
+      </div>
+      <div class="drawer" id="drawer-row"><h3>Insert row</h3><div class="muted">into <span class="mono">public.notes</span></div>
+        <div class="field"><label>key<span class="dim mono">text · primary</span></label><div class="input" id="f-key"></div></div>
+        <div class="field"><label>title<span class="dim mono">text</span></label><div class="input" id="f-title"></div></div>
+        <div class="field"><label>body<span class="dim mono">text</span></label><div class="input" id="f-body"></div></div>
+        <div class="foot"><span class="btn">Cancel</span><span class="btn pri" id="btn-save-row">Save</span></div></div>
+    </div>
 
-<span class="p">$</span> youdahedb --host localhost --token $YDB_TOKEN
-<span class="p">youdahedb&gt;</span> get note:1
-"ship the manifest"</div></div>
-  <div class="win" style="left:650px;top:90px;width:560px;height:290px"><div class="bar"><b>MCP config</b></div>
-    <div class="term">{
-  "mcpServers": {
-    "youdahedb": {
-      "command": "youdahedb-mcp",
-      "args": ["--dir", "./agent-memory"]
+    <div class="page" id="pg-keys">
+      <div class="ph"><div><h2>API keys</h2><p>Publishable keys are safe in a browser. Secret keys have full access: keep them on your server.</p></div></div>
+      <div class="card"><div class="hd">Publishable key</div>
+        <div class="keyrow"><span>default</span><span class="keyval">ydb_pub_7Kq2mX9vLw4nR8tYbF3cZ1</span><span class="badge b-acc">read</span><span class="acts"><span class="btn sm">Copy</span></span></div></div>
+      <div class="card" style="margin-top:12px"><div class="hd">Secret keys<span class="btn sm pri" id="btn-create-key">+ New secret key</span></div>
+        <div id="keys">
+          <div class="keyrow" id="key-server"><span>server</span><span class="keyval" id="kv-server">ydb_sec_••••••••••••••••a91f</span><span class="badge b-ok">read · write</span><span class="acts"><span class="btn sm">Reveal</span><span class="btn sm" id="btn-regen">Regenerate</span></span></div>
+        </div></div>
+    </div>
+
+    <div class="page" id="pg-memory">
+      <div class="ph"><div><h2>Agent memory</h2><p>Durable memory your agents read and write over MCP, searched by meaning and by keyword.</p></div>
+        <span class="btn" id="btn-connect-agent">+ Connect an agent</span></div>
+      <div class="mem">
+        <div class="card"><div class="hd"><div class="search" style="flex:1" id="f-search"><span class="dim">⌕</span><span id="q"></span></div></div>
+          <div class="hit" id="h1"><span class="score">0.91</span><div>Prefers dark mode and short answers.<div class="mk">memory:user-pref · agent:support · 2 d ago</div></div></div>
+          <div class="hit" id="h2"><span class="score">0.84</span><div>Asked for replies without emoji.<div class="mk">memory:style · agent:support · 5 d ago</div></div></div>
+          <div class="hit" id="h3"><span class="score">0.62</span><div>Uses the CLI over the console for imports.<div class="mk">memory:tools · agent:coder · 1 w ago</div></div></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="card"><div class="hd">Connected agents</div>
+            <div class="row"><span><span class="dot"></span>Claude Code</span><span class="mono dim" id="cc-last">2 s ago</span></div>
+            <div class="row"><span><span class="dot"></span>support-bot</span><span class="mono dim">1 m ago</span></div></div>
+          <div class="card" id="card-calls"><div class="hd">Tool calls</div>
+            <div class="call" id="c1"><b>put</b>("memory:user-pref", …) <span style="color:var(--ok)">fsynced</span></div>
+            <div class="call" id="c2"><b>search</b>("what does the user prefer?")</div>
+            <div class="call" id="c3"><b>get</b>("note:5") → "Record the demo"</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="scrim" id="scrim"></div>
+    <div class="modal" id="m-create"><h3>New secret key</h3><div class="muted">Name it after what will use it.</div>
+      <div class="field"><label>Name</label><div class="input" id="f-keyname"></div></div>
+      <div class="field"><label>Access</label><div class="seg"><span>read</span><span id="seg-rw">read · write</span><span>admin</span></div></div>
+      <div style="margin-top:20px;text-align:right"><span class="btn">Cancel</span> <span class="btn pri" id="btn-create-confirm">Create key</span></div></div>
+    <div class="modal" id="m-shown"><h3>Copy your new key</h3><div class="muted">You won't see it again.</div>
+      <div class="field"><div class="keyval" style="font-size:14px;padding:10px 12px">ydb_sec_Rf4tP0wq8ZmN2yXc6vLs9Hk3e1a</div></div>
+      <div style="margin-top:20px;text-align:right"><span class="btn pri" id="btn-copy-key">Copy and close</span></div></div>
+    <div class="modal" id="m-regen"><h3>Regenerate “server”?</h3><div class="muted">A new key is issued now. Requests with the old key stop working.</div>
+      <div class="note">Update <span class="mono">YDB_SECRET</span> on your server after regenerating.</div>
+      <div style="margin-top:20px;text-align:right"><span class="btn">Cancel</span> <span class="btn danger" id="btn-regen-confirm">Regenerate key</span></div></div>
+    <div class="modal wide" id="m-connect"><h3>Connect to notes-app</h3><div class="muted">Pick how your code or agent talks to youdaheDB.</div>
+      <div class="tabs"><span class="on" id="tab-embedded">Embedded</span><span id="tab-cli">CLI</span><span id="tab-mcp">MCP</span><span id="tab-prompt">Agent prompt</span></div>
+      <div class="tpane on" id="p-embedded"><pre class="code"><span class="k">use</span> youdaheDB::Engine;
+
+<span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
+db.put(<span class="s">"note:5"</span>, <span class="s">"Record the demo"</span>)?;   <span class="c">// on disk before it returns</span>
+<span class="k">let</span> v = db.get(<span class="s">"note:5"</span>)?;</pre></div>
+      <div class="tpane" id="p-cli"><pre class="code"><span class="p">$</span> youdahedb connect notes-app --key $YDB_SECRET
+<span class="c">connected · tls · notes-app (production)</span>
+<span class="p">db&gt;</span> get note:5
+Record the demo
+<span class="p">db&gt;</span> scan note:
+  note:1 … note:5   <span class="c">(5 rows)</span></pre></div>
+      <div class="tpane" id="p-mcp"><pre class="code">{
+  <span class="s">"mcpServers"</span>: {
+    <span class="s">"youdahedb"</span>: {
+      <span class="s">"command"</span>: <span class="s">"youdahedb-mcp"</span>,
+      <span class="s">"args"</span>: [<span class="s">"--project"</span>, <span class="s">"notes-app"</span>],
+      <span class="s">"env"</span>: { <span class="s">"YDB_SECRET"</span>: <span class="s">"ydb_sec_…"</span> }
     }
   }
-}</div></div>
-  <div class="win" style="left:70px;top:400px;width:1140px;height:200px"><div class="bar"><b>agent memory over MCP</b></div>
-    <div class="term"><span class="dim">tools:</span> get · put · delete · scan · search
-<span class="dim">agent  →</span> put("memory:user-pref", "prefers dark mode")      <span class="dim">fsynced before OK</span>
-<span class="dim">agent  →</span> search("what does the user prefer?")
-<span class="dim">       ←</span> memory:user-pref = "prefers dark mode"</div></div>
+}</pre><div class="muted" style="margin-top:10px;font-size:12.5px">Tools: get · put · delete · scan · search</div></div>
+      <div class="tpane" id="p-prompt"><pre class="code" style="white-space:pre-wrap">Add youdaheDB to this project as its database and agent memory.
+Open it with Engine::open("./data"); every put is on disk before it
+returns. Store what the agent should remember through the youdahedb
+MCP server, and search it before answering.</pre></div>
+      <div style="margin-top:16px;text-align:right"><span class="btn" id="btn-copy-conn">Copy</span> <span class="btn pri" id="btn-connect-done">Done</span></div></div>
+    <div class="toast" id="toast"></div>
+  </main>
 </section>
 
-<!-- S7 end -->
-<section class="scene" id="s7"><div class="grid"></div><div class="center">
-  <h1 style="font-size:52px">Build on youdaheDB today.</h1>
-  <div class="end">
-    <div><span class="tag live">LIVE</span><ul><li>Durable writes, fsync before OK</li><li>Embed in any Rust app</li><li>CLI shell</li><li>Agent setup prompt</li></ul></div>
-    <div><span class="tag next">COMING NEXT</span><ul><li>Console: pages and API connections</li><li>TCP server with auth</li><li>MCP server for agent memory</li><li>Hosted projects</li></ul></div>
-  </div>
-  <div class="sub mono" style="font-size:15px;margin-top:34px">youdahedb.dev</div></div></section>
+<section class="scene" id="s-end"><div class="grid"></div><div class="center">
+  <h1 style="font-size:54px">Every write saved.<br><em>Every read in microseconds.</em></h1>
+  <div class="sub">Tables, API keys and agent memory in one durable store.</div>
+  <div class="sub mono" style="font-size:15px;margin-top:30px">youdahedb.dev</div></div></section>
+</div>
 
-<div class="chap" id="chap"></div>
-<div id="cap"></div>
-<div id="ring"></div>
+<div id="cap"></div><div id="ring"></div>
 <div id="cur"><svg width="24" height="24" viewBox="0 0 24 24"><path d="M4 2l16 10-7 1.5L9.5 21z" fill="#fff" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const TAG = { live: '<span class="tag live">LIVE</span>', next: '<span class="tag next">COMING NEXT</span>' };
-let cx = 640, cy = 400;
-function move(x, y) { cx = x; cy = y; $('cur').style.transform = `translate(${x}px,${y}px)`; }
-async function moveTo(x, y) { move(x, y); await sleep(850); }
-function ring() { const r = $('ring'); r.style.left = cx + 'px'; r.style.top = cy + 'px'; r.classList.remove('go'); void r.offsetWidth; r.classList.add('go'); }
-function cap(html) { const c = $('cap'); c.style.opacity = 0; setTimeout(() => { c.innerHTML = html; c.style.opacity = html ? 1 : 0; }, 250); }
-function chap(html) { $('chap').innerHTML = html; }
-function show(id) { document.querySelectorAll('.scene').forEach((s) => s.classList.toggle('on', s.id === id)); }
-function center(el) { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
-async function clickEl(el) { const [x, y] = center(el); await moveTo(x, y); ring(); await sleep(250); }
-async function type(el, text, cps = 28, html = false) {
-  for (let i = 1; i <= text.length; i++) { el[html ? 'innerHTML' : 'textContent'] = text.slice(0, i); await sleep(1000 / cps); }
-}
-// terminal helpers: append lines, typing only the commands
-async function termCmd(el, prompt, cmd) {
-  const line = document.createElement('div'); el.appendChild(line);
-  line.innerHTML = `<span class="p">${prompt}</span>`; const t = document.createElement('span'); line.appendChild(t);
-  await type(t, cmd, 24); await sleep(250);
-}
-async function termOut(el, lines, cls = '') { for (const l of lines) { const d = document.createElement('div'); d.className = cls; d.textContent = l; el.appendChild(d); await sleep(160); } }
+let cx = 640, cy = 420, Z = { s: 1, x: 0, y: 0 };
+$('spark').innerHTML = Array.from({ length: 48 }, (_, i) => `<i style="height:${30 + Math.round(40 * Math.abs(Math.sin(i * .37)) + 20 * Math.abs(Math.cos(i * .91)))}%"></i>`).join('');
 
-// page-frame zoom (scene 1)
-function zoomFrame(s, x, y) { $('pageframe').style.transform = s === 1 ? '' : `translate(${x * (1 - s)}px,${y * (1 - s)}px) scale(${s})`; }
-function framePoint(el, s = 1) { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
+function move(x, y) { cx = x; cy = y; $('cur').style.transform = `translate(${x}px,${y}px)`; }
+async function moveTo(x, y) { move(x, y); await sleep(800); }
+function ring() { const r = $('ring'); r.style.left = cx + 'px'; r.style.top = cy + 'px'; r.classList.remove('go'); void r.offsetWidth; r.classList.add('go'); }
+function cap(t) { const c = $('cap'); c.style.opacity = 0; setTimeout(() => { c.textContent = t; c.style.opacity = t ? 1 : 0; }, 250); }
+function show(id) { document.querySelectorAll('.scene').forEach((s) => s.classList.toggle('on', s.id === id)); }
+function pt(id) { const r = $(id).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
+async function click(id) { const [x, y] = pt(id); await moveTo(x, y); ring(); await sleep(260); }
+function zoom(s, id) {
+  if (s === 1) { Z = { s: 1, x: 0, y: 0 }; $('stage').style.transform = ''; return; }
+  const r = $(id).getBoundingClientRect();
+  const ux = (r.left + r.width / 2 - Z.x) / Z.s, uy = (r.top + r.height / 2 - Z.y) / Z.s;
+  let x = 640 - ux * s, y = 360 - uy * s;
+  x = Math.min(0, Math.max(1280 - 1280 * s, x)); y = Math.min(0, Math.max(720 - 720 * s, y));
+  Z = { s, x, y }; $('stage').style.transform = `translate(${x}px,${y}px) scale(${s})`;
+}
+async function type(el, text, cps = 26) { el.classList.add('caret'); for (let i = 1; i <= text.length; i++) { el.textContent = text.slice(0, i); await sleep(1000 / cps); } el.classList.remove('caret'); }
+function page(name) {
+  document.querySelectorAll('.page').forEach((p) => p.classList.toggle('on', p.id === 'pg-' + name));
+  document.querySelectorAll('.nav').forEach((n) => n.classList.toggle('on', n.id === 'nav-' + name));
+}
+function modal(id, on) { $(id).classList.toggle('on', on); $('scrim').classList.toggle('on', on); }
+function toast(t) { const e = $('toast'); e.textContent = t; e.classList.add('on'); setTimeout(() => e.classList.remove('on'), 1800); }
+function tab(name) { ['embedded', 'cli', 'mcp', 'prompt'].forEach((n) => { $('tab-' + n).classList.toggle('on', n === name); $('p-' + n).classList.toggle('on', n === name); }); }
 
 async function film() {
-  const doc = $('page').contentDocument, win = $('page').contentWindow;
-  try { win.localStorage.setItem('ydb-ann', 'off'); } catch (e) {}
-  const ann = doc.querySelector('.ann, .announce, [class*=ann-]'); if (ann) ann.style.display = 'none';
-  const nav = doc.querySelector('.topnav'); if (nav) nav.style.display = 'none';
-  const hv = doc.querySelector('.hero-video'); if (hv) hv.style.display = 'none';
+  await document.fonts.ready;
+  show('s-title'); move(640, 470); await sleep(3000);
 
-  // S0
-  show('s0'); move(640, 460); await sleep(3000);
+  // Overview
+  show('console'); page('overview'); cap('Every project opens on its health: reads, durable writes, storage');
+  await sleep(900); await moveTo(...pt('card-writes'));
+  zoom(1.4, 'card-writes'); await sleep(2600); zoom(1); await sleep(900);
 
-  // S1: the database, live on the page
-  show('s1'); chap(TAG.live + ' THE DATABASE');
-  const lab = doc.getElementById('lab'); win.scrollTo(0, lab.getBoundingClientRect().top + win.scrollY - 20);
-  await sleep(700);
-  cap(TAG.live + 'Write a key: appended to the log and fsynced before OK');
-  let b = doc.querySelector('[data-lab=write]'); let [x, y] = framePoint(b); await moveTo(x, y); ring(); b.click(); await sleep(600);
-  let tr = doc.querySelector('.lab-trace'); [x, y] = framePoint(tr); zoomFrame(1.5, x, y - 40); move(x, y + 40); await sleep(2600); zoomFrame(1); await sleep(900);
-  cap(TAG.live + 'Fill memory: flushed to an immutable file, committed in the manifest');
-  b = doc.querySelector('[data-lab=fill]'); [x, y] = framePoint(b); await moveTo(x, y); ring(); b.click(); await sleep(600);
-  const g = doc.querySelector('.lab-grid'); [x, y] = framePoint(g); zoomFrame(1.35, x, y); await sleep(2800); zoomFrame(1); await sleep(900);
-  cap(TAG.live + 'A missing key: bloom filters rule out every file, 0 disk reads');
-  b = doc.querySelector('[data-lab=miss]'); [x, y] = framePoint(b); await moveTo(x, y); ring(); b.click(); await sleep(600);
-  [x, y] = framePoint(tr); zoomFrame(1.5, x, y - 40); await sleep(2800); zoomFrame(1); await sleep(700);
+  // Table editor
+  cap('Table editor: browse rows and insert new ones');
+  await click('nav-tables'); page('tables'); await sleep(1100);
+  await click('btn-insert'); $('drawer-row').classList.add('on'); await sleep(700);
+  await click('f-key'); await type($('f-key'), 'note:5');
+  await click('f-title'); await type($('f-title'), 'Record the demo');
+  await click('f-body'); await type($('f-body'), 'Console walkthrough, end to end');
+  await click('btn-save-row'); $('drawer-row').classList.remove('on');
+  const tr = document.createElement('tr'); tr.className = 'new'; tr.id = 'row-new';
+  tr.innerHTML = '<td class="mono">note:5</td><td>Record the demo</td><td class="muted">Console walkthrough, end to end</td><td class="mono muted">10:14:52</td>';
+  $('grid').appendChild(tr); $('rowcount').textContent = '5 rows'; toast('Row saved · on disk');
+  await sleep(500); zoom(1.6, 'row-new'); await sleep(2400); zoom(1); await sleep(800);
 
-  // S2: IDE
-  show('s2'); chap(TAG.live + ' IN YOUR IDE'); cap(TAG.live + 'Add youdaheDB to your project: one line in Cargo.toml');
-  const code = $('ide-code');
-  const cargo = ['<span class="k">[package]</span>', 'name = <span class="s">"notes-app"</span>', 'edition = <span class="s">"2021"</span>', '', '<span class="k">[dependencies]</span>'];
-  code.innerHTML = cargo.map((l, i) => `<div><span class="ln">${i + 1}</span>${l}</div>`).join('');
-  await moveTo(...center($('t-cargo'))); ring(); await sleep(400);
-  const dep = document.createElement('div'); dep.className = 'hl'; dep.innerHTML = '<span class="ln">6</span>'; const ds = document.createElement('span'); dep.appendChild(ds); code.appendChild(dep);
-  await type(ds, 'youdaheDB = { git = "https://github.com/Youdahe123/youdaheDB" }', 30); await sleep(900);
-  cap(TAG.live + 'Open it, write, scan: every put is on disk before it returns');
-  await moveTo(...center($('t-main'))); ring(); $('tab-cargo').classList.remove('on'); $('tab-main').classList.add('on');
-  const main = ['<span class="k">use</span> youdaheDB::Engine;', '', '<span class="k">fn</span> <span class="f">main</span>() -> std::io::Result&lt;()&gt; {',
-    '    <span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;',
-    '    db.put(<span class="s">"note:1"</span>, <span class="s">"ship the manifest"</span>)?;  <span class="c">// on disk before it returns</span>',
-    '    db.put(<span class="s">"note:2"</span>, <span class="s">"record the demo"</span>)?;',
-    '    <span class="k">for</span> entry <span class="k">in</span> db.scan_prefix(<span class="s">"note:"</span>)?.iter()? {',
-    '        <span class="k">let</span> (key, value) = entry?;  <span class="f">println!</span>(<span class="s">"{key} = {value}"</span>);', '    }', '    Ok(())', '}'];
-  code.innerHTML = main.map((l, i) => `<div><span class="ln">${i + 1}</span>${l}</div>`).join(''); await sleep(1600);
-  const it = $('ide-term'); await termCmd(it, '$ ', 'cargo run'); await termOut(it, ['note:1 = ship the manifest', 'note:2 = record the demo']); await sleep(2200);
+  // API keys: create
+  cap('API keys: a publishable key for browsers, secret keys for servers');
+  await click('nav-keys'); page('keys'); await sleep(1500);
+  await click('btn-create-key'); modal('m-create', true); await sleep(500);
+  await click('f-keyname'); await type($('f-keyname'), 'agent-memory');
+  await click('seg-rw'); $('seg-rw').classList.add('on'); await sleep(300);
+  await click('btn-create-confirm'); modal('m-create', false); await sleep(350); modal('m-shown', true); await sleep(1400);
+  await click('btn-copy-key'); modal('m-shown', false); toast('Copied');
+  const kr = document.createElement('div'); kr.className = 'keyrow flash';
+  kr.innerHTML = '<span>agent-memory</span><span class="keyval">ydb_sec_••••••••••••••••3e1a</span><span class="badge b-ok">read · write</span><span class="acts"><span class="btn sm">Reveal</span><span class="btn sm">Regenerate</span></span>';
+  $('keys').appendChild(kr); await sleep(1300);
+  // regenerate
+  cap('Regenerate a key in one step; the old one stops working');
+  await click('btn-regen'); modal('m-regen', true); await sleep(1600);
+  await click('btn-regen-confirm'); modal('m-regen', false);
+  $('kv-server').textContent = 'ydb_sec_••••••••••••••••7c2d'; $('key-server').classList.add('flash'); toast('Key regenerated');
+  await sleep(1600);
 
-  // S3: CLI
-  show('s3'); chap(TAG.live + ' FROM THE CLI'); cap(TAG.live + 'The youdaheDB shell: put, get, scan, flush');
-  const cli = $('cli');
-  await termCmd(cli, '$ ', 'cargo run --release'); await termOut(cli, ['youdaheDB v0.1', 'commands: put <key> <value> | get <key> | delete <key> | scan | flush | compact | quit'], 'dim');
-  await termCmd(cli, 'db> ', 'put user:1 ada'); await termOut(cli, ['OK']);
-  await termCmd(cli, 'db> ', 'put user:2 linus'); await termOut(cli, ['OK']);
-  await termCmd(cli, 'db> ', 'scan'); await termOut(cli, ['  user:1 = ada', '  user:2 = linus']);
-  await termCmd(cli, 'db> ', 'flush'); await termOut(cli, ['OK · 1 sstable(s)']);
-  cap(TAG.live + 'Quit and start again: the data is still there');
-  await termCmd(cli, 'db> ', 'quit'); await termOut(cli, ['bye'], 'dim');
-  await termCmd(cli, '$ ', 'cargo run --release'); await termCmd(cli, 'db> ', 'get user:1'); await termOut(cli, ['ada'], 'ok'); await sleep(1800);
+  // Connect
+  cap('Connect: embed it, use the CLI, or hand it to your agent over MCP');
+  await click('btn-connect'); modal('m-connect', true); await sleep(1600);
+  await click('tab-cli'); tab('cli'); await sleep(1600);
+  await click('tab-mcp'); tab('mcp'); await sleep(400); zoom(1.35, 'p-mcp'); await sleep(2400); zoom(1); await sleep(700);
+  await click('tab-prompt'); tab('prompt'); await sleep(1600);
+  await click('btn-copy-conn'); toast('Copied'); await sleep(500);
+  await click('btn-connect-done'); modal('m-connect', false); await sleep(500);
 
-  // S4: agent prompt
-  show('s4'); chap(TAG.live + ' FOR YOUR AGENT'); cap(TAG.live + 'One click copies a setup prompt your coding agent can follow');
-  const prompt = doc.querySelector('.btn.copy[data-copy]').dataset.copy;
-  await clickEl($('copybtn')); $('copybtn').textContent = 'copied'; await sleep(500);
-  await moveTo(900, 300); ring(); $('prompt').textContent = prompt; await sleep(4200);
+  // Agent memory
+  cap('Agent memory: what your agents remember, searchable and durable');
+  await click('nav-memory'); page('memory'); await sleep(1000);
+  ['c1', 'c2', 'c3'].forEach((c, i) => setTimeout(() => $(c).classList.add('on'), 300 + i * 600));
+  await click('f-search'); await type($('q'), 'what does the user prefer?', 24); await sleep(300);
+  ['h1', 'h2', 'h3'].forEach((h, i) => setTimeout(() => $(h).classList.add('on'), i * 250));
+  await sleep(900); zoom(1.5, 'h1'); await sleep(2600); zoom(1); await sleep(700);
+  await moveTo(...pt('card-calls')); await sleep(1800);
 
-  // S5: coming next, console pages + API
-  show('s5'); chap(''); cap(TAG.next + 'Console: generate a page from a table');
-  await clickEl($('b-new')); $('genpage').classList.add('on'); await sleep(2400);
-  cap(TAG.next + 'Connect it to an API with just a link, or a key when you need one');
-  await clickEl($('b-api')); $('apimodal').classList.add('on'); await sleep(700);
-  await clickEl($('apiurl')); $('apiurl').classList.add('caret'); await type($('apiurl'), 'https://api.example.com/notes', 26); $('apiurl').classList.remove('caret'); await sleep(500);
-  await clickEl($('nokey')); $('nokey').classList.add('on'); $('keyfield').style.opacity = .25; await sleep(1200);
-  await clickEl($('b-connect')); $('apimodal').classList.remove('on'); await sleep(1600);
-
-  // S6: coming next, server + MCP
-  show('s6'); cap(TAG.next + 'A TCP server with auth, and an MCP server for agent memory');
-  await moveTo(350, 250); await sleep(2200); await moveTo(930, 250); await sleep(2200); await moveTo(640, 500); await sleep(2600);
-
-  // S7
-  show('s7'); cap(''); move(1300, 760); await sleep(5000);
+  cap(''); show('s-end'); move(1320, 760); await sleep(4200);
   document.title = 'done';
 }
-$('page').addEventListener('load', () => setTimeout(film, 600));
+film();
 </script>
 </body></html>
