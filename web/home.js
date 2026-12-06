@@ -303,7 +303,7 @@ function initModel() {
 function boot() {
   var tip = document.getElementById('cvtip');
 
-  var engine = createTracer({
+  var engine = document.getElementById('cv') && createTracer({
     canvas: document.getElementById('cv'),
     nodes: NODES, edges: EDGES, ops: OPS,
     stepsEl: document.getElementById('steps'),

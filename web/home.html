@@ -275,6 +275,17 @@ a.cell:hover .go{color:var(--t0)}
 .dbr .trk em{position:absolute;right:0;top:-1px;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--t1);background:var(--bg);padding:0 6px;line-height:16px}
 .abox{color:inherit;transition:border-color .13s} a.abox:hover{border-color:var(--t3)}
 @media (max-width:900px){.lab-grid{grid-template-columns:1fr 1fr}.lab-run,.dash{grid-template-columns:1fr}.lab-trace{border-right:0;border-bottom:1px solid var(--line-soft)}}
+
+.tag{font-family:var(--mono);font-size:10px;letter-spacing:.06em;padding:2px 7px;border:1px solid;display:inline-block;vertical-align:2px;font-weight:400}
+.tag.live{color:var(--st-good);border-color:var(--st-good)} .tag.next{color:var(--cat-1);border-color:var(--cat-1)} .tag.plan{color:var(--t3);border-color:var(--t4)}
+.hood{display:grid;grid-template-columns:repeat(2,1fr);border-top:1px solid var(--line-soft);border-left:1px solid var(--line-soft)}
+.hood>div{padding:20px 20px 18px;border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+.hood h3{margin:10px 0 6px;font-size:15.5px;color:var(--t0)} .hood p{margin:0;color:var(--t2);font-size:13.5px}
+.road{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line-soft)}
+.road>div{padding:18px 18px 4px 0;margin-right:18px;border-right:1px solid var(--line-soft)} .road>div:last-child{border-right:0;margin-right:0}
+.road ul{margin:12px 0 0;padding-left:18px;color:var(--t1);font-size:13.5px;line-height:1.9}
+@media (max-width:640px){.hood{grid-template-columns:1fr}}
+@media (max-width:840px){.road{grid-template-columns:1fr 1fr}.road>div{border-right:0}}
 .uses{grid-template-columns:repeat(2,1fr)}
 @media (max-width:640px){.uses{grid-template-columns:1fr}}
 /* hero eyebrow */
@@ -403,7 +414,7 @@ a.cell:hover .go{color:var(--t0)}
 <main class="wrap">
 
   <section class="hero">
-    <div class="eyebrow mono"><span class="dot"></span>Early access · core engine available now</div>
+    <div class="eyebrow mono"><span class="dot"></span>Embedded database · built for AI workloads</div>
     <h1>Every write saved.<br><em>Every read in microseconds.</em></h1>
     <p class="lede plain">youdaheDB is the embedded database that never acknowledges a write it could
       lose, and answers reads from inside your app. No server, no network hop, no dependency tree.</p>
@@ -412,371 +423,173 @@ a.cell:hover .go{color:var(--t0)}
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
       <a class="btn" href="docs.html">Docs</a>
     </div>
-    <div class="ticker mono"><span class="badge meas">Measured</span><span id="ticker"></span></div>
   </section>
 
-  <!-- ── proof strip: facts, not logos ── -->
   <section class="proof">
     <div class="pf"><b>1.5 µs</b><span>median read</span></div>
     <div class="pf"><b>0</b><span>acknowledged writes lost in crash testing</span></div>
-    <div class="pf"><b>100%</b><span>of records checksummed</span></div>
+    <div class="pf"><b>100%</b><span>of corrupted records caught</span></div>
     <div class="pf"><b>0</b><span>servers to run</span></div>
     <div class="pf"><b>0</b><span>third-party dependencies</span></div>
   </section>
 
+  <!-- ── why different ── -->
+  <section class="sec">
+    <div class="kicker">Why youdaheDB</div>
+    <h2>Durable and fast, without picking one</h2>
+    <p class="lede plain">Most databases make you choose. Sync every write to disk and pay a network round
+      trip on every read, or sync once a second and risk losing the last second of writes. youdaheDB does
+      neither.</p>
+    <div class="grid g3 feat">
+      <div class="cell"><div class="n">01</div><h3>Saved means saved</h3>
+        <p>Every write is on disk before youdaheDB says OK. Across 25 kill -9 runs, all 10,533 acknowledged
+          writes came back with the right value.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Reads without the network</h3>
+        <p>youdaheDB runs inside your process, so a read is a memory lookup or one small disk read, not a
+          round trip. Median read: 1.5 µs.</p></div>
+      <div class="cell"><div class="n">03</div><h3>Bad data never comes back</h3>
+        <p>Every record carries two checksums. Of 8,212 deliberately corrupted files, every one was caught
+          and none was served.</p></div>
+    </div>
+  </section>
 
-  <!-- ── THE LAB ── -->
+  <!-- ── how it works (interactive) ── -->
   <section class="sec" id="lab">
-    <div class="kicker">The lab <span class="badge sim">Simulated</span></div>
-    <h2>Run youdaheDB. Watch every byte it touches.</h2>
-    <p class="lede plain">Every action runs the engine's own rules in your browser: the same record format and
-      checksums, the same bloom filter hash, sparse blocks, manifest commits and log segments. Each step's cost
-      is counted exactly. Sizes are scaled down so you can watch a flush happen (6 entries, not 4 MiB);
-      timings come from the measured dashboard below, not this sandbox.</p>
+    <div class="kicker">How it works</div>
+    <h2>Watch a write become durable</h2>
+    <p class="lede plain">Press a button and read what youdaheDB does, one step at a time. Sizes are shrunk
+      so a flush happens after 6 writes instead of 4 MiB.</p>
     <div class="lab">
       <div class="eng-bar">
         <span class="label">Try</span>
-        <button class="op" data-lab="write" title="Appends to the log, fsyncs, then updates memory">Write a key</button>
-        <button class="op" data-lab="readmem" title="Found in memory">Read a recent key</button>
-        <button class="op" data-lab="readdisk" title="Goes past memory to the data files">Read an old key</button>
-        <button class="op" data-lab="miss" title="The worst case for most engines">Read a missing key</button>
+        <button class="op" data-lab="write">Write a key</button>
+        <button class="op" data-lab="readmem">Read a recent key</button>
+        <button class="op" data-lab="readdisk">Read an old key</button>
+        <button class="op" data-lab="miss">Read a missing key</button>
         <button class="op" data-lab="del">Delete a key</button>
-        <button class="op" data-lab="fill" title="Writes until the memtable flushes">Fill memory</button>
+        <button class="op" data-lab="fill">Fill memory</button>
         <button class="op" data-lab="compact">Compact</button>
-        <button class="op" data-lab="crash">Pull the plug →</button>
         <button class="op" data-lab="reset">Reset</button>
       </div>
       <form id="lab-form" class="lab-form"><span class="mono">youdahedb&gt;</span>
         <input id="lab-in" class="mono" autocomplete="off" spellcheck="false" placeholder="put user:42 ada   ·   get user:42   ·   del user:42   ·   scan user:   ·   flush   ·   compact"></form>
       <div class="lab-grid">
-        <div class="lab-col"><div class="label">Log segments</div><div id="lab-segs"></div></div>
-        <div class="lab-col"><div class="label">Memtable</div><div id="lab-mem"></div></div>
-        <div class="lab-col"><div class="label">Data files · blocks</div><div id="lab-ssts"></div></div>
-        <div class="lab-col"><div class="label">Manifest edits</div><div id="lab-man"></div></div>
+        <div class="lab-col"><div class="label">Log</div><div id="lab-segs"></div></div>
+        <div class="lab-col"><div class="label">Memory</div><div id="lab-mem"></div></div>
+        <div class="lab-col"><div class="label">Data files</div><div id="lab-ssts"></div></div>
+        <div class="lab-col"><div class="label">Manifest</div><div id="lab-man"></div></div>
       </div>
       <div class="lab-run">
         <div class="lab-trace"><div class="label">What just happened</div><div id="lab-out"></div></div>
-        <div class="lab-side">
-          <div class="label">Cost of that action</div><div class="lab-cost" id="lab-cost"></div>
-          <div class="label" style="margin-top:16px">Same action, typical networked database</div>
-          <table class="cmp mini"><thead><tr><th></th><th>typical</th><th>youdaheDB</th></tr></thead><tbody id="lab-base"></tbody></table>
-          <p class="fine">Costs are counted from the algorithm, not estimated. Measured time is in the dashboard.</p>
-        </div>
+        <div class="lab-side"><div class="label">Cost</div><div class="lab-cost" id="lab-cost"></div></div>
       </div>
     </div>
   </section>
 
-  <!-- ── why an LSM ── -->
+  <!-- ── under the hood ── -->
   <section class="sec">
-    <div class="kicker">How it works</div>
-    <h2>How youdaheDB stays fast and safe</h2>
-    <p class="lede plain">Three steps on every write, so you never trade speed for safety.</p>
-    <div class="steps">
-      <div class="step"><div class="n">01</div><h3>Saved first</h3>
-        <p>Your write is on disk before youdaheDB says "done". Pull the plug a millisecond later and
-          it's still there.</p></div>
-      <div class="step"><div class="n">02</div><h3>Served from memory</h3>
-        <p>Recent data lives in memory, so the reads you make most never wait on disk.</p></div>
-      <div class="step"><div class="n">03</div><h3>Tidied in the background</h3>
-        <p>Older data is merged and compacted behind the scenes, without blocking your app.</p></div>
+    <div class="kicker">Under the hood</div>
+    <h2>Eight pieces, each with one job</h2>
+    <div class="hood">
+      <div><span class="tag live">Live</span><h3>Write-ahead log</h3>
+        <p>Each write is appended to the log and fsynced before you get OK. On restart the log is replayed.
+          A half-written last record is cut off; damage anywhere else stops startup instead of dropping data.</p></div>
+      <div><span class="tag live">Live</span><h3>Checksums</h3>
+        <p>Every record has a CRC-32 over its lengths and another over its key and value, both salted per file.
+          Lengths are checked before they're trusted, so stale or damaged bytes can't pass.</p></div>
+      <div><span class="tag live">Live</span><h3>Memory, then immutable files</h3>
+        <p>Writes are sorted in memory, then written out as files that are never edited. Compaction merges
+          them, keeps the newest value of each key and reclaims deleted data.</p></div>
+      <div><span class="tag next">Next release</span><h3>Manifest</h3>
+        <p>A flush or compaction becomes real with one fsynced append to the manifest. A crash leaves either
+          the old state or the new one, never a mix.</p></div>
+      <div><span class="tag next">Next release</span><h3>Self-cleaning log</h3>
+        <p>The log rotates into 1 MiB segments. Old segments are deleted only after the file holding their data
+          is committed, so cleanup can never lose a write.</p></div>
+      <div><span class="tag next">Next release</span><h3>Bloom filters</h3>
+        <p>10 bits per key per file, 0.82% false positives. A key that isn't there is ruled out in memory,
+          with no disk read.</p></div>
+      <div><span class="tag next">Next release</span><h3>Sparse index</h3>
+        <p>Records are grouped into ~4 KiB blocks and only each block's first key stays in memory: one read
+          per lookup, 54&times; less index memory.</p></div>
+      <div><span class="tag plan">Building next</span><h3>Leveled compaction</h3>
+        <p>Instead of merging every file at once, merge each file only into the overlapping files one level
+          down. Far less rewriting as data grows.</p></div>
     </div>
   </section>
 
-  <!-- ── architecture ── -->
+  <!-- ── measured ── -->
   <section class="sec">
-    <div class="kicker">Architecture</div>
-    <h2>Where a key lives, and how it gets there</h2>
-    <p class="lede plain">Solid boxes are available today. Boxes marked <b>Next release</b> are
-      finished and in review. Dashed boxes are on the roadmap.</p>
-    <div class="arch">
-      <div class="arow"><div class="abox wide"><b>Engine</b><span>thread-safe handle · one process owns a data directory</span></div></div>
-      <div class="aarrow">put / delete ↓ &nbsp;&nbsp;&nbsp; get / scan ↓</div>
-      <div class="arow">
-        <a class="abox" href="#mechanisms" data-tab="mp-seg"><b>Write-ahead log</b><span>every write on disk before "done" · <span class="pill status designed">Next release</span> self-cleaning segments</span></a>
-        <div class="abox"><b>Memtable</b><span>newest data in memory · first stop for reads</span></div>
-      </div>
-      <div class="aarrow">flushed to disk when memory fills ↓</div>
-      <div class="arow">
-        <div class="abox"><b>Data files</b><span>never edited in place · every record checksummed</span></div>
-        <a class="abox" href="#mechanisms" data-tab="mp-bloom"><b>Bloom filter + sparse index</b><span><span class="pill status designed">Next release</span> skips files that can't hold your key · one small read per lookup</span></a>
-        <a class="abox" href="#mechanisms" data-tab="mp-man"><b>Manifest</b><span><span class="pill status designed">Next release</span> a durable record of live files · atomic swaps</span></a>
-      </div>
-      <div class="aarrow">compaction ↓ &nbsp;·&nbsp; next on the roadmap →</div>
-      <div class="arow">
-        <div class="abox"><b>Compaction</b><span>newest value wins · deleted data reclaimed</span></div>
-        <a class="abox planned" href="#mechanisms" data-tab="mp-lev"><b>Leveled compaction</b><span><span class="pill status designed">Designed</span>#10 · L0 → L3</span></a>
-        <div class="abox planned"><b>Network server + auth</b><span><span class="pill status designed">Designed</span>#19 · TCP, then Postgres wire</span></div>
-      </div>
+    <div class="kicker">Measured</div>
+    <h2>The numbers behind the claims</h2>
+    <div class="bench">
+      <div class="bc"><div class="n">MEDIAN READ</div><div class="v">1.5<small> µs</small></div>
+        <p>vs 131 µs for a networked server with the same durability</p></div>
+      <div class="bc"><div class="n">CRASH TESTING</div><div class="v">10,533<small> / 10,533</small></div>
+        <p>acknowledged writes recovered across 25 kill -9 runs</p></div>
+      <div class="bc"><div class="n">CORRUPTION</div><div class="v">8,212<small> / 8,212</small></div>
+        <p>damaged files caught, none served</p></div>
+      <div class="bc"><div class="n">THROUGHPUT</div><div class="v">6,254<small> ops/s</small></div>
+        <p>95% reads, with every write synced to disk</p></div>
     </div>
+    <p class="fine">One client on an Apple M5 MacBook Air, 10,000 keys of 100 bytes. The networked server pays a
+      network round trip youdaheDB doesn't, which is the point of running in-process. Reproduce with
+      <code>cargo run --release --bin bench</code>; full numbers in the
+      <a class="ext" href="https://github.com/Youdahe123/youdaheDB#benchmarks" target="_blank" rel="noopener">README</a>.</p>
   </section>
 
-
-  <!-- ── as seen in ── -->
-  <!-- ── interactive engine ── -->
-  <section class="sec intro-sec">
-    <div class="kicker">Saving and finding data</div>
-    <h2>What happens when you save something</h2>
-    <p class="lede plain">Before a save counts as done, it is written down somewhere safe. So if the
-      power goes out one second later, nothing is lost.</p>
-    <p class="cue">Press an action and watch your data move. Bloom filters ship in the next release; the multi-level layout shows where youdaheDB is headed.</p>
-  </section>
-
-  <section class="engine">
-    <div class="eng-bar">
-      <span class="label">Try an action</span>
-      <button class="op" data-op="write">save something</button>
-      <button class="op" data-op="read_hit">find it in memory</button>
-      <button class="op" data-op="read_disk">find it on disk</button>
-      <button class="op" data-op="flush">free up memory</button>
-      <button class="op" data-op="compact">tidy up old files</button>
-      <span class="hint" id="hint">pick one and watch it run</span>
-    </div>
-    <div class="eng-body">
-      <div class="eng-canvas"><canvas id="cv"></canvas></div>
-      <aside class="trace">
-        <div class="label">Path taken</div>
-        <div id="steps"><div class="tr-empty">Nothing running.<br>Pick an action above, or hover a circle to see what it is.</div></div>
-        <div class="tr-foot" id="foot"></div>
-      </aside>
-    </div>
-  </section>
-
-  <!-- ── what it is ── -->
+  <!-- ── AI search + MCP ── -->
   <section class="sec">
-    <div class="grid g3 feat">
-      <div class="cell"><div class="n">01</div><h3>Nothing gets lost</h3>
-        <p><span class="pill status built">Available</span>Kill it mid-write and restart. Everything you saved comes back, because it was written to
-           disk before you were told it succeeded.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Files are never edited</h3>
-        <p><span class="pill status built">Available</span>Once a file is written it is never changed again. Cleaning up means merging old files
-           into a new one and swapping it in.</p></div>
-      <div class="cell"><div class="n">03</div><h3>Lookups that skip the disk</h3>
-        <p><span class="pill status designed">Next release</span>Missing keys will be ruled out in memory, without touching disk, and every other lookup
-           will read a single small block. Finished, and shipping in the next release.</p></div>
-      <div class="cell"><div class="n">04</div><h3>It will survive a dead machine</h3>
-        <p><span class="pill status designed">Designed</span>Every slice of your data will live on three machines. Lose one and the others keep answering
-           without anyone noticing.</p></div>
-      <div class="cell"><div class="n">05</div><h3>It will grow on its own</h3>
-        <p><span class="pill status designed">Designed</span>Data will be split into chunks spread across machines. As a chunk fills up it splits in two,
-           with nothing to rewrite and no downtime.</p></div>
-      <div class="cell"><div class="n">06</div><h3>It will work with tools you have</h3>
-        <p><span class="pill status designed">Designed</span>It will speak Postgres, so <code>psql</code>, your ORM and your existing app can connect without
-           changing a line of code.</p></div>
+    <div class="kicker">AI search and agents</div>
+    <h2>Where youdaheDB is going: memory for AI</h2>
+    <p class="lede plain">AI agents don't read one row at a time. They fetch a hundred passages at once, write
+      memory constantly, and need answers in milliseconds. A durable store with microsecond reads is the
+      right foundation, and that's what we're building on.</p>
+    <div class="grid feat uses">
+      <div class="cell"><div class="n">01</div><h3>MCP server <span class="tag next">Coming next</span></h3>
+        <p>Point Claude, Cursor or any MCP client at youdaheDB and your agent gets <code>get</code>, <code>put</code>,
+          <code>delete</code>, <code>scan</code> and <code>search</code> tools, with memory that survives restarts under
+          the same fsync guarantee.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Batched reads <span class="tag next">Coming next</span></h3>
+        <p>Fetch many keys in one call: keys sorted once, each block read once. Built for the
+          "give me these hundred passages, now" read that retrieval makes.</p></div>
+      <div class="cell"><div class="n">03</div><h3>Vector and keyword search <span class="tag plan">Planned</span></h3>
+        <p>Embeddings stored next to the passages they describe, ranked by meaning and by keyword, in the same
+          durable store.</p></div>
+      <div class="cell"><div class="n">04</div><h3>Agent setup prompt <span class="tag live">Live</span></h3>
+        <p>Copy one prompt and your coding agent wires youdaheDB into your project today, with the right API
+          and limits.</p></div>
     </div>
-    <details class="more"><summary>The technical version</summary><div class="more-in">
-      <p>Every write is a sequential append to a <b>write-ahead log</b> that is <b>fsync</b>ed before
-        it is acknowledged, then inserted into a sorted in-memory <b>memtable</b>. A full memtable is
-        flushed to an immutable <b>SSTable</b>; <b>compaction</b> merges those runs, keeps the newest
-        version of each key and drops tombstones, writing to a temp file and renaming into place.</p>
-      <p>Reads check the memtable first, then SSTables newest-first. Every record carries a checksum,
-        so corruption on disk is reported instead of returned. A crash test kills the engine mid-write
-        in a loop and checks every acknowledged write comes back.</p>
-      <p><b>Next release:</b> a <b>bloom filter</b> on every data file (about 1% false positives) and a
-        <b>sparse index</b> that cuts lookup memory roughly 54&times;, plus a durable <b>manifest</b> of live
-        files and a log split into segments that clean up after themselves.</p>
-      <p><b>Designed, not built yet:</b> each key range its own <b>Raft</b> group of three replicas, placed by
-        <b>consistent hashing with virtual nodes</b> (the hash ring itself is written and tested), with
-        ranges that split and merge as they grow; and the <b>PostgreSQL wire protocol</b> for clients.</p>
-    </div></details>
-  </section>
-
-
-
-  <!-- ── MECHANISMS ── -->
-  <section class="sec" id="mechanisms">
-    <div class="kicker">Mechanisms <span class="badge sim">Simulated</span></div>
-    <h2>Exactly how it works</h2>
-    <p class="lede plain">The parameters below are the engine's real ones. Move them and watch the trade-offs.</p>
-    <div class="mtabs">
-      <button class="on" data-pane="mp-bloom">Bloom filter</button>
-      <button data-pane="mp-sparse">Sparse index</button>
-      <button data-pane="mp-man">Manifest</button>
-      <button data-pane="mp-seg">Log segments</button>
-      <button data-pane="mp-lev">Leveled compaction</button>
-    </div>
-
-    <div class="mpane" id="mp-bloom">
-      <h3>Rule a file out without reading it <span class="pill status designed">Next release</span></h3>
-      <p class="lede plain">Each data file carries a bit array. A key sets k bits at positions h1 + i·h2 mod m. A lookup
-        reads the file only if all k bits are set. No false negatives, ever: a key that is in the file always passes.
-        The hash is fixed and pinned by a test, so a filter written today answers the same way in every future process.</p>
-      <div class="mctl two">
-        <label><span>Key to look up</span><input id="bl-key" class="mono" value="user:42" spellcheck="false"></label>
-        <label><span>Bits per key</span><b id="bl-bpk-v"></b><input type="range" id="bl-bpk" min="4" max="16" value="10"></label>
-        <label><span>Keys in file</span><b id="bl-n-v"></b><input type="range" id="bl-n" min="8" max="64" value="32"></label>
+    <div class="split" style="margin-top:22px">
+      <div class="code">
+        <div class="bar"><span>MCP config · coming next</span></div>
+<pre>{
+  <span class="s">"mcpServers"</span>: {
+    <span class="s">"youdahedb"</span>: {
+      <span class="s">"command"</span>: <span class="s">"youdahedb-mcp"</span>,
+      <span class="s">"args"</span>: [<span class="s">"--dir"</span>, <span class="s">"./agent-memory"</span>]
+    }
+  }
+}</pre>
       </div>
-      <div class="bl-grid" id="bl-grid"></div>
-      <div class="lab-cost wide" id="bl-out"></div>
-      <p class="fine">The filter holds key0…keyN. Lit squares are set bits; outlined squares are this key's probes.
-        Same hash as the engine: FNV-1a with a splitmix64 finish, double hashing.</p>
-    </div>
+      <div class="code">
+        <div class="bar"><span>embedded · live today</span><span class="copy" data-copy="let db = youdaheDB::Engine::open(&quot;./data&quot;)?;">copy</span></div>
+<pre><span class="k">use</span> youdaheDB::Engine;
 
-    <div class="mpane" id="mp-sparse" hidden>
-      <h3>One small read per lookup, at a fraction of the memory <span class="pill status designed">Next release</span></h3>
-      <p class="lede plain">Records are grouped into ~4 KiB blocks and only each block's first key stays in memory. A lookup
-        binary-searches those first keys, reads the one block that could hold the key, and scans it. The index grows
-        with your data volume, not your key count. Measured: 7.6 KB for 10,000 keys with ~50-byte values, against 410 KB with one entry per key. The sliders use the same block rule to estimate any size.</p>
-      <div class="mctl two">
-        <label><span>Keys</span><b id="sp-keys-v"></b><input type="range" id="sp-keys" min="3" max="8" step="0.1" value="4"></label>
-        <label><span>Value size</span><b id="sp-val-v"></b><input type="range" id="sp-val" min="16" max="4096" step="16" value="48"></label>
+<span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
+db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <span class="c">// on disk before it returns</span>
+<span class="k">let</span> v = db.get(<span class="s">"user:1"</span>)?;      <span class="c">// Some("ada")</span>
+<span class="k">for</span> e <span class="k">in</span> db.scan_prefix(<span class="s">"user:"</span>)?.iter()? { <span class="c">/* sorted */</span> }</pre>
       </div>
-      <div class="sp-bars"><div><span>sparse</span><div class="trk"><i id="sp-bar-s"></i></div></div><div><span>one entry per key</span><div class="trk"><i style="width:100%" class="base"></i></div></div></div>
-      <div class="lab-cost wide" id="sp-out"></div>
-    </div>
-
-    <div class="mpane" id="mp-man" hidden>
-      <h3>One durable answer to "which files are live?" <span class="pill status designed">Next release</span></h3>
-      <p class="lede plain">Every flush and compaction becomes real at a single instant: one fsynced append to the manifest,
-        like <code>add 7;next 8;log 5</code> or <code>add 9;del 6,7,8;next 10</code>. A crash before it leaves the old
-        state; a crash after it leaves the new one. Nothing in between can be observed.</p>
-      <div class="rules">
-        <div><b>Listed in the manifest</b><span>live</span></div>
-        <div><b>Unlisted, numbered below <code>next</code></b><span>left over from a committed compaction: deleted</span></div>
-        <div><b>Unlisted, at or above <code>next</code></b><span>an uncommitted flush or merge: adopted, because it can only be newer data</span></div>
-        <div><b>Unlisted, newer, unreadable</b><span>open refuses rather than run without it</span></div>
-      </div>
-      <p class="fine">Watch the manifest column in the Lab while you flush and compact.</p>
-    </div>
-
-    <div class="mpane" id="mp-seg" hidden>
-      <h3>A log that cleans up after itself <span class="pill status designed">Next release</span></h3>
-      <p class="lede plain">The log is a run of numbered segments that rotate at 1 MiB. A flush first starts a fresh segment,
-        then commits <code>log N</code> in its manifest edit, then deletes every segment older than N. Old log data
-        disappears only after the data file that replaces it is committed. Nothing is truncated in place, and only the
-        newest segment can end in a torn write.</p>
-      <p class="fine">Watch the log segments column in the Lab: write past 4 records to rotate, then fill memory to flush.</p>
-    </div>
-
-    <div class="mpane" id="mp-lev" hidden>
-      <h3>Rewrite less as data grows <span class="pill status designed">Designed</span></h3>
-      <p class="lede plain">Today youdaheDB merges every data file in one pass: simple, and it drops every tombstone, but it
-        rewrites everything each time. Leveled compaction (#10) merges a file only into the overlapping files one level
-        down. This is a roadmap estimate, not a measurement.</p>
-      <div class="mctl two"><label><span>Flushes of 4 MiB</span><b id="lv-data-v"></b><input type="range" id="lv-data" min="4" max="2000" step="4" value="400"></label></div>
-      <div class="lab-cost wide" id="lv-out"></div>
     </div>
   </section>
 
-  <!-- ── CRASH LAB ── -->
-  <section class="sec" id="crash-lab">
-    <div class="kicker">Crash lab</div>
-    <h2>Pull the plug anywhere. Count what's lost.</h2>
-    <p class="lede plain">Pick the instant the power goes out. <span class="badge sim">Simulated</span></p>
-    <div class="eng-bar"><span class="label">Kill at</span><span id="crash-pts" style="display:contents"></span></div>
-    <div class="lab-run">
-      <div class="lab-trace"><div class="label">Recovery, step by step</div><div id="crash-steps"></div></div>
-      <div class="lab-side"><div class="label">Acknowledged writes lost</div>
-        <table class="cmp mini"><tbody id="crash-res"></tbody></table>
-        <p class="fine">The fsync-once-per-second figure is a documented property of that configuration, not our measurement.</p></div>
-    </div>
-    <div class="proofcard"><div class="label">The proof <span class="badge meas">Measured</span></div>
-      <div class="lab-cost wide" id="crash-measured"></div>
-      <p class="fine" id="crash-src"></p></div>
-  </section>
-
-  <!-- ── INTEGRITY LAB ── -->
-  <section class="sec" id="integrity">
-    <div class="kicker">Integrity lab</div>
-    <h2>Damaged data is caught, never served</h2>
-    <p class="lede plain">This is a real youdaheDB record for <code>user:42 = ada</code>, encoded exactly as on disk: two
-      CRC-32s, both salted with the file's random salt. Click any byte to flip a bit. <span class="badge sim">Simulated</span></p>
-    <div class="ig-legend mono"><span class="headcrc">head_crc</span><span class="keylen">key_len</span><span class="vallen">val_len</span><span class="bodycrc">body_crc</span><span class="key">key</span><span class="value">value</span>
-      <button class="op" id="ig-reset">Restore</button></div>
-    <div class="ig-hex mono" id="ig-hex"></div>
-    <div class="ig-verdict" id="ig-verdict"></div>
-    <p class="fine">Lengths are checked against head_crc before they are trusted, so a damaged length can't cause a giant
-      read or skip over data.</p>
-    <div class="proofcard"><div class="label">The proof <span class="badge meas">Measured</span></div>
-      <div class="lab-cost wide" id="ig-measured"></div>
-      <p class="fine">From the test suite: every byte of a WAL segment flipped with masks 0x01 and 0xFF, each corrupted file
-        opened once. Every open was refused and no file was modified.</p></div>
-  </section>
-
-  <!-- ── PERFORMANCE DASHBOARD ── -->
-  <section class="sec" id="dashboard">
-    <div class="kicker">Performance <span class="badge meas">Measured</span></div>
-    <h2>Median and tail, measured</h2>
-    <p class="lede plain">The only configuration here that is durable on every write <b>and</b> reads in microseconds is youdaheDB.</p>
-    <div class="dash-ctl">
-      <div class="seg" id="db-wl"><span class="label">Workload</span><button class="on" data-wl="zipf95">95% reads · zipfian</button><button data-wl="unif50">50% reads · uniform</button></div>
-      <div class="seg" id="db-base"><span class="label">Compare with</span><button class="on" data-base="always">Networked server, fsync every write</button><button data-base="everysec">…, fsync once per second</button></div>
-    </div>
-    <div class="dash">
-      <div class="dbars"><div class="dleg mono"><span class="ydb">youdaheDB</span><span class="base">baseline</span></div><div id="db-bars"></div></div>
-      <table class="cmp" id="db-table"></table>
-    </div>
-    <p class="fine"><span id="db-note"></span> youdaheDB runs inside your app and the baseline over the network, so much of the
-      read gap is the network hop youdaheDB skips. Measured on the next-release build. Reproduce with
-      <code>cargo run --release --bin bench</code>.</p>
-  </section>
-
-  <!-- ── AI-native serving path · DESIGN, NOT BUILT ── -->
-  <section class="sec ai-intro">
-    <div class="kicker">AI search</div>
-    <h2>Making it work for AI search</h2>
-    <p class="lede plain">An AI assistant doesn't ask for one row. It asks for a hundred paragraphs
-      at once, and it wants them in milliseconds. That changes what the database should be good at.</p>
-    <details class="more"><summary>The technical version</summary><div class="more-in">
-      <p>A search stack for a language model stores different things than one built for a human
-        reader: not pages, but <b>passages and the vectors computed from them</b>. The read is a
-        <b>batch</b> — give me these hundred keys, now — and the write is a <b>bulk republish</b>
-        whenever a chunker or an embedding model changes.</p>
-      <p>The design splits those two jobs apart, the way Perplexity describes for
-        <a class="ext" href="https://www.perplexity.ai/hub/blog/cobbledb-rebuilding-ai-search-storage-for-lower-latency-and-cost" target="_blank" rel="noopener">CobbleDB</a>:
-        durable document state on cheap disk, batched partition-aligned delivery in between, and a
-        hot store tuned for one operation — fetch these keys, fast.</p>
-    </div></details>
-  </section>
-
-  <section class="serving">
-    <div class="eng-bar srv-bar">
-      <span class="label">Watch a search</span>
-      <button class="op" data-op="batch_read">fetch many at once</button>
-      <button class="op" data-op="hedge">when a server is slow</button>
-      <button class="op" data-op="vector">find similar meaning</button>
-      <button class="op" data-op="ingest">add new pages</button>
-      <button class="op" data-op="reindex">change the AI model</button>
-      <span class="hint" id="hint2">pick one and watch it run</span>
-    </div>
-    <div class="eng-body">
-      <div class="eng-canvas"><canvas id="cv2"></canvas></div>
-      <aside class="trace">
-        <div class="label">Path taken</div>
-        <div id="steps2"><div class="tr-empty">Nothing running.<br>Pick an action above, or hover a circle to see what it is.</div></div>
-        <div class="tr-foot" id="foot2"></div>
-      </aside>
-    </div>
-  </section>
-
-  <section class="sec">
-    <div class="kicker">The reasoning</div>
-    <h2>Why split it into pieces</h2>
-    <p class="lede plain"><span class="pill status designed">Designed</span>Adding data and searching data
-      want opposite things. Keeping them apart is the whole trick. None of this is built yet; it is the plan.</p>
-    <div class="grid g2 feat">
-      <div class="cell"><div class="n">01</div><h3>Updating shouldn't slow down searching</h3>
-        <p>If a huge update writes straight into the thing answering searches, searches get slow. So updates
-           will go into a queue, and the search side will pick them up when it has room.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Swap the AI model without downtime</h3>
-        <p>Old and new versions will sit side by side instead of overwriting. Switching will be just pointing at
-           the new one — and undoing it is pointing back.</p></div>
-      <div class="cell"><div class="n">03</div><h3>Leave out what you don't need</h3>
-        <p>A search result showing up a second late is fine; it doesn't need a bank's guarantees. Skipping
-           the features it never uses is exactly what makes it fast.</p></div>
-      <div class="cell"><div class="n">04</div><h3>Only pay for the fast storage you use</h3>
-        <p>Everything will be kept on cheap disk. Only the part people actually search gets copied onto the
-           expensive fast storage.</p></div>
-    </div>
-  </section>
-
-  <!-- ── retrieval playground ── -->
+  <!-- ── search demo (kept) ── -->
   <section class="sec">
     <div class="kicker">Try it</div>
-    <h2>How search actually finds things</h2>
-    <p class="lede plain">Type a question below. The page turns your words into numbers, compares
-      them against a handful of sentences, and puts the closest ones on top. That's the whole idea
-      behind search.</p>
-
+    <h2>How search finds things</h2>
+    <p class="lede plain">Type a question. Your words become numbers, get compared against a handful of
+      sentences, and the closest ones come out on top. That's the core idea behind AI search.</p>
     <div class="vbox">
       <div class="vbar">
         <input id="vq" placeholder="what happens after a crash?" autocomplete="off" spellcheck="false" value="what happens after a crash?">
@@ -816,167 +629,15 @@ a.cell:hover .go{color:var(--t0)}
     </div>
   </section>
 
-  <!-- ── workload model ── -->
+  <!-- ── roadmap ── -->
   <section class="sec">
-    <div class="kicker">Cost</div>
-    <h2>What all this would cost to run</h2>
-    <p class="lede plain">Drag the sliders to describe how much data you have and how busy you are.
-      These are <b>sums based on your numbers, not measurements</b> — nothing here has been
-      benchmarked yet.</p>
-
-    <div class="seg presets" id="mp"><span class="label">Scenario</span>
-      <button data-p="dash">Same as dashboard: <span id="mp-label">95% reads · zipfian</span></button>
-      <button data-p="readheavy">Read-heavy app</button><button data-p="writelog">Write-heavy log</button><button class="on" data-p="ai">AI retrieval batch</button></div>
-    <div class="mbox" id="model">
-      <div class="mctl">
-        <label><span>Corpus</span><b id="m-docs-v"></b>
-          <input type="range" id="m-docs" min="1" max="2000" value="250" step="1"></label>
-        <label><span>Record size</span><b id="m-val-v"></b>
-          <input type="range" id="m-val" min="1" max="200" value="50" step="1"></label>
-        <label><span>Keys per query</span><b id="m-keys-v"></b>
-          <input type="range" id="m-keys" min="1" max="200" value="20" step="1"></label>
-        <label><span>Query rate</span><b id="m-qps-v"></b>
-          <input type="range" id="m-qps" min="1" max="500" value="200" step="1"></label>
-        <label><span>Cache hit rate</span><b id="m-hit-v"></b>
-          <input type="range" id="m-hit" min="0" max="100" value="85" step="1"></label>
-      </div>
-      <div class="mout">
-        <div class="grid g3 mgrid">
-          <div class="cell"><div class="n">CORPUS ON DISK</div><div class="v" id="o-corpus"></div>
-            <p>every record, cheap tier</p></div>
-          <div class="cell"><div class="n">BYTES PER QUERY</div><div class="v" id="o-query"></div>
-            <p>keys × record size</p></div>
-          <div class="cell"><div class="n">READ THROUGHPUT</div><div class="v" id="o-bw"></div>
-            <p>what the fleet must serve</p></div>
-          <div class="cell"><div class="n">FROM DISK</div><div class="v" id="o-disk"></div>
-            <p>the part cache does not absorb</p></div>
-          <div class="cell"><div class="n">RAM TO HOLD IT</div><div class="v" id="o-ram"></div>
-            <p>working set at that hit rate</p></div>
-          <div class="cell"><div class="n">ROUND TRIPS</div><div class="v" id="o-rt"></div>
-            <p>batched vs one get per key · <span id="o-saved"></span></p></div>
-        </div>
-        <div class="mbar"><span class="label">served from memory</span>
-          <div class="mtrack"><i id="o-bar"></i></div>
-          <span class="mono" id="o-hitpct"></span>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ── interface ── -->
-  <section class="sec">
-    <div class="kicker">Using it</div>
-    <h2>Connecting to it</h2>
-    <p class="lede plain">Today youdaheDB is a library you add to your app in one line, plus a
-      shell to explore your data. The network server, a <code>psql</code>-style command line and Postgres
-      compatibility are designed and next on the roadmap.</p>
-    <div class="split">
-      <div class="code">
-        <div class="bar"><span>shell — designed, not built yet</span><span class="copy" data-copy="youdahedb -c &quot;select id, email from users limit 5&quot;">copy</span></div>
-<pre><span class="c"># planned: start a node (#19)</span>
-<span class="k">$</span> youdahedb-server --dir ./data --port 6380
-
-<span class="c"># connect — psql muscle memory works</span>
-<span class="k">$</span> youdahedb
-youdahedb=# \dt
-youdahedb=# <span class="k">select</span> id, email <span class="k">from</span> users <span class="k">limit</span> <span class="f">5</span>;
-
-<span class="c"># one-shot, for scripts and CI</span>
-<span class="k">$</span> youdahedb -c <span class="s">"select count(*) from orders"</span>
-<span class="k">$</span> echo <span class="s">"select 1"</span> | youdahedb</pre>
-      </div>
-      <div class="code">
-        <div class="bar"><span>embedded · available now</span><span class="copy" data-copy="let db = Engine::open(&quot;./data&quot;)?;">copy</span></div>
-<pre><span class="k">use</span> youdaheDB::Engine;
-
-<span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
-
-db.put(<span class="s">"user:1"</span>, <span class="s">"youdahe"</span>)?;
-<span class="k">let</span> v = db.get(<span class="s">"user:1"</span>)?; <span class="c">// Some("youdahe")</span>
-db.delete(<span class="s">"user:1"</span>)?;
-
-<span class="c">// sorted iteration across memtable + every SSTable</span>
-<span class="k">for</span> entry <span class="k">in</span> db.scan_prefix(<span class="s">"user:"</span>)?.iter()? {
-    <span class="k">let</span> (k, v) = entry?;
-    <span class="f">println!</span>(<span class="s">"{k} = {v}"</span>);
-}</pre>
-      </div>
-    </div>
-  </section>
-
-  <!-- ── use cases ── -->
-  <section class="sec" id="use-cases">
-    <div class="kicker">Use cases</div>
-    <h2>What it is for</h2>
-    <div class="grid feat uses">
-      <div class="cell"><div class="n">01</div><h3>Durable state inside your app</h3>
-        <p><span class="pill status built">Available</span>Settings, queues, caches and indexes that must survive a crash, without running a server or pulling in a dependency tree.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Storage you can audit before you trust it</h3>
-        <p><span class="pill status built">Available</span>A small, fully documented codebase with every on-disk format written down. Know exactly what happens to your data.</p></div>
-      <div class="cell"><div class="n">03</div><h3>Memory for AI agents</h3>
-        <p><span class="pill status designed">Designed</span>Agents reading and writing their own state over MCP, with batched reads tuned for fetching many passages at once.</p></div>
-      <div class="cell"><div class="n">04</div><h3>Hosted projects with sign-in</h3>
-        <p><span class="pill status designed">Designed</span>Create a project, get a connection string and an API key, and connect from any app over TCP.</p></div>
-    </div>
-  </section>
-
-  <!-- ── benchmarks ── -->
-  <section class="sec">
-    <div class="kicker">Benchmarks</div>
-    <h2>Measured, with the caveats attached</h2>
-    <p class="lede plain">One client on an Apple M5 MacBook Air, 10,000 keys of 100 bytes, every write
-      fsynced. Redis runs with AOF <code>appendfsync always</code> so both sides make the same
-      durability promise.</p>
-    <div class="bench">
-      <div class="bc"><div class="n">95% READS, ZIPFIAN</div><div class="v">6,254<small> ops/s</small></div>
-        <p>vs 2,740 for Redis on the same workload</p></div>
-      <div class="bc"><div class="n">READ LATENCY p50</div><div class="v">1.5<small> µs</small></div>
-        <p>embedded, so no network round trip; Redis 131 µs</p></div>
-      <div class="bc"><div class="n">WRITE LATENCY p50</div><div class="v">3.0<small> ms</small></div>
-        <p>the cost of fsync on every write; Redis 4.1 ms</p></div>
-      <div class="bc"><div class="n">INDEX MEMORY</div><div class="v">7.6<small> KB</small></div>
-        <p>for 10,000 keys, against 410 KB without a sparse index · next release</p></div>
-    </div>
-    <p class="fine">youdaheDB runs inside your app and Redis runs over the network, so much of the read
-      gap is the network hop youdaheDB skips. Both sides wait for the disk on every write. Measured on
-      the next-release build with a single client. Reproduce with
-      <code>cargo run --release --bin bench</code>; the full table and caveats are in the
-      <a class="ext" href="https://github.com/Youdahe123/youdaheDB#benchmarks" target="_blank" rel="noopener">README</a>.</p>
-  </section>
-
-  <!-- ── comparison ── -->
-  <section class="sec">
-    <div class="kicker">Compared</div>
-    <h2>Where it stands, honestly</h2>
-    <div class="cmp-wrap"><table class="cmp">
-      <thead><tr><th></th><th>youdaheDB</th><th>Redis</th><th>SQLite</th><th>Postgres</th></tr></thead>
-      <tbody>
-        <tr><td>Runs inside your process</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td><td class="n">no</td></tr>
-        <tr><td>Every write durable before ack, by default</td><td class="y">yes</td><td class="n">no, opt-in</td><td class="y">yes</td><td class="y">yes</td></tr>
-        <tr><td>Network server</td><td class="p">designed</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td></tr>
-        <tr><td>SQL</td><td class="p">designed</td><td class="n">no</td><td class="y">yes</td><td class="y">yes</td></tr>
-        <tr><td>Replication</td><td class="p">designed</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td></tr>
-        <tr><td>Production track record</td><td class="n">none yet</td><td class="y">decades</td><td class="y">decades</td><td class="y">decades</td></tr>
-        <tr><td>No server to deploy or operate</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td><td class="n">no</td></tr>
-      </tbody>
-    </table></div>
-  </section>
-
-  <!-- ── pricing ── -->
-  <section class="sec">
-    <div class="kicker">Pricing</div>
-    <h2>Free to run. Hosting is next.</h2>
-    <div class="tiers">
-      <div class="tier">
-        <div class="n">OPEN SOURCE</div><div class="v">$0</div>
-        <ul><li>MIT licensed</li><li>Embed it in any Rust program</li><li>Every line on GitHub</li></ul>
-        <a class="btn primary" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">Get the code</a>
-      </div>
-      <div class="tier">
-        <div class="n">HOSTED <span class="pill status designed">Designed</span></div><div class="v">Waitlist</div>
-        <ul><li>Projects with sign-in and API keys</li><li>Connect over TCP</li><li>No price until it exists</li></ul>
-        <a class="btn" href="access.html?next=start.html">Join the waitlist</a>
-      </div>
+    <div class="kicker">Roadmap</div>
+    <h2>What's live, and what's next</h2>
+    <div class="road">
+      <div><span class="tag live">Live</span><ul><li>Durable writes, fsync before OK</li><li>Checksums on every record</li><li>Crash recovery</li><li>Compaction</li><li>Sorted prefix scans</li><li>Thread-safe engine</li></ul></div>
+      <div><span class="tag next">Next release</span><ul><li>Manifest</li><li>Self-cleaning log segments</li><li>Bloom filters</li><li>Sparse index</li><li>Benchmark harness</li></ul></div>
+      <div><span class="tag next">Building next</span><ul><li>MCP server</li><li>Batched reads</li><li>Leveled compaction</li><li>Group commit</li><li>TCP server with auth</li></ul></div>
+      <div><span class="tag plan">Later</span><ul><li>Vector and keyword search</li><li>SQL over the Postgres protocol</li><li>Replication</li><li>Hosted projects</li></ul></div>
     </div>
   </section>
 
@@ -984,49 +645,25 @@ db.delete(<span class="s">"user:1"</span>)?;
   <section class="sec faq">
     <div class="kicker">FAQ</div>
     <h2>Questions people ask</h2>
-    <details><summary>Is it ready for production?</summary>
-      <p>The core engine is crash-tested and available now. Networking, replication and SQL are on the
-        roadmap, so today youdaheDB is best for embedded app state and early-access projects.</p></details>
+    <details><summary>Can I use it today?</summary>
+      <p>Yes, as an embedded database in a Rust app. The core engine is crash-tested. Networking, MCP and
+        replication are on the way, so today it fits app state and early-access projects best.</p></details>
     <details><summary>What do I need to run it?</summary>
-      <p>Just your app. youdaheDB is a single library with no third-party dependencies: no server, container
-        or dependency tree to maintain.</p></details>
-    <details><summary>What happens if the machine loses power?</summary>
-      <p>Every write is fsynced to the log before the call returns, so everything acknowledged comes back on
-        restart. A torn last record is cut off; damage in the middle of a file makes startup refuse to open
-        rather than silently drop data.</p></details>
-    <details><summary>Why are writes about 3 ms?</summary>
-      <p>That is one fsync on this laptop's SSD. Redis with the same guarantee is in the same range. Group commit
-        (<a class="ext" href="https://github.com/Youdahe123/youdaheDB/issues/18" target="_blank" rel="noopener">#18</a>),
-        which shares one fsync across many writers, is on the roadmap.</p></details>
-    <details><summary>Will it speak Postgres?</summary>
-      <p>That is the plan: a TCP server first, then the Postgres wire protocol so <code>psql</code> and ORMs connect
-        unchanged. It is designed, not built.</p></details>
+      <p>Just your app. youdaheDB is one library with no third-party dependencies: no server, no container.</p></details>
+    <details><summary>What happens if the power goes out?</summary>
+      <p>Everything you were told was saved comes back. Each write reaches disk before the call returns, and
+        recovery replays the log on restart.</p></details>
+    <details><summary>When does MCP land?</summary>
+      <p>It's next on the roadmap, right after the current storage release. Join the waitlist to hear first.</p></details>
   </section>
-
-  <!-- ── principles ── -->
-  <section class="sec">
-    <div class="kicker">Simple to own</div>
-    <h2>Nothing extra to run</h2>
-    <p class="lede plain">youdaheDB ships as one library with zero third-party code. There's nothing to
-      deploy, no dependency tree to audit or patch, and no supply-chain risk hiding in a transitive package.</p>
-    <div>
-      <div class="claim"><span class="v">0 deps</span>
-        <span class="t">Nothing to audit, patch or upgrade <b>but youdaheDB itself.</b></span></div>
-      <div class="claim"><span class="v">0 servers</span>
-        <span class="t">It runs inside your app: <b>no ports, no containers, no on-call.</b></span></div>
-      <div class="claim" style="border-bottom:0"><span class="v">2 guarantees</span>
-        <span class="t">A write is on disk before you're told it's saved, and <b>nothing is lost when memory is cleared to disk.</b></span></div>
-    </div>
-  </section>
-
 
   <section class="sec" style="border-bottom:0;text-align:center;padding:56px 0 40px">
-    <h2>Preview the youdaheDB console</h2>
-    <p class="lede" style="margin:12px auto 24px">See the dashboard we're building: SQL shell, schema browser
-      and storage view, running on sample data.</p>
+    <h2>Build on youdaheDB</h2>
+    <p class="lede" style="margin:12px auto 24px">Embed it today. Get MCP and AI search as they land.</p>
     <div class="hero"><div class="cta" style="padding:0">
-      <a class="btn primary" href="access.html?next=console.html">Open the preview</a>
-      <a class="btn" href="access.html?next=start.html">Install locally</a>
+      <a class="btn primary" href="access.html?next=start.html">Start building</a>
+      <a class="btn" href="access.html?next=start.html">Join the waitlist</a>
+      <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
     </div></div>
   </section>
 

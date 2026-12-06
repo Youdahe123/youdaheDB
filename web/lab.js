@@ -177,7 +177,7 @@ function render(cmd, result, trace, d) {
   ].map(function (c) { return '<div><b class="mono">' + c[1] + '</b><span>' + c[0] + '</span></div>'; }).join('');
   var op = cmd.trim().split(/\s+/)[0];
   var isWrite = op === 'put' || op === 'del', isRead = op === 'get';
-  $('lab-base').innerHTML = isWrite ?
+  if ($('lab-base')) $('lab-base').innerHTML = isWrite ?
     row('network round trips', '1', '0') + row('fsync before ack', 'every write: yes · once/sec: no', 'yes') + row('durable when acknowledged', 'every write: yes · once/sec: up to ~1 s at risk', 'yes') :
     isRead ? row('network round trips', '1', '0') + row('measured median read', '131 µs', '1.5 µs') + row('disk reads for this lookup', 'an index probe per file checked', d.diskReads ? d.diskReads + ' block read' + (d.diskReads > 1 ? 's' : '') : (d.bloomRejects ? 'none: ruled out in memory' : 'none: served from memory')) :
     row('server to operate', 'yes', 'no') + row('state changes atomic', 'varies', 'one manifest append');
@@ -210,7 +210,7 @@ function initLab() {
     fill: function () { var n = MEM_LIMIT - E.mem.size; for (var i = 0; i < n - 1; i++) actions.write(); actions.write(); },
     del: function () { var k = 'user:' + Math.max(1, seq - 2); run('del ' + k); },
     compact: function () { run('compact'); },
-    reset: function () { reset(); seq = 0; $('lab-out').innerHTML = '<div class="lab-note">Fresh database. Try an action.</div>'; $('lab-cost').innerHTML = ''; $('lab-base').innerHTML = ''; drawState(); },
+    reset: function () { reset(); seq = 0; $('lab-out').innerHTML = '<div class="lab-note">Fresh database. Try an action.</div>'; $('lab-cost').innerHTML = ''; if ($('lab-base')) $('lab-base').innerHTML = ''; drawState(); },
     crash: function () { location.hash = '#crash-lab'; }
   };
   document.querySelectorAll('[data-lab]').forEach(function (b) { b.onclick = function () { actions[b.dataset.lab](); }; });
