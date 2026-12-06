@@ -1,0 +1,295 @@
+<!doctype html>
+<!-- The youdaheDB demo film. Served from the repo root so it can drive the real
+     home page in an iframe (same origin). record.js loads it and waits. Every
+     terminal and editor output below was captured from a real run; see the
+     README. Scenes for features that aren't built are tagged Coming next. -->
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;width:1280px;height:720px;background:#000;color:#fff;overflow:hidden;font-family:Geist,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+.mono{font-family:"Geist Mono",ui-monospace,Menlo,monospace}
+.scene{position:absolute;inset:0;opacity:0;transition:opacity .5s;pointer-events:none}
+.scene.on{opacity:1}
+.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.04) 1px,transparent 1px);background-size:40px 40px;mask-image:radial-gradient(ellipse at center,#000 30%,transparent 75%)}
+.center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+h1{font-weight:400;font-size:64px;letter-spacing:-.035em;margin:0;line-height:1.08}
+h1 em{font-style:normal;color:rgba(255,255,255,.5)}
+.sub{color:rgba(255,255,255,.55);font-size:20px;margin-top:18px}
+.tag{font:500 12px "Geist Mono",monospace;letter-spacing:.12em;padding:3px 9px;border:1px solid;display:inline-block}
+.live{color:#0ca30c;border-color:#0ca30c} .next{color:#3987e5;border-color:#3987e5}
+/* chapter label, top left */
+.chap{position:absolute;left:36px;top:28px;display:flex;gap:12px;align-items:center;font:500 13px "Geist Mono",monospace;letter-spacing:.1em;color:rgba(255,255,255,.6);z-index:5}
+/* caption */
+#cap{position:absolute;left:50%;bottom:28px;transform:translateX(-50%);background:rgba(0,0,0,.88);border:1px solid rgba(255,255,255,.15);padding:11px 20px;font-size:18px;font-weight:500;max-width:1000px;text-align:center;z-index:50;transition:opacity .3s;opacity:0;white-space:nowrap}
+#cap .tag{margin-right:10px;vertical-align:2px}
+/* cursor */
+#cur{position:absolute;left:0;top:0;z-index:60;transition:transform .8s cubic-bezier(.65,0,.35,1);pointer-events:none}
+#ring{position:absolute;width:38px;height:38px;margin:-19px 0 0 -19px;border:2px solid #3987e5;border-radius:50%;z-index:59;opacity:0;pointer-events:none}
+#ring.go{animation:rg .5s ease-out}
+@keyframes rg{from{opacity:.9;transform:scale(.4)}to{opacity:0;transform:scale(1.6)}}
+/* window chrome */
+.win{position:absolute;border:1px solid rgba(255,255,255,.14);background:#0b0b0b;overflow:hidden}
+.bar{display:flex;align-items:center;gap:7px;height:34px;padding:0 14px;border-bottom:1px solid rgba(255,255,255,.08);background:#111}
+.bar i{width:10px;height:10px;border-radius:50%;background:rgba(255,255,255,.16)}
+.bar b{margin-left:12px;font:400 12px "Geist Mono",monospace;color:rgba(255,255,255,.5)}
+.term{padding:16px 20px;font:15px/1.65 "Geist Mono",monospace;white-space:pre;color:rgba(255,255,255,.85)}
+.term .p{color:#0ca30c} .term .dim{color:rgba(255,255,255,.45)} .term .ok{color:#0ca30c}
+/* zoomable frame for the live page */
+#pageframe{position:absolute;left:0;top:0;width:1280px;height:720px;transform-origin:0 0;transition:transform .9s cubic-bezier(.65,0,.35,1)}
+#pageframe iframe{width:1280px;height:720px;border:0;background:#000}
+/* editor */
+.ide{display:grid;grid-template-columns:200px 1fr;height:calc(100% - 34px)}
+.tree{border-right:1px solid rgba(255,255,255,.08);padding:12px 0;font:13px "Geist Mono",monospace;color:rgba(255,255,255,.55)}
+.tree div{padding:4px 16px} .tree .sel{background:rgba(57,135,229,.18);color:#fff}
+.code{font:14.5px/1.7 "Geist Mono",monospace;padding:14px 0;white-space:pre;color:rgba(255,255,255,.85);position:relative}
+.code .ln{display:inline-block;width:44px;text-align:right;padding-right:18px;color:rgba(255,255,255,.22)}
+.k{color:#c678dd} .s{color:#98c379} .c{color:rgba(255,255,255,.35)} .f{color:#61afef}
+.tabs{display:flex;border-bottom:1px solid rgba(255,255,255,.08);font:12.5px "Geist Mono",monospace}
+.tabs span{padding:8px 16px;color:rgba(255,255,255,.45);border-right:1px solid rgba(255,255,255,.08)} .tabs span.on{color:#fff;background:#0b0b0b}
+.hl{background:rgba(57,135,229,.16)}
+/* agent panel */
+.chat{padding:18px 22px;font-size:14.5px;line-height:1.6;color:rgba(255,255,255,.85)}
+.chat .who{font:500 11px "Geist Mono",monospace;letter-spacing:.12em;color:rgba(255,255,255,.4);margin-bottom:8px}
+.chat .msg{border:1px solid rgba(255,255,255,.12);padding:12px 14px;background:rgba(255,255,255,.03);white-space:pre-wrap}
+/* coming-next console preview */
+.banner{position:absolute;left:0;right:0;top:0;height:40px;background:#3987e5;color:#fff;display:flex;align-items:center;justify-content:center;gap:12px;font:500 14px Geist,sans-serif;z-index:20}
+.banner .tag{color:#fff;border-color:#fff}
+.app{position:absolute;left:60px;right:60px;top:84px;bottom:90px;border:1px solid rgba(255,255,255,.14);display:grid;grid-template-columns:210px 1fr;background:#0a0a0a}
+.side{border-right:1px solid rgba(255,255,255,.08);padding:16px 0;font-size:14px}
+.side .proj{padding:0 18px 14px;font-weight:500;border-bottom:1px solid rgba(255,255,255,.08);margin-bottom:10px}
+.side div.it{padding:8px 18px;color:rgba(255,255,255,.55)} .side div.it.on{color:#fff;background:rgba(255,255,255,.06)}
+.main{position:relative;padding:22px 26px}
+.main h3{margin:0 0 4px;font-weight:500;font-size:20px}
+.main .muted{color:rgba(255,255,255,.45);font-size:13.5px}
+.btn{display:inline-block;border:1px solid rgba(255,255,255,.2);padding:8px 14px;font-size:13.5px}
+.btn.pri{background:#fff;color:#000;border-color:#fff}
+table{border-collapse:collapse;width:100%;margin-top:18px;font-size:13.5px}
+td,th{border-bottom:1px solid rgba(255,255,255,.08);padding:9px 10px;text-align:left} th{color:rgba(255,255,255,.5);font-weight:500;font:500 12px "Geist Mono",monospace}
+.modal{position:absolute;left:50%;top:50%;width:520px;transform:translate(-50%,-46%);background:#111;border:1px solid rgba(255,255,255,.18);padding:24px;opacity:0;transition:opacity .35s,transform .35s;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+.modal.on{opacity:1;transform:translate(-50%,-50%)}
+.field{margin-top:14px} .field label{display:block;font-size:12.5px;color:rgba(255,255,255,.5);margin-bottom:6px}
+.input{border:1px solid rgba(255,255,255,.2);padding:9px 11px;font:14px "Geist Mono",monospace;min-height:20px}
+.toggle{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px}
+.sw{width:36px;height:20px;background:rgba(255,255,255,.18);position:relative;transition:background .3s}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;background:#fff;transition:left .3s}
+.sw.on{background:#0ca30c} .sw.on::after{left:18px}
+.gen{opacity:0;transition:opacity .5s} .gen.on{opacity:1}
+.caret::after{content:"";display:inline-block;width:8px;height:16px;background:#fff;vertical-align:-2px;animation:bl 1s steps(1) infinite}
+@keyframes bl{50%{opacity:0}}
+.end{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:34px;text-align:left}
+.end ul{margin:12px 0 0;padding-left:20px;font-size:17px;line-height:1.85;color:rgba(255,255,255,.85)}
+</style></head>
+<body>
+
+<!-- S0 title -->
+<section class="scene" id="s0"><div class="grid"></div><div class="center">
+  <h1>youdaheDB<br><em>from database to app.</em></h1>
+  <div class="sub">What works today, and what's coming next.</div></div></section>
+
+<!-- S1 live page -->
+<section class="scene" id="s1"><div id="pageframe"><iframe id="page" src="/web/home.html"></iframe></div></section>
+
+<!-- S2 IDE -->
+<section class="scene" id="s2"><div class="grid"></div>
+  <div class="win" style="left:70px;top:70px;width:1140px;height:400px">
+    <div class="bar"><i></i><i></i><i></i><b>notes-app — your IDE</b></div>
+    <div class="ide">
+      <div class="tree"><div>notes-app</div><div id="t-cargo">  Cargo.toml</div><div>  src/</div><div id="t-main">    main.rs</div></div>
+      <div><div class="tabs"><span id="tab-cargo" class="on">Cargo.toml</span><span id="tab-main">main.rs</span></div>
+        <div class="code" id="ide-code"></div></div>
+    </div>
+  </div>
+  <div class="win" style="left:70px;top:488px;width:1140px;height:150px">
+    <div class="bar"><b>terminal</b></div><div class="term" id="ide-term"></div></div>
+</section>
+
+<!-- S3 CLI -->
+<section class="scene" id="s3"><div class="grid"></div>
+  <div class="win" style="left:150px;top:70px;width:980px;height:560px">
+    <div class="bar"><i></i><i></i><i></i><b>~/rust-db — zsh</b></div><div class="term" id="cli"></div></div>
+</section>
+
+<!-- S4 agent prompt -->
+<section class="scene" id="s4"><div class="grid"></div>
+  <div class="win" style="left:70px;top:80px;width:520px;height:300px">
+    <div class="bar"><b>youdahedb.dev</b></div>
+    <div class="center" style="top:34px"><div style="font-size:30px;letter-spacing:-.02em">Every write saved.</div>
+      <div style="margin-top:22px" class="btn" id="copybtn">Copy setup prompt for your agent</div></div></div>
+  <div class="win" style="left:620px;top:80px;width:590px;height:540px">
+    <div class="bar"><b>coding agent</b></div>
+    <div class="chat"><div class="who">YOU</div><div class="msg" id="prompt"></div></div></div>
+</section>
+
+<!-- S5 coming next: supabase-style pages + API -->
+<section class="scene" id="s5">
+  <div class="banner"><span class="tag">COMING NEXT</span> Design preview of the youdaheDB console. Not available yet.</div>
+  <div class="app">
+    <div class="side"><div class="proj">notes-app <span style="color:rgba(255,255,255,.4);font-weight:400">· project</span></div>
+      <div class="it on" id="nav-pages">Pages</div><div class="it">Tables</div><div class="it" id="nav-api">API</div><div class="it">Auth</div><div class="it">Settings</div></div>
+    <div class="main">
+      <div style="display:flex;justify-content:space-between;align-items:center"><div><h3>Pages</h3><div class="muted">Generate a page from a table, then connect it to an API.</div></div>
+        <div style="display:flex;gap:8px"><span class="btn" id="b-api">Connect API</span><span class="btn pri" id="b-new">New page</span></div></div>
+      <div class="gen" id="genpage">
+        <div style="margin-top:20px" class="muted mono">generated from table <b style="color:#fff">notes</b></div>
+        <table><tr><th>KEY</th><th>VALUE</th><th>UPDATED</th></tr>
+          <tr><td class="mono">note:1</td><td>ship the manifest</td><td class="muted">just now</td></tr>
+          <tr><td class="mono">note:2</td><td>record the demo</td><td class="muted">just now</td></tr></table>
+      </div>
+      <div class="modal" id="apimodal"><h3>Connect an API</h3><div class="muted">Point this page at any HTTP endpoint.</div>
+        <div class="field"><label>API link</label><div class="input" id="apiurl"></div></div>
+        <div class="toggle"><div class="sw" id="nokey"></div>No API key (public or local endpoint)</div>
+        <div class="field" id="keyfield"><label>API key</label><div class="input" style="color:rgba(255,255,255,.3)">sk_••••••••</div></div>
+        <div style="margin-top:20px;text-align:right"><span class="btn pri" id="b-connect">Connect</span></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- S6 coming next: TCP + auth, MCP -->
+<section class="scene" id="s6">
+  <div class="banner"><span class="tag">COMING NEXT</span> Server, auth and MCP are on the roadmap. Not available yet.</div>
+  <div class="win" style="left:70px;top:90px;width:560px;height:290px"><div class="bar"><b>TCP server with auth</b></div>
+    <div class="term"><span class="p">$</span> youdahedb-server --dir ./data --port 6380
+<span class="dim">  listening on 0.0.0.0:6380 · auth: token</span>
+
+<span class="p">$</span> youdahedb --host localhost --token $YDB_TOKEN
+<span class="p">youdahedb&gt;</span> get note:1
+"ship the manifest"</div></div>
+  <div class="win" style="left:650px;top:90px;width:560px;height:290px"><div class="bar"><b>MCP config</b></div>
+    <div class="term">{
+  "mcpServers": {
+    "youdahedb": {
+      "command": "youdahedb-mcp",
+      "args": ["--dir", "./agent-memory"]
+    }
+  }
+}</div></div>
+  <div class="win" style="left:70px;top:400px;width:1140px;height:200px"><div class="bar"><b>agent memory over MCP</b></div>
+    <div class="term"><span class="dim">tools:</span> get · put · delete · scan · search
+<span class="dim">agent  →</span> put("memory:user-pref", "prefers dark mode")      <span class="dim">fsynced before OK</span>
+<span class="dim">agent  →</span> search("what does the user prefer?")
+<span class="dim">       ←</span> memory:user-pref = "prefers dark mode"</div></div>
+</section>
+
+<!-- S7 end -->
+<section class="scene" id="s7"><div class="grid"></div><div class="center">
+  <h1 style="font-size:52px">Build on youdaheDB today.</h1>
+  <div class="end">
+    <div><span class="tag live">LIVE</span><ul><li>Durable writes, fsync before OK</li><li>Embed in any Rust app</li><li>CLI shell</li><li>Agent setup prompt</li></ul></div>
+    <div><span class="tag next">COMING NEXT</span><ul><li>Console: pages and API connections</li><li>TCP server with auth</li><li>MCP server for agent memory</li><li>Hosted projects</li></ul></div>
+  </div>
+  <div class="sub mono" style="font-size:15px;margin-top:34px">youdahedb.dev</div></div></section>
+
+<div class="chap" id="chap"></div>
+<div id="cap"></div>
+<div id="ring"></div>
+<div id="cur"><svg width="24" height="24" viewBox="0 0 24 24"><path d="M4 2l16 10-7 1.5L9.5 21z" fill="#fff" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const TAG = { live: '<span class="tag live">LIVE</span>', next: '<span class="tag next">COMING NEXT</span>' };
+let cx = 640, cy = 400;
+function move(x, y) { cx = x; cy = y; $('cur').style.transform = `translate(${x}px,${y}px)`; }
+async function moveTo(x, y) { move(x, y); await sleep(850); }
+function ring() { const r = $('ring'); r.style.left = cx + 'px'; r.style.top = cy + 'px'; r.classList.remove('go'); void r.offsetWidth; r.classList.add('go'); }
+function cap(html) { const c = $('cap'); c.style.opacity = 0; setTimeout(() => { c.innerHTML = html; c.style.opacity = html ? 1 : 0; }, 250); }
+function chap(html) { $('chap').innerHTML = html; }
+function show(id) { document.querySelectorAll('.scene').forEach((s) => s.classList.toggle('on', s.id === id)); }
+function center(el) { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
+async function clickEl(el) { const [x, y] = center(el); await moveTo(x, y); ring(); await sleep(250); }
+async function type(el, text, cps = 28, html = false) {
+  for (let i = 1; i <= text.length; i++) { el[html ? 'innerHTML' : 'textContent'] = text.slice(0, i); await sleep(1000 / cps); }
+}
+// terminal helpers: append lines, typing only the commands
+async function termCmd(el, prompt, cmd) {
+  const line = document.createElement('div'); el.appendChild(line);
+  line.innerHTML = `<span class="p">${prompt}</span>`; const t = document.createElement('span'); line.appendChild(t);
+  await type(t, cmd, 24); await sleep(250);
+}
+async function termOut(el, lines, cls = '') { for (const l of lines) { const d = document.createElement('div'); d.className = cls; d.textContent = l; el.appendChild(d); await sleep(160); } }
+
+// page-frame zoom (scene 1)
+function zoomFrame(s, x, y) { $('pageframe').style.transform = s === 1 ? '' : `translate(${x * (1 - s)}px,${y * (1 - s)}px) scale(${s})`; }
+function framePoint(el, s = 1) { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
+
+async function film() {
+  const doc = $('page').contentDocument, win = $('page').contentWindow;
+  try { win.localStorage.setItem('ydb-ann', 'off'); } catch (e) {}
+  const ann = doc.querySelector('.ann, .announce, [class*=ann-]'); if (ann) ann.style.display = 'none';
+  const nav = doc.querySelector('.topnav'); if (nav) nav.style.display = 'none';
+  const hv = doc.querySelector('.hero-video'); if (hv) hv.style.display = 'none';
+
+  // S0
+  show('s0'); move(640, 460); await sleep(3000);
+
+  // S1: the database, live on the page
+  show('s1'); chap(TAG.live + ' THE DATABASE');
+  const lab = doc.getElementById('lab'); win.scrollTo(0, lab.getBoundingClientRect().top + win.scrollY - 20);
+  await sleep(700);
+  cap(TAG.live + 'Write a key: appended to the log and fsynced before OK');
+  let b = doc.querySelector('[data-lab=write]'); let [x, y] = framePoint(b); await moveTo(x, y); ring(); b.click(); await sleep(600);
+  let tr = doc.querySelector('.lab-trace'); [x, y] = framePoint(tr); zoomFrame(1.5, x, y - 40); move(x, y + 40); await sleep(2600); zoomFrame(1); await sleep(900);
+  cap(TAG.live + 'Fill memory: flushed to an immutable file, committed in the manifest');
+  b = doc.querySelector('[data-lab=fill]'); [x, y] = framePoint(b); await moveTo(x, y); ring(); b.click(); await sleep(600);
+  const g = doc.querySelector('.lab-grid'); [x, y] = framePoint(g); zoomFrame(1.35, x, y); await sleep(2800); zoomFrame(1); await sleep(900);
+  cap(TAG.live + 'A missing key: bloom filters rule out every file, 0 disk reads');
+  b = doc.querySelector('[data-lab=miss]'); [x, y] = framePoint(b); await moveTo(x, y); ring(); b.click(); await sleep(600);
+  [x, y] = framePoint(tr); zoomFrame(1.5, x, y - 40); await sleep(2800); zoomFrame(1); await sleep(700);
+
+  // S2: IDE
+  show('s2'); chap(TAG.live + ' IN YOUR IDE'); cap(TAG.live + 'Add youdaheDB to your project: one line in Cargo.toml');
+  const code = $('ide-code');
+  const cargo = ['<span class="k">[package]</span>', 'name = <span class="s">"notes-app"</span>', 'edition = <span class="s">"2021"</span>', '', '<span class="k">[dependencies]</span>'];
+  code.innerHTML = cargo.map((l, i) => `<div><span class="ln">${i + 1}</span>${l}</div>`).join('');
+  await moveTo(...center($('t-cargo'))); ring(); await sleep(400);
+  const dep = document.createElement('div'); dep.className = 'hl'; dep.innerHTML = '<span class="ln">6</span>'; const ds = document.createElement('span'); dep.appendChild(ds); code.appendChild(dep);
+  await type(ds, 'youdaheDB = { git = "https://github.com/Youdahe123/youdaheDB" }', 30); await sleep(900);
+  cap(TAG.live + 'Open it, write, scan: every put is on disk before it returns');
+  await moveTo(...center($('t-main'))); ring(); $('tab-cargo').classList.remove('on'); $('tab-main').classList.add('on');
+  const main = ['<span class="k">use</span> youdaheDB::Engine;', '', '<span class="k">fn</span> <span class="f">main</span>() -> std::io::Result&lt;()&gt; {',
+    '    <span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;',
+    '    db.put(<span class="s">"note:1"</span>, <span class="s">"ship the manifest"</span>)?;  <span class="c">// on disk before it returns</span>',
+    '    db.put(<span class="s">"note:2"</span>, <span class="s">"record the demo"</span>)?;',
+    '    <span class="k">for</span> entry <span class="k">in</span> db.scan_prefix(<span class="s">"note:"</span>)?.iter()? {',
+    '        <span class="k">let</span> (key, value) = entry?;  <span class="f">println!</span>(<span class="s">"{key} = {value}"</span>);', '    }', '    Ok(())', '}'];
+  code.innerHTML = main.map((l, i) => `<div><span class="ln">${i + 1}</span>${l}</div>`).join(''); await sleep(1600);
+  const it = $('ide-term'); await termCmd(it, '$ ', 'cargo run'); await termOut(it, ['note:1 = ship the manifest', 'note:2 = record the demo']); await sleep(2200);
+
+  // S3: CLI
+  show('s3'); chap(TAG.live + ' FROM THE CLI'); cap(TAG.live + 'The youdaheDB shell: put, get, scan, flush');
+  const cli = $('cli');
+  await termCmd(cli, '$ ', 'cargo run --release'); await termOut(cli, ['youdaheDB v0.1', 'commands: put <key> <value> | get <key> | delete <key> | scan | flush | compact | quit'], 'dim');
+  await termCmd(cli, 'db> ', 'put user:1 ada'); await termOut(cli, ['OK']);
+  await termCmd(cli, 'db> ', 'put user:2 linus'); await termOut(cli, ['OK']);
+  await termCmd(cli, 'db> ', 'scan'); await termOut(cli, ['  user:1 = ada', '  user:2 = linus']);
+  await termCmd(cli, 'db> ', 'flush'); await termOut(cli, ['OK · 1 sstable(s)']);
+  cap(TAG.live + 'Quit and start again: the data is still there');
+  await termCmd(cli, 'db> ', 'quit'); await termOut(cli, ['bye'], 'dim');
+  await termCmd(cli, '$ ', 'cargo run --release'); await termCmd(cli, 'db> ', 'get user:1'); await termOut(cli, ['ada'], 'ok'); await sleep(1800);
+
+  // S4: agent prompt
+  show('s4'); chap(TAG.live + ' FOR YOUR AGENT'); cap(TAG.live + 'One click copies a setup prompt your coding agent can follow');
+  const prompt = doc.querySelector('.btn.copy[data-copy]').dataset.copy;
+  await clickEl($('copybtn')); $('copybtn').textContent = 'copied'; await sleep(500);
+  await moveTo(900, 300); ring(); $('prompt').textContent = prompt; await sleep(4200);
+
+  // S5: coming next, console pages + API
+  show('s5'); chap(''); cap(TAG.next + 'Console: generate a page from a table');
+  await clickEl($('b-new')); $('genpage').classList.add('on'); await sleep(2400);
+  cap(TAG.next + 'Connect it to an API with just a link, or a key when you need one');
+  await clickEl($('b-api')); $('apimodal').classList.add('on'); await sleep(700);
+  await clickEl($('apiurl')); $('apiurl').classList.add('caret'); await type($('apiurl'), 'https://api.example.com/notes', 26); $('apiurl').classList.remove('caret'); await sleep(500);
+  await clickEl($('nokey')); $('nokey').classList.add('on'); $('keyfield').style.opacity = .25; await sleep(1200);
+  await clickEl($('b-connect')); $('apimodal').classList.remove('on'); await sleep(1600);
+
+  // S6: coming next, server + MCP
+  show('s6'); cap(TAG.next + 'A TCP server with auth, and an MCP server for agent memory');
+  await moveTo(350, 250); await sleep(2200); await moveTo(930, 250); await sleep(2200); await moveTo(640, 500); await sleep(2600);
+
+  // S7
+  show('s7'); cap(''); move(1300, 760); await sleep(5000);
+  document.title = 'done';
+}
+$('page').addEventListener('load', () => setTimeout(film, 600));
+</script>
+</body></html>

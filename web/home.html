@@ -291,6 +291,7 @@ a.cell:hover .go{color:var(--t0)}
 .hero-video{max-width:960px;margin:40px auto 0;border:1px solid var(--line)}
 .hero-video video,.demo-video video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000}
 .demo-video video{border:1px solid var(--line)}
+.hero-video figcaption{padding:12px 14px;border-top:1px solid var(--line);text-align:left;font-size:12.5px;color:var(--t2);line-height:2}
 .demo-video figcaption{margin-top:12px;font-size:12.5px;color:var(--t2);line-height:2}
 .uses{grid-template-columns:repeat(2,1fr)}
 @media (max-width:640px){.uses{grid-template-columns:1fr}}
@@ -430,10 +431,12 @@ a.cell:hover .go{color:var(--t0)}
       <a class="btn" href="docs.html">Docs</a>
     </div>
     <figure class="hero-video">
-      <video id="hero-video" autoplay muted playsinline preload="auto" poster="media/youdahedb-hero.png"
-        aria-label="Every write saved. Every read in microseconds. A put is appended to the log and fsynced before OK; a get is served from memory.">
-        <source src="media/youdahedb-hero.webm" type="video/webm">
+      <video id="hero-video" autoplay muted playsinline controls preload="auto" poster="media/youdahedb-demo.png"
+        aria-label="youdaheDB demo: the database, your IDE, the CLI and the agent prompt, then the console, server and MCP that are coming next">
+        <source src="media/youdahedb-demo.webm" type="video/webm">
       </video>
+      <figcaption><span class="tag live">Live</span> the database · embed it in your IDE · CLI shell · agent setup prompt
+        &nbsp; <span class="tag next">Coming next</span> console pages and API connections · TCP server with auth · MCP agent memory</figcaption>
     </figure>
   </section>
 
@@ -496,22 +499,6 @@ a.cell:hover .go{color:var(--t0)}
         <div class="lab-side"><div class="label">Cost</div><div class="lab-cost" id="lab-cost"></div></div>
       </div>
     </div>
-  </section>
-
-  <!-- ── product walkthrough video ── -->
-  <section class="sec" id="demo">
-    <div class="kicker">Product walkthrough</div>
-    <h2>youdaheDB end to end, in about a minute</h2>
-    <p class="lede plain">Durable writes, a flush, a missing-key lookup and the measured results, all working
-      today. Then where it's headed: an MCP server for agent memory and a TCP server with auth.</p>
-    <figure class="demo-video">
-      <video controls muted playsinline preload="metadata" poster="media/youdahedb-demo.png"
-        aria-label="Walkthrough of youdaheDB: writes, flush, bloom filter lookups, measured results, MCP and roadmap">
-        <source src="media/youdahedb-demo.webm" type="video/webm">
-      </video>
-      <figcaption><span class="tag live">Live</span> durable writes · flush and manifest · bloom filter lookups · crash and corruption results
-        &nbsp; <span class="tag next">Coming next</span> MCP server · TCP server with auth</figcaption>
-    </figure>
   </section>
 
   <!-- ── under the hood ── -->
