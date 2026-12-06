@@ -338,7 +338,7 @@ In an LSM-tree, deleting data always makes the database bigger. It only gets sma
 
 ### Compaction
 
-As SSTables accumulate, every read miss searches more files and superseded values are never reclaimed. Today `compact()` merges every SSTable into one run, keeping the newest version of each key and dropping tombstones. Planned ([#10](https://github.com/Youdahe123/youdaheDB/issues/10), [#17](https://github.com/Youdahe123/youdaheDB/issues/17)): leveled compaction, which merges SSTables from Level N into the overlapping tables at Level N+1: duplicate keys resolve to their newest version, tombstones are garbage collected, and the output is written with fresh Bloom filters and indexes. Compaction will be rate-limited so background merging cannot starve foreground I/O.
+As SSTables accumulate, every read miss searches more files and superseded values are never reclaimed. Leveled compaction ([#10](https://github.com/Youdahe123/youdaheDB/issues/10)) runs after every flush. L0 holds flushed tables, which may overlap; L1 to L3 hold sorted runs whose tables never overlap, each level 10x the size target of the one above (10 MiB, 100 MiB, then the bottom). When L0 reaches 4 tables, all of it merges into the L1 tables it overlaps. When a deeper level is over target, the table that would drag the fewest bytes below with it merges into the next level, or simply moves down if nothing there overlaps it. Output is cut into ~2 MiB tables with fresh Bloom filters and indexes. A tombstone is dropped only when no deeper level could still hold the key. Each compaction reserves its output ids in the MANIFEST before writing, then commits with one edit, so a crash leaves exactly one of inputs or outputs live. `compact()` still squashes everything into the bottom level on demand. Planned ([#17](https://github.com/Youdahe123/youdaheDB/issues/17)): rate limiting so background merging cannot starve foreground I/O.
 
 A tombstone may only be dropped once **no older run can still hold that key**. Drop it early and the delete is undone.
 
@@ -452,7 +452,15 @@ Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One c
 | 100-byte values, no flush | 1.14x (WAL record and header overhead) | 2.28x: the WAL holds every overwrite until the next flush |
 | 1 KB values, 2 flushes | 1.73x during the run, 2.45x counting a final full compaction | 1.24x |
 
-Compaction merges everything into one run, so write amplification will grow with dataset size until leveled compaction (#10) bounds it.
+Compaction write amplification, leveled vs the old merge-everything policy (merge every 4 flushes), same workload, 100-byte values (`cargo test --release --lib measure_write_amp -- --ignored --nocapture`):
+
+| Workload | Full merge | Leveled |
+|---|---|---|
+| 1M puts over 100k keys (mostly overwrites, ~12 MB live) | 2.23x | 3.15x |
+| 1M new keys (~120 MB) | 7.24x | 6.26x |
+| 3M new keys (~360 MB) | 19.74x | 11.76x |
+
+The full merge rewrites the whole dataset every time, so its cost grows with the data; leveled is bounded by the level fan-out. On a small dataset that fits in a few flushes the full merge is cheaper, which is the trade leveled makes.
 
 ---
 
@@ -477,7 +485,8 @@ Compaction merges everything into one run, so write amplification will grow with
 | WAL rotation — numbered segments, deleted after a flush commits | ✅ built | [#9](https://github.com/Youdahe123/youdaheDB/issues/9) |
 | Bloom filters — one per SSTable, stable hash, checked before the index | ✅ built | [#5](https://github.com/Youdahe123/youdaheDB/issues/5) |
 | Sparse block index — one entry per ~4 KiB block, one read per lookup | ✅ built | [#6](https://github.com/Youdahe123/youdaheDB/issues/6) |
-| Leveled compaction, frozen memtable | 🔜 M1 | [#10](https://github.com/Youdahe123/youdaheDB/issues/10) [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
+| Leveled compaction — L0–L3, crash-safe id reservation, trivial moves | ✅ built | [#10](https://github.com/Youdahe123/youdaheDB/issues/10) |
+| Frozen memtable | 🔜 M1 | [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
 | Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 

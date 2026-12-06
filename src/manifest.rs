@@ -12,7 +12,7 @@
 //! writing a temp file and renaming it into place, and an empty or damaged one
 //! refuses to open.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -27,16 +27,26 @@ const EDIT_KEY: &str = "edit";
 /// Past this many edits the manifest is rewritten as one snapshot.
 const MAX_EDITS: usize = 1000;
 
+/// Deepest level (#10). L0 holds flush outputs, which may overlap; L1..L3 hold
+/// non-overlapping runs.
+pub const MAX_LEVEL: u8 = 3;
+
 /// One atomic change to the live set, written as text inside a checksummed
-/// record: `add 7;del 3,4,5;next 8;log 4`. `next` is always present. `log`,
-/// when present, is the oldest WAL segment still needed: everything in older
-/// segments is now in a table (#9).
+/// record: `add 7,9@1;del 3,4,5;next 10;log 4`. `next` is always present.
+/// An added id carries its level as `id@level`; a bare id is L0, so manifests
+/// written before levels existed (#10) read the same. `log`, when present, is
+/// the oldest WAL segment still needed: everything in older segments is now in
+/// a table (#9). `rsv lo-hi` reserves ids `lo..hi` for a compaction's outputs
+/// before they are written, so a crash leaves them as garbage (ids below
+/// `next`, unlisted) rather than tables startup would adopt as flush output.
+/// An id in both `del` and `add` moves that table to a new level unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Edit {
-    pub add: Vec<u64>,
+    pub add: Vec<(u64, u8)>,
     pub del: Vec<u64>,
     pub next: u64,
     pub log: Option<u64>,
+    pub rsv: Option<(u64, u64)>,
 }
 
 impl Edit {
@@ -44,7 +54,16 @@ impl Edit {
         let list = |ids: &[u64]| ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
         let mut parts = Vec::new();
         if !self.add.is_empty() {
-            parts.push(format!("add {}", list(&self.add)));
+            let adds = self
+                .add
+                .iter()
+                .map(|&(id, level)| match level {
+                    0 => id.to_string(),
+                    l => format!("{id}@{l}"),
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            parts.push(format!("add {adds}"));
         }
         if !self.del.is_empty() {
             parts.push(format!("del {}", list(&self.del)));
@@ -52,6 +71,9 @@ impl Edit {
         parts.push(format!("next {}", self.next));
         if let Some(log) = self.log {
             parts.push(format!("log {log}"));
+        }
+        if let Some((lo, hi)) = self.rsv {
+            parts.push(format!("rsv {lo}-{hi}"));
         }
         parts.join(";")
     }
@@ -72,10 +94,35 @@ impl Edit {
             seen.push(verb);
             let num = |s: &str| s.parse::<u64>().map_err(|_| format!("bad number {s:?}"));
             match verb {
-                "add" => edit.add = args.split(',').map(num).collect::<Result<_, _>>()?,
+                "add" => {
+                    edit.add = args
+                        .split(',')
+                        .map(|a| match a.split_once('@') {
+                            None => Ok((num(a)?, 0)),
+                            Some((id, level)) => {
+                                let level = level
+                                    .parse::<u8>()
+                                    .ok()
+                                    .filter(|l| (1..=MAX_LEVEL).contains(l))
+                                    .ok_or_else(|| format!("bad level {level:?}"))?;
+                                Ok((num(id)?, level))
+                            }
+                        })
+                        .collect::<Result<_, String>>()?
+                }
                 "del" => edit.del = args.split(',').map(num).collect::<Result<_, _>>()?,
                 "next" => next = Some(num(args)?),
                 "log" => edit.log = Some(num(args)?),
+                "rsv" => {
+                    let (lo, hi) = args
+                        .split_once('-')
+                        .ok_or_else(|| format!("bad reservation {args:?}"))?;
+                    let (lo, hi) = (num(lo)?, num(hi)?);
+                    if lo > hi {
+                        return Err(format!("bad reservation {args:?}"));
+                    }
+                    edit.rsv = Some((lo, hi));
+                }
                 _ => return Err(format!("unknown verb {verb:?}")),
             }
         }
@@ -87,27 +134,54 @@ impl Edit {
 /// The live set the edits add up to.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Version {
-    pub live: BTreeSet<u64>,
+    /// live table id -> level
+    pub live: BTreeMap<u64, u8>,
     pub next: u64,
     /// oldest WAL segment still needed
     pub log: u64,
+    /// ids `lo..hi` handed to a compaction that hasn't committed yet
+    pub reserved: Option<(u64, u64)>,
 }
 
 impl Version {
     fn apply(&self, edit: &Edit) -> Result<Version, String> {
         let mut v = self.clone();
         for id in &edit.del {
-            if !v.live.remove(id) {
+            if v.live.remove(id).is_none() {
                 return Err(format!("edit deletes table {id}, which is not live"));
             }
         }
-        // ids are never reused: a new table is always at or past the old next
-        for &id in &edit.add {
-            if id < self.next || id >= edit.next || !v.live.insert(id) {
+        // ids are never reused: a new table is either past the old next (a
+        // flush) or inside the open reservation (a compaction's output, whose
+        // ids were set aside before it was written)
+        let mut used_reservation = false;
+        for &(id, level) in &edit.add {
+            let fresh = id >= self.next && id < edit.next;
+            let reserved = self.reserved.is_some_and(|(lo, hi)| id >= lo && id < hi);
+            // deleted and re-added in one edit: the same file moving to a
+            // deeper level untouched (a trivial move), not a reused id
+            let moved = edit.del.contains(&id);
+            if level > MAX_LEVEL
+                || !(fresh || reserved || moved)
+                || v.live.insert(id, level).is_some()
+            {
                 return Err(format!(
-                    "edit adds table {id}: reused, live or not below next"
+                    "edit adds table {id}@{level}: reused, live or not reserved"
                 ));
             }
+            used_reservation |= reserved;
+        }
+        if used_reservation {
+            v.reserved = None;
+        }
+        if let Some((lo, hi)) = edit.rsv {
+            // a reservation can only cover ids never handed out: from the old
+            // next (or later) up to the new next. A snapshot replays onto an
+            // empty version, where that holds trivially.
+            if lo < self.next || hi > edit.next || lo > hi {
+                return Err(format!("bad reservation {lo}-{hi} (next {})", self.next));
+            }
+            v.reserved = Some((lo, hi));
         }
         if edit.next < v.next {
             return Err(format!("next went backwards: {} -> {}", v.next, edit.next));
@@ -122,17 +196,24 @@ impl Version {
         Ok(v)
     }
 
-    /// Live table ids, newest first.
-    pub fn newest_first(&self) -> Vec<u64> {
-        self.live.iter().rev().copied().collect()
+    /// Live tables as (id, level), newest id first.
+    pub fn tables(&self) -> Vec<(u64, u8)> {
+        self.live
+            .iter()
+            .rev()
+            .map(|(&id, &level)| (id, level))
+            .collect()
     }
 
     fn snapshot(&self) -> Edit {
         Edit {
-            add: self.live.iter().copied().collect(),
+            add: self.live.iter().map(|(&id, &level)| (id, level)).collect(),
             del: vec![],
             next: self.next,
             log: Some(self.log),
+            // an open reservation must survive a rewrite between reserve and
+            // commit, or the commit would be refused after the next reopen
+            rsv: self.reserved,
         }
     }
 }
@@ -344,19 +425,21 @@ mod tests {
 
     fn version(live: &[u64], next: u64) -> Version {
         Version {
-            live: live.iter().copied().collect(),
+            live: live.iter().map(|&id| (id, 0)).collect(),
             next,
             log: 0,
+            reserved: None,
         }
     }
 
     #[test]
     fn edits_round_trip_through_text() {
         let e = Edit {
-            add: vec![7],
+            add: vec![(7, 0)],
             del: vec![3, 4, 5],
             next: 8,
             log: None,
+            rsv: None,
         };
         assert_eq!(e.encode(), "add 7;del 3,4,5;next 8");
         assert_eq!(Edit::parse(&e.encode()).unwrap(), e);
@@ -371,6 +454,133 @@ mod tests {
             ..Edit::default()
         };
         assert_eq!(Edit::parse(&only_next.encode()).unwrap(), only_next);
+    }
+
+    #[test]
+    fn levels_and_reservations_round_trip() {
+        let e = Edit {
+            add: vec![(7, 0), (9, 2)],
+            del: vec![3],
+            next: 12,
+            log: None,
+            rsv: Some((10, 12)),
+        };
+        assert_eq!(e.encode(), "add 7,9@2;del 3;next 12;rsv 10-12");
+        assert_eq!(Edit::parse(&e.encode()).unwrap(), e);
+        // a manifest from before levels: bare ids are L0
+        assert_eq!(
+            Edit::parse("add 4,5;next 6").unwrap().add,
+            vec![(4, 0), (5, 0)]
+        );
+        for bad in [
+            "add 1@4;next 2",
+            "add 1@0;next 2",
+            "add 1@x;next 2",
+            "next 5;rsv 4-3",
+            "next 5;rsv 4",
+        ] {
+            assert!(Edit::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn reserved_ids_can_be_added_once_and_only_while_reserved() {
+        let v = version(&[1], 2);
+        let r = v
+            .apply(&Edit {
+                next: 5,
+                rsv: Some((2, 5)),
+                ..Edit::default()
+            })
+            .unwrap();
+        assert_eq!(r.reserved, Some((2, 5)));
+        // below next, unreserved: refused
+        assert!(version(&[1], 5)
+            .apply(&Edit {
+                add: vec![(3, 1)],
+                next: 5,
+                ..Edit::default()
+            })
+            .is_err());
+        let done = r
+            .apply(&Edit {
+                add: vec![(2, 1), (3, 1)],
+                del: vec![1],
+                next: 5,
+                ..Edit::default()
+            })
+            .unwrap();
+        assert_eq!(done.reserved, None);
+        assert_eq!(done.live, [(2, 1), (3, 1)].into_iter().collect());
+        // the commit closed the reservation: id 4 can't be added later
+        assert!(done
+            .apply(&Edit {
+                add: vec![(4, 1)],
+                next: 5,
+                ..Edit::default()
+            })
+            .is_err());
+        // a reservation can't reach back below next
+        assert!(v
+            .apply(&Edit {
+                next: 5,
+                rsv: Some((1, 5)),
+                ..Edit::default()
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn a_table_can_move_levels_in_one_edit_but_not_come_back_later() {
+        let v = version(&[1, 2], 3);
+        let moved = v
+            .apply(&Edit {
+                add: vec![(1, 2)],
+                del: vec![1],
+                next: 3,
+                ..Edit::default()
+            })
+            .unwrap();
+        assert_eq!(moved.live, [(1, 2), (2, 0)].into_iter().collect());
+        let gone = moved
+            .apply(&Edit {
+                del: vec![1],
+                next: 3,
+                ..Edit::default()
+            })
+            .unwrap();
+        assert!(gone
+            .apply(&Edit {
+                add: vec![(1, 1)],
+                next: 3,
+                ..Edit::default()
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn an_open_reservation_survives_a_manifest_rewrite() {
+        let dir = temp_dir();
+        let mut m = Manifest::create(&dir, version(&[1], 2)).unwrap();
+        m.append(&Edit {
+            next: 4,
+            rsv: Some((2, 4)),
+            ..Edit::default()
+        })
+        .unwrap();
+        m.rewrite().unwrap();
+        drop(m);
+        let mut m = Manifest::open(&dir).unwrap().unwrap();
+        assert_eq!(m.version().reserved, Some((2, 4)));
+        m.append(&Edit {
+            add: vec![(2, 1)],
+            del: vec![1],
+            next: 4,
+            ..Edit::default()
+        })
+        .unwrap();
+        assert_eq!(m.version().live, [(2, 1)].into_iter().collect());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -399,14 +609,14 @@ mod tests {
             .is_err());
         assert!(v
             .apply(&Edit {
-                add: vec![2],
+                add: vec![(2, 0)],
                 next: 3,
                 ..Edit::default()
             })
             .is_err());
         assert!(v
             .apply(&Edit {
-                add: vec![3],
+                add: vec![(3, 0)],
                 next: 3,
                 ..Edit::default()
             })
@@ -419,10 +629,11 @@ mod tests {
             .is_err());
         let ok = v
             .apply(&Edit {
-                add: vec![3],
+                add: vec![(3, 0)],
                 del: vec![1, 2],
                 next: 4,
                 log: None,
+                rsv: None,
             })
             .unwrap();
         assert_eq!(ok, version(&[3], 4));
@@ -433,14 +644,16 @@ mod tests {
                 del: vec![1],
                 next: 3,
                 log: None,
+                rsv: None,
             })
             .unwrap();
         assert!(gone
             .apply(&Edit {
-                add: vec![1],
+                add: vec![(1, 0)],
                 del: vec![],
                 next: 3,
                 log: None,
+                rsv: None,
             })
             .is_err());
     }
@@ -450,22 +663,23 @@ mod tests {
         let dir = temp_dir();
         let mut m = Manifest::create(&dir, Version::default()).unwrap();
         m.append(&Edit {
-            add: vec![0],
+            add: vec![(0, 0)],
             next: 1,
             ..Edit::default()
         })
         .unwrap();
         m.append(&Edit {
-            add: vec![1],
+            add: vec![(1, 0)],
             next: 2,
             ..Edit::default()
         })
         .unwrap();
         m.append(&Edit {
-            add: vec![2],
+            add: vec![(2, 0)],
             del: vec![0, 1],
             next: 3,
             log: None,
+            rsv: None,
         })
         .unwrap();
         drop(m);
@@ -478,7 +692,7 @@ mod tests {
         // and an append after that rewrite lands in the new file
         let mut m = Manifest::open(&dir).unwrap().unwrap();
         m.append(&Edit {
-            add: vec![3],
+            add: vec![(3, 0)],
             next: 4,
             ..Edit::default()
         })
@@ -529,7 +743,7 @@ mod tests {
         let dir = temp_dir();
         let mut m = Manifest::create(&dir, version(&[0], 1)).unwrap();
         m.append(&Edit {
-            add: vec![1],
+            add: vec![(1, 0)],
             next: 2,
             ..Edit::default()
         })
@@ -553,10 +767,11 @@ mod tests {
             "open alone writes nothing"
         );
         let edit = Edit {
-            add: vec![1],
+            add: vec![(1, 0)],
             del: vec![],
             next: 2,
             log: None,
+            rsv: None,
         };
         assert!(m.append(&edit).is_err(), "no appends behind garbage");
         m.repair_tail().unwrap();
@@ -575,14 +790,14 @@ mod tests {
         m.file = Some(File::open(dir.join(MANIFEST_NAME)).unwrap());
         assert!(m
             .append(&Edit {
-                add: vec![0],
+                add: vec![(0, 0)],
                 next: 1,
                 ..Edit::default()
             })
             .is_err());
         let err = m
             .append(&Edit {
-                add: vec![0],
+                add: vec![(0, 0)],
                 next: 1,
                 ..Edit::default()
             })
@@ -598,7 +813,7 @@ mod tests {
         let mut m = Manifest::create(&dir, Version::default()).unwrap();
         for i in 0..(MAX_EDITS as u64 + 5) {
             m.append(&Edit {
-                add: vec![i],
+                add: vec![(i, 0)],
                 next: i + 1,
                 ..Edit::default()
             })

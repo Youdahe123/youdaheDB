@@ -17,6 +17,9 @@ pub struct SSTable {
     len: u64,
     // None for a table written before filters existed: every key is a maybe
     filter: Option<BloomFilter>,
+    // last key in the table, for leveled compaction's key ranges (#10); the
+    // first is index[0]. None only for an empty table.
+    largest: Option<String>,
 }
 
 pub struct SSTableIter {
@@ -100,12 +103,26 @@ impl SSTable {
     // index stops being binary searchable. Flush gets that from the btreemap,
     // compaction from the merge iterator.
     pub fn write_sorted<K, V>(
-        entries: impl Iterator<Item = io::Result<(K, Option<V>)>>,
+        mut entries: impl Iterator<Item = io::Result<(K, Option<V>)>>,
         path: &Path,
     ) -> io::Result<SSTable>
     where
         K: AsRef<str>,
         V: AsRef<str>,
+    {
+        Self::write_run(&mut entries, path, u64::MAX)
+    }
+
+    /// Like `write_sorted`, but stops once the table's records reach `target`
+    /// bytes, leaving the rest of `entries` for the next table. The cut always
+    /// falls between two keys, so leveled compaction (#10) can split its output
+    /// into tables of about `target` bytes with no key in two of them. Writes
+    /// an empty table if `entries` is already empty; callers check first.
+    pub fn write_run<K, V, I>(entries: &mut I, path: &Path, target: u64) -> io::Result<SSTable>
+    where
+        K: AsRef<str>,
+        V: AsRef<str>,
+        I: Iterator<Item = io::Result<(K, Option<V>)>>,
     {
         let tmp_path = tmp_path(path);
         let file = File::create(&tmp_path)?;
@@ -122,7 +139,8 @@ impl SSTable {
 
         let mut buf = Vec::new();
 
-        for entry in entries {
+        let mut largest: Option<String> = None;
+        for entry in entries.by_ref() {
             let (key, value) = entry?;
             let key = key.as_ref();
             hashes.push(bloom::key_hash(key));
@@ -135,6 +153,16 @@ impl SSTable {
             record::encode(&mut buf, salt, key, value.as_ref().map(|v| v.as_ref()));
             writer.write_all(&buf)?;
             offset += buf.len() as u64;
+            match &mut largest {
+                Some(last) => {
+                    last.clear();
+                    last.push_str(key);
+                }
+                None => largest = Some(key.to_string()),
+            }
+            if offset - HEADER_LEN >= target {
+                break;
+            }
         }
 
         let index_offset = offset;
@@ -177,6 +205,7 @@ impl SSTable {
             salt,
             len: filter_offset + filter_bytes.len() as u64 + FOOTER,
             filter: Some(filter),
+            largest,
         })
     }
 
@@ -286,6 +315,25 @@ impl SSTable {
             return Err(Corruption::error(path, index_offset, Damage::BadFooter));
         }
 
+        // the last key, for leveled compaction's key ranges (#10): one read of
+        // the last block, every record checksummed on the way
+        let largest = match index.last() {
+            None => None,
+            Some(&(_, start)) => {
+                let mut block = vec![0u8; (index_offset - start) as usize];
+                file.seek(SeekFrom::Start(start))?;
+                file.read_exact(&mut block)?;
+                let mut reader = &block[..];
+                let (mut pos, mut last) = (start, None);
+                while pos < index_offset {
+                    let (k, _, size) = record::read(&mut reader, path, salt, pos, index_offset)?;
+                    pos += size;
+                    last = Some(k);
+                }
+                last
+            }
+        };
+
         Ok(SSTable {
             index,
             path: path.to_path_buf(),
@@ -293,6 +341,7 @@ impl SSTable {
             salt,
             len,
             filter,
+            largest,
         })
     }
 
@@ -339,6 +388,16 @@ impl SSTable {
             .iter()
             .map(|(k, _)| k.capacity() + std::mem::size_of::<(String, u64)>())
             .sum()
+    }
+
+    /// First key in the table; None only if it is empty.
+    pub fn smallest(&self) -> Option<&str> {
+        self.index.first().map(|(k, _)| k.as_str())
+    }
+
+    /// Last key in the table; None only if it is empty.
+    pub fn largest(&self) -> Option<&str> {
+        self.largest.as_deref()
     }
 
     /// False only when the key is certainly not in this table.
