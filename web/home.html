@@ -286,6 +286,12 @@ a.cell:hover .go{color:var(--t0)}
 .road ul{margin:12px 0 0;padding-left:18px;color:var(--t1);font-size:13.5px;line-height:1.9}
 @media (max-width:640px){.hood{grid-template-columns:1fr}}
 @media (max-width:840px){.road{grid-template-columns:1fr 1fr}.road>div{border-right:0}}
+
+.hero-video,.demo-video{margin:0}
+.hero-video{max-width:960px;margin:40px auto 0;border:1px solid var(--line)}
+.hero-video video,.demo-video video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000}
+.demo-video video{border:1px solid var(--line)}
+.demo-video figcaption{margin-top:12px;font-size:12.5px;color:var(--t2);line-height:2}
 .uses{grid-template-columns:repeat(2,1fr)}
 @media (max-width:640px){.uses{grid-template-columns:1fr}}
 /* hero eyebrow */
@@ -423,6 +429,12 @@ a.cell:hover .go{color:var(--t0)}
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
       <a class="btn" href="docs.html">Docs</a>
     </div>
+    <figure class="hero-video">
+      <video id="hero-video" autoplay muted playsinline preload="auto" poster="media/youdahedb-hero.png"
+        aria-label="Every write saved. Every read in microseconds. A put is appended to the log and fsynced before OK; a get is served from memory.">
+        <source src="media/youdahedb-hero.webm" type="video/webm">
+      </video>
+    </figure>
   </section>
 
   <section class="proof">
@@ -484,6 +496,22 @@ a.cell:hover .go{color:var(--t0)}
         <div class="lab-side"><div class="label">Cost</div><div class="lab-cost" id="lab-cost"></div></div>
       </div>
     </div>
+  </section>
+
+  <!-- ── product walkthrough video ── -->
+  <section class="sec" id="demo">
+    <div class="kicker">Product walkthrough</div>
+    <h2>youdaheDB end to end, in about a minute</h2>
+    <p class="lede plain">Durable writes, a flush, a missing-key lookup and the measured results, all working
+      today. Then where it's headed: an MCP server for agent memory and a TCP server with auth.</p>
+    <figure class="demo-video">
+      <video controls muted playsinline preload="metadata" poster="media/youdahedb-demo.png"
+        aria-label="Walkthrough of youdaheDB: writes, flush, bloom filter lookups, measured results, MCP and roadmap">
+        <source src="media/youdahedb-demo.webm" type="video/webm">
+      </video>
+      <figcaption><span class="tag live">Live</span> durable writes · flush and manifest · bloom filter lookups · crash and corruption results
+        &nbsp; <span class="tag next">Coming next</span> MCP server · TCP server with auth</figcaption>
+    </figure>
   </section>
 
   <!-- ── under the hood ── -->
@@ -682,6 +710,7 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
 <script src="home.js?v=20261206"></script>
 <script src="crash-results.js?v=20261206"></script>
 <script src="lab.js?v=20261206"></script>
+<script>(function(){var v=document.getElementById('hero-video');if(v&&matchMedia('(prefers-reduced-motion: reduce)').matches){v.removeAttribute('autoplay');v.pause();}})();</script>
 <script>document.querySelectorAll('a.abox[data-tab]').forEach(function(a){a.addEventListener('click',function(){var b=document.querySelector('.mtabs button[data-pane="'+a.dataset.tab+'"]');if(b)b.click();});});</script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>

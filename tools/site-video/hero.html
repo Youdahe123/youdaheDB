@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;width:1280px;height:720px;background:#000;color:#fff;overflow:hidden;
+  font-family:Geist,-apple-system,Helvetica,sans-serif;-webkit-font-smoothing:antialiased}
+.mono{font-family:"Geist Mono",ui-monospace,Menlo,monospace}
+.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.04) 1px,transparent 1px),
+  linear-gradient(90deg,rgba(255,255,255,.04) 1px,transparent 1px);background-size:40px 40px;
+  mask-image:radial-gradient(ellipse at center,#000 30%,transparent 75%)}
+.stage{position:absolute;left:0;right:0;top:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+h1{font-weight:400;font-size:68px;letter-spacing:-.035em;line-height:1.08;margin:0;text-align:center}
+h1 span{display:block;opacity:0;transform:translateY(14px)}
+h1 .a{animation:up .7s 3.0s forwards} h1 .b{color:rgba(255,255,255,.5);animation:up .7s 6.6s forwards}
+@keyframes up{to{opacity:1;transform:none}}
+.term{width:760px;margin-top:46px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.025);font-size:17px}
+.bar{display:flex;gap:7px;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,.08)}
+.bar i{width:9px;height:9px;background:rgba(255,255,255,.18)}
+.bar b{margin-left:auto;font-weight:400;font-size:11px;letter-spacing:.14em;color:rgba(255,255,255,.35)}
+.body{padding:16px 20px;min-height:150px}
+.line{height:28px;white-space:pre;overflow:hidden}
+.p{color:#0ca30c}
+.typed{display:inline-block;overflow:hidden;vertical-align:bottom;width:0;white-space:pre}
+.t1{animation:type .9s steps(18) .6s forwards} .t2{animation:type .7s steps(11) 4.4s forwards}
+@keyframes type{to{width:var(--w)}}
+.out{opacity:0;color:rgba(255,255,255,.6)}
+.o1{animation:show .01s 1.7s forwards} .o2{animation:show .01s 2.4s forwards}
+.o3{animation:show .01s 5.3s forwards} .o4{animation:show .01s 5.7s forwards}
+@keyframes show{to{opacity:1}}
+.ok{color:#0ca30c} .badge{border:1px solid #3987e5;color:#3987e5;padding:1px 7px;font-size:13px;margin-left:10px}
+.log{display:flex;gap:4px;margin-top:6px}
+.log em{width:46px;height:12px;background:rgba(255,255,255,.08)}
+.log em.new{background:#d95926;transform:scaleX(0);transform-origin:left;animation:grow .4s 1.75s forwards}
+@keyframes grow{to{transform:none}}
+.mark{position:absolute;bottom:44px;left:0;right:0;text-align:center;font-size:13px;letter-spacing:.2em;color:rgba(255,255,255,.4);opacity:0;animation:show .6s 8.2s forwards}
+.cursor{display:inline-block;width:9px;height:19px;background:#fff;vertical-align:-3px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+</style></head>
+<body>
+<div class="grid"></div>
+<div class="stage">
+  <h1><span class="a">Every write saved.</span><span class="b">Every read in microseconds.</span></h1>
+  <div class="term mono">
+    <div class="bar"><i></i><i></i><i></i><b>YOUDAHEDB</b></div>
+    <div class="body">
+      <div class="line"><span class="p">youdahedb&gt; </span><span class="typed t1" style="--w:18ch">put user:42 "ada"</span></div>
+      <div class="line out o1">  wal-000000.log  <span class="log" style="display:inline-flex;vertical-align:middle"><em></em><em></em><em class="new"></em></span>  appended · fsync <span class="ok">✓</span></div>
+      <div class="line out o2">  <span class="ok">OK</span>  on disk before acknowledged</div>
+      <div class="line"><span class="p">youdahedb&gt; </span><span class="typed t2" style="--w:11ch">get user:42</span><span class="cursor"></span></div>
+      <div class="line out o3">  "ada"<span class="badge">1.5 µs median read</span></div>
+      <div class="line out o4">  served from memory · 0 disk reads</div>
+    </div>
+  </div>
+</div>
+<div class="mark mono">YOUDAHEDB</div>
+</body></html>
