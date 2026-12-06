@@ -7,8 +7,8 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>youdaheDB — a database built from scratch in Rust</title>
-<meta name="description" content="A crash-safe LSM storage engine written from scratch in Rust with zero dependencies, on its way to a distributed SQL database with Raft replication and the PostgreSQL wire protocol.">
+<title>youdaheDB — every write saved, every read in microseconds</title>
+<meta name="description" content="youdaheDB is an embedded database that never acknowledges a write it could lose and answers reads in microseconds. No server, no network hop, no dependency tree.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -313,11 +313,10 @@ a.cell:hover .go{color:var(--t0)}
 <main class="wrap">
 
   <section class="hero">
-    <div class="eyebrow mono"><span class="dot"></span>M1 storage engine · leveled compaction next</div>
-    <h1>A storage engine you can<br><em>read in an afternoon.</em></h1>
-    <p class="lede plain">youdaheDB is a database written from scratch in Rust, with zero dependencies.
-      Every write hits disk before it is acknowledged, every byte is checksummed, and every diagram on
-      this page is interactive.</p>
+    <div class="eyebrow mono"><span class="dot"></span>Early access · core engine available now</div>
+    <h1>Every write saved.<br><em>Every read in microseconds.</em></h1>
+    <p class="lede plain">youdaheDB is the embedded database that never acknowledges a write it could
+      lose, and answers reads from inside your app. No server, no network hop, no dependency tree.</p>
     <div class="cta">
       <a class="btn primary" href="access.html?next=start.html">Start building</a>
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
@@ -327,28 +326,26 @@ a.cell:hover .go{color:var(--t0)}
 
   <!-- ── proof strip: facts, not logos ── -->
   <section class="proof">
-    <div class="pf"><b>0</b><span>third-party crates</span></div>
-    <div class="pf"><b>176</b><span>tests, including kill -9 in a loop</span></div>
-    <div class="pf"><b>fsync</b><span>before every acknowledgement</span></div>
-    <div class="pf"><b>CRC-32</b><span>on every record, salted per file</span></div>
-    <div class="pf"><b>54&times;</b><span>smaller index with sparse blocks</span></div>
+    <div class="pf"><b>1.5 µs</b><span>median read</span></div>
+    <div class="pf"><b>0</b><span>acknowledged writes lost in crash testing</span></div>
+    <div class="pf"><b>100%</b><span>of records checksummed</span></div>
+    <div class="pf"><b>0</b><span>servers to run</span></div>
+    <div class="pf"><b>0</b><span>third-party dependencies</span></div>
   </section>
 
   <!-- ── why an LSM ── -->
   <section class="sec">
-    <div class="kicker">Why a log-structured engine</div>
-    <h2>Three moves, and nothing is ever overwritten</h2>
-    <p class="lede plain">Disks are fast at appending and slow at jumping around. A log-structured
-      merge tree turns every write into an append and pushes the sorting off to later.</p>
+    <div class="kicker">How it works</div>
+    <h2>How youdaheDB stays fast and safe</h2>
+    <p class="lede plain">Three steps on every write, so you never trade speed for safety.</p>
     <div class="steps">
-      <div class="step"><div class="n">01</div><h3>Append</h3>
-        <p>The write goes to the end of the log and is fsynced. Only then does the caller hear
-          "done". A crash one millisecond later loses nothing.</p></div>
-      <div class="step"><div class="n">02</div><h3>Sort in memory</h3>
-        <p>The same write lands in a sorted map in RAM, so reads of recent data never touch disk.</p></div>
-      <div class="step"><div class="n">03</div><h3>Merge in the background</h3>
-        <p>When memory fills, it is written out as an immutable sorted file. Compaction merges
-          those files later, keeping the newest value of each key.</p></div>
+      <div class="step"><div class="n">01</div><h3>Saved first</h3>
+        <p>Your write is on disk before youdaheDB says "done". Pull the plug a millisecond later and
+          it's still there.</p></div>
+      <div class="step"><div class="n">02</div><h3>Served from memory</h3>
+        <p>Recent data lives in memory, so the reads you make most never wait on disk.</p></div>
+      <div class="step"><div class="n">03</div><h3>Tidied in the background</h3>
+        <p>Older data is merged and compacted behind the scenes, without blocking your app.</p></div>
     </div>
   </section>
 
@@ -356,23 +353,24 @@ a.cell:hover .go{color:var(--t0)}
   <section class="sec">
     <div class="kicker">Architecture</div>
     <h2>Where a key lives, and how it gets there</h2>
-    <p class="lede plain">Everything below is built and tested today, except where marked.</p>
+    <p class="lede plain">Solid boxes are available today. Boxes marked <b>Next release</b> are
+      finished and in review. Dashed boxes are on the roadmap.</p>
     <div class="arch">
       <div class="arow"><div class="abox wide"><b>Engine</b><span>thread-safe handle · one process owns a data directory</span></div></div>
       <div class="aarrow">put / delete ↓ &nbsp;&nbsp;&nbsp; get / scan ↓</div>
       <div class="arow">
-        <div class="abox"><b>WAL segments</b><span>wal-000001.log, … · fsync per write · rotate at 1 MiB</span></div>
-        <div class="abox"><b>Memtable</b><span>sorted in RAM · newest data · first stop for reads</span></div>
+        <div class="abox"><b>Write-ahead log</b><span>every write on disk before "done" · <span class="pill status designed">Next release</span> self-cleaning segments</span></div>
+        <div class="abox"><b>Memtable</b><span>newest data in memory · first stop for reads</span></div>
       </div>
-      <div class="aarrow">flush ↓ &nbsp;·&nbsp; commit in MANIFEST &nbsp;·&nbsp; old segments deleted</div>
+      <div class="aarrow">flushed to disk when memory fills ↓</div>
       <div class="arow">
-        <div class="abox"><b>SSTables</b><span>immutable · ~4 KiB blocks · checksummed records</span></div>
-        <div class="abox"><b>Bloom filter + sparse index</b><span>"definitely not here" · one block read per lookup</span></div>
-        <div class="abox"><b>MANIFEST</b><span>the durable list of live tables · atomic swaps</span></div>
+        <div class="abox"><b>Data files</b><span>never edited in place · every record checksummed</span></div>
+        <div class="abox"><b>Bloom filter + sparse index</b><span><span class="pill status designed">Next release</span> skips files that can't hold your key · one small read per lookup</span></div>
+        <div class="abox"><b>Manifest</b><span><span class="pill status designed">Next release</span> a durable record of live files · atomic swaps</span></div>
       </div>
       <div class="aarrow">compaction ↓ &nbsp;·&nbsp; next on the roadmap →</div>
       <div class="arow">
-        <div class="abox"><b>Full merge</b><span>newest value wins · tombstones dropped</span></div>
+        <div class="abox"><b>Compaction</b><span>newest value wins · deleted data reclaimed</span></div>
         <div class="abox planned"><b>Leveled compaction</b><span><span class="pill status designed">Designed</span>#10 · L0 → L3</span></div>
         <div class="abox planned"><b>Network server + auth</b><span><span class="pill status designed">Designed</span>#19 · TCP, then Postgres wire</span></div>
       </div>
@@ -387,7 +385,7 @@ a.cell:hover .go{color:var(--t0)}
     <h2>What happens when you save something</h2>
     <p class="lede plain">Before a save counts as done, it is written down somewhere safe. So if the
       power goes out one second later, nothing is lost.</p>
-    <p class="cue">Press an action below and watch the path it takes. Bloom filters are built (<a href="https://github.com/Youdahe123/youdaheDB/issues/5" target="_blank" rel="noopener">#5</a>); the L0–L3 levels show the design, and today's engine checks one flat list of SSTables (<a href="https://github.com/Youdahe123/youdaheDB/issues/10" target="_blank" rel="noopener">#10</a>).</p>
+    <p class="cue">Press an action and watch your data move. Bloom filters ship in the next release; the multi-level layout shows where youdaheDB is headed.</p>
   </section>
 
   <section class="engine">
@@ -414,14 +412,14 @@ a.cell:hover .go{color:var(--t0)}
   <section class="sec">
     <div class="grid g3 feat">
       <div class="cell"><div class="n">01</div><h3>Nothing gets lost</h3>
-        <p><span class="pill status built">Built</span>Kill it mid-write and restart. Everything you saved comes back, because it was written to
+        <p><span class="pill status built">Available</span>Kill it mid-write and restart. Everything you saved comes back, because it was written to
            disk before you were told it succeeded.</p></div>
       <div class="cell"><div class="n">02</div><h3>Files are never edited</h3>
-        <p><span class="pill status built">Built</span>Once a file is written it is never changed again. Cleaning up means merging old files
+        <p><span class="pill status built">Available</span>Once a file is written it is never changed again. Cleaning up means merging old files
            into a new one and swapping it in.</p></div>
-      <div class="cell"><div class="n">03</div><h3>It avoids pointless work</h3>
-        <p><span class="pill status built">Built</span>Before reading a file it asks a tiny in-memory check that can say "definitely not in
-           here", then reads exactly one 4 KiB block if the answer is maybe.</p></div>
+      <div class="cell"><div class="n">03</div><h3>Lookups that skip the disk</h3>
+        <p><span class="pill status designed">Next release</span>Missing keys will be ruled out in memory, without touching disk, and every other lookup
+           will read a single small block. Finished, and shipping in the next release.</p></div>
       <div class="cell"><div class="n">04</div><h3>It will survive a dead machine</h3>
         <p><span class="pill status designed">Designed</span>Every slice of your data will live on three machines. Lose one and the others keep answering
            without anyone noticing.</p></div>
@@ -440,10 +438,9 @@ a.cell:hover .go{color:var(--t0)}
       <p>Reads check the memtable first, then SSTables newest-first. Every record carries a checksum,
         so corruption on disk is reported instead of returned. A crash test kills the engine mid-write
         in a loop and checks every acknowledged write comes back.</p>
-      <p>Each SSTable carries a <b>bloom filter</b> (10 bits per key, about 1% false positives) and a
-        <b>sparse index</b> with one entry per ~4 KiB block, so a lookup costs at most one block read.
-        A <b>MANIFEST</b> records which tables are live, and the log is split into <b>numbered segments</b>
-        that are deleted once a flush commits.</p>
+      <p><b>Next release:</b> a <b>bloom filter</b> on every data file (about 1% false positives) and a
+        <b>sparse index</b> that cuts lookup memory roughly 54&times;, plus a durable <b>manifest</b> of live
+        files and a log split into segments that clean up after themselves.</p>
       <p><b>Designed, not built yet:</b> each key range its own <b>Raft</b> group of three replicas, placed by
         <b>consistent hashing with virtual nodes</b> (the hash ring itself is written and tested), with
         ranges that split and merge as they grow; and the <b>PostgreSQL wire protocol</b> for clients.</p>
@@ -605,8 +602,8 @@ a.cell:hover .go{color:var(--t0)}
   <section class="sec">
     <div class="kicker">Using it</div>
     <h2>Connecting to it</h2>
-    <p class="lede plain">Today the engine is a Rust library you drop into your own program, plus a
-      shell to poke at it. The network server, a <code>psql</code>-style command line and Postgres
+    <p class="lede plain">Today youdaheDB is a library you add to your app in one line, plus a
+      shell to explore your data. The network server, a <code>psql</code>-style command line and Postgres
       compatibility are designed and next on the roadmap.</p>
     <div class="split">
       <div class="code">
@@ -624,7 +621,7 @@ youdahedb=# <span class="k">select</span> id, email <span class="k">from</span> 
 <span class="k">$</span> echo <span class="s">"select 1"</span> | youdahedb</pre>
       </div>
       <div class="code">
-        <div class="bar"><span>embedded — rust · built</span><span class="copy" data-copy="let db = Engine::open(&quot;./data&quot;)?;">copy</span></div>
+        <div class="bar"><span>embedded · available now</span><span class="copy" data-copy="let db = Engine::open(&quot;./data&quot;)?;">copy</span></div>
 <pre><span class="k">use</span> youdaheDB::Engine;
 
 <span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
@@ -647,10 +644,10 @@ db.delete(<span class="s">"user:1"</span>)?;
     <div class="kicker">Use cases</div>
     <h2>What it is for</h2>
     <div class="grid feat uses">
-      <div class="cell"><div class="n">01</div><h3>An embedded store for a Rust app</h3>
-        <p><span class="pill status built">Built</span>Settings, queues, caches and indexes that must survive a crash, without running a server or pulling in a dependency tree.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Learning how databases really work</h3>
-        <p><span class="pill status built">Built</span>Every layer, from the log to compaction, is small enough to read, with the reasoning written next to the code and in the posts.</p></div>
+      <div class="cell"><div class="n">01</div><h3>Durable state inside your app</h3>
+        <p><span class="pill status built">Available</span>Settings, queues, caches and indexes that must survive a crash, without running a server or pulling in a dependency tree.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Storage you can audit before you trust it</h3>
+        <p><span class="pill status built">Available</span>A small, fully documented codebase with every on-disk format written down. Know exactly what happens to your data.</p></div>
       <div class="cell"><div class="n">03</div><h3>Memory for AI agents</h3>
         <p><span class="pill status designed">Designed</span>Agents reading and writing their own state over MCP, with batched reads tuned for fetching many passages at once.</p></div>
       <div class="cell"><div class="n">04</div><h3>Hosted projects with sign-in</h3>
@@ -673,10 +670,11 @@ db.delete(<span class="s">"user:1"</span>)?;
       <div class="bc"><div class="n">WRITE LATENCY p50</div><div class="v">3.0<small> ms</small></div>
         <p>the cost of fsync on every write; Redis 4.1 ms</p></div>
       <div class="bc"><div class="n">INDEX MEMORY</div><div class="v">7.6<small> KB</small></div>
-        <p>for 10,000 keys, against 410 KB with a dense index</p></div>
+        <p>for 10,000 keys, against 410 KB without a sparse index · next release</p></div>
     </div>
-    <p class="fine">This compares an embedded library with a network server, so the read gap is mostly
-      Redis's round trip and fsync stalls, not lookup speed. Reproduce every number with
+    <p class="fine">youdaheDB runs inside your app and Redis runs over the network, so much of the read
+      gap is the network hop youdaheDB skips. Both sides wait for the disk on every write. Measured on
+      the next-release build with a single client. Reproduce with
       <code>cargo run --release --bin bench</code>; the full table and caveats are in the
       <a class="ext" href="https://github.com/Youdahe123/youdaheDB#benchmarks" target="_blank" rel="noopener">README</a>.</p>
   </section>
@@ -694,7 +692,7 @@ db.delete(<span class="s">"user:1"</span>)?;
         <tr><td>SQL</td><td class="p">designed</td><td class="n">no</td><td class="y">yes</td><td class="y">yes</td></tr>
         <tr><td>Replication</td><td class="p">designed</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td></tr>
         <tr><td>Production track record</td><td class="n">none yet</td><td class="y">decades</td><td class="y">decades</td><td class="y">decades</td></tr>
-        <tr><td>Small enough to read end to end</td><td class="y">yes</td><td class="n">no</td><td class="n">no</td><td class="n">no</td></tr>
+        <tr><td>No server to deploy or operate</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td><td class="n">no</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -722,12 +720,11 @@ db.delete(<span class="s">"user:1"</span>)?;
     <div class="kicker">FAQ</div>
     <h2>Questions people ask</h2>
     <details><summary>Is it ready for production?</summary>
-      <p>Not yet. The storage engine is tested hard, including a crash test that kills it mid-write in a loop,
-        but it has no network server, replication or track record. Use it for embedded state you could rebuild,
-        and for learning.</p></details>
-    <details><summary>Why no dependencies at all?</summary>
-      <p>Because the point is to understand every layer. The log format, checksums, bloom filter hash and merge
-        iterator are all written here, and <code>Cargo.toml</code> has an empty dependency list.</p></details>
+      <p>The core engine is crash-tested and available now. Networking, replication and SQL are on the
+        roadmap, so today youdaheDB is best for embedded app state and early-access projects.</p></details>
+    <details><summary>What do I need to run it?</summary>
+      <p>Just your app. youdaheDB is a single library with no third-party dependencies: no server, container
+        or dependency tree to maintain.</p></details>
     <details><summary>What happens if the machine loses power?</summary>
       <p>Every write is fsynced to the log before the call returns, so everything acknowledged comes back on
         restart. A torn last record is cut off; damage in the middle of a file makes startup refuse to open
@@ -743,34 +740,27 @@ db.delete(<span class="s">"user:1"</span>)?;
 
   <!-- ── principles ── -->
   <section class="sec">
-    <div class="kicker">How it is built</div>
-    <h2>Written from scratch, on purpose</h2>
-    <p class="lede plain">No libraries. Not one. Every piece is hand-written here, because the point
-      is to understand how a database works — and you can't learn that from someone else's code.</p>
-    <details class="more"><summary>The technical version</summary><div class="more-in">
-      <p>Every file format, checksum, hash ring and merge iterator is implemented in this
-        repository, and so will the protocol parser and consensus be. <code>Cargo.toml</code> has an empty <code>[dependencies]</code> section and it
-        stays that way.</p>
-    </div></details>
+    <div class="kicker">Simple to own</div>
+    <h2>Nothing extra to run</h2>
+    <p class="lede plain">youdaheDB ships as one library with zero third-party code. There's nothing to
+      deploy, no dependency tree to audit or patch, and no supply-chain risk hiding in a transitive package.</p>
     <div>
-      <div class="claim"><span class="v">0 crates</span>
-        <span class="t">The Rust standard library and nothing else — in the database <b>and</b> its tests.</span></div>
-      <div class="claim"><span class="v">1 binary</span>
-        <span class="t"><span class="pill status designed">Designed</span>The console will ship <b>inside</b> the server. No asset directory, no build step, no node_modules.</span></div>
-      <div class="claim"><span class="v">3 replicas</span>
-        <span class="t"><span class="pill status designed">Designed</span>Per range, each its own Raft group — so <b>sharding and replication stay orthogonal</b>.</span></div>
-      <div class="claim" style="border-bottom:0"><span class="v">2 orderings</span>
-        <span class="t"><span class="pill status built">Built</span>WAL durable before memory mutates; SSTable durable before the log clears. <b>That is the whole correctness argument.</b></span></div>
+      <div class="claim"><span class="v">0 deps</span>
+        <span class="t">Nothing to audit, patch or upgrade <b>but youdaheDB itself.</b></span></div>
+      <div class="claim"><span class="v">0 servers</span>
+        <span class="t">It runs inside your app: <b>no ports, no containers, no on-call.</b></span></div>
+      <div class="claim" style="border-bottom:0"><span class="v">2 guarantees</span>
+        <span class="t">A write is on disk before you're told it's saved, and <b>nothing is lost when memory is cleared to disk.</b></span></div>
     </div>
   </section>
 
 
   <section class="sec" style="border-bottom:0;text-align:center;padding:56px 0 40px">
-    <h2>See where it is headed</h2>
-    <p class="lede" style="margin:12px auto 24px">The console mock-up shows the finished design: SQL shell,
-      schema browser, cluster view and storage internals, running on sample data until the server exists.</p>
+    <h2>Preview the youdaheDB console</h2>
+    <p class="lede" style="margin:12px auto 24px">See the dashboard we're building: SQL shell, schema browser
+      and storage view, running on sample data.</p>
     <div class="hero"><div class="cta" style="padding:0">
-      <a class="btn primary" href="access.html?next=console.html">Open the console mock-up</a>
+      <a class="btn primary" href="access.html?next=console.html">Open the preview</a>
       <a class="btn" href="access.html?next=start.html">Install locally</a>
     </div></div>
   </section>
