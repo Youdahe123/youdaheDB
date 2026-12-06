@@ -215,6 +215,10 @@ pub struct LsmTree {
     // is still in L0.
     levels: Vec<Vec<Table>>,
     opts: Options,
+    // set when an automatic compaction fails: retrying on every flush would
+    // rewrite (and, on a full disk, fail) the same inputs again and again.
+    // Cleared by reopening; a manual compact() still runs.
+    compaction_paused: bool,
     next_id: u64,
     // Keep the OS lock until after the WAL and tables have been dropped.
     // Never unlink LOCK: a new inode would allow two independent owners.
@@ -423,7 +427,13 @@ impl LsmTree {
             dir,
             memtable,
             levels,
-            opts,
+            opts: Options {
+                l0_trigger: opts.l0_trigger.max(1),
+                level_multiplier: opts.level_multiplier.max(2),
+                table_target: opts.table_target.max(1),
+                ..opts
+            },
+            compaction_paused: false,
             next_id,
             _directory_lock: directory_lock,
         })
@@ -603,7 +613,7 @@ impl LsmTree {
             .iter()
             .filter(|t| t.sst.smallest().is_some())
             .collect();
-        if self.levels[0].len() >= self.opts.l0_trigger {
+        if !self.levels[0].is_empty() && self.levels[0].len() >= self.opts.l0_trigger {
             let mut inputs: Vec<(usize, u64)> = self.levels[0].iter().map(|t| (0, t.id)).collect();
             if let Some((lo, hi)) = key_range(l0.iter().map(|t| &t.sst)) {
                 inputs.extend(self.overlapping(1, &lo, &hi).map(|t| (1, t.id)));
@@ -693,16 +703,20 @@ impl LsmTree {
         // input itself, or the installed level would overlap and the next
         // open would refuse it. Checked before anything is written, so a
         // picker bug is an error, never a stuck database.
+        // Same for every level the output skips over: older data left there
+        // would sit above the newer output.
         if let Some((lo, hi)) = &range {
-            let out_n = out as usize;
-            if let Some(t) = self
-                .overlapping(out_n, lo, hi)
-                .find(|t| !inputs.contains(&(out_n, t.id)))
-            {
-                return Err(io::Error::other(format!(
-                    "compaction into L{out} would overlap {} without merging it",
-                    sst_name(t.id)
-                )));
+            let first = inputs.iter().map(|&(n, _)| n).min().unwrap_or(0);
+            for n in (first + 1)..=(out as usize) {
+                if let Some(t) = self
+                    .overlapping(n, lo, hi)
+                    .find(|t| !inputs.contains(&(n, t.id)))
+                {
+                    return Err(io::Error::other(format!(
+                        "compaction into L{out} would leave {} at L{n} unmerged",
+                        sst_name(t.id)
+                    )));
+                }
             }
         }
 
@@ -728,25 +742,44 @@ impl LsmTree {
         })?;
         self.next_id = hi_id;
 
-        let mut sources: Vec<EntryIter> = Vec::with_capacity(picked.len());
-        for table in &picked {
-            sources.push(Box::new(table.sst.iter_entries()?));
-        }
-        let mut merged = MergeIter::new(sources)
-            .filter(|e| keep_tombstones || !matches!(e, Ok((_, None))))
-            .peekable();
-
-        let mut outputs: Vec<Table> = Vec::new();
-        while merged.peek().is_some() {
-            let id = lo_id + outputs.len() as u64;
-            if id >= hi_id {
-                return Err(io::Error::other(
-                    "compaction wrote more tables than it reserved",
-                ));
+        // Until the commit, the outputs are unreferenced. A failure here
+        // deletes every file this compaction may have started, so a retry
+        // (or a full disk) can't pile up orphans until the next reopen.
+        let written = (|| -> io::Result<Vec<Table>> {
+            let mut sources: Vec<EntryIter> = Vec::with_capacity(picked.len());
+            for table in &picked {
+                sources.push(Box::new(table.sst.iter_entries()?));
             }
-            let sst = SSTable::write_run(&mut merged, &self.dir.join(sst_name(id)), target)?;
-            outputs.push(Table { id, sst });
-        }
+            let mut merged = MergeIter::new(sources)
+                .filter(|e| keep_tombstones || !matches!(e, Ok((_, None))))
+                .peekable();
+            let mut outputs: Vec<Table> = Vec::new();
+            while merged.peek().is_some() {
+                let id = lo_id + outputs.len() as u64;
+                if id >= hi_id {
+                    return Err(io::Error::other(
+                        "compaction wrote more tables than it reserved",
+                    ));
+                }
+                let sst = SSTable::write_run(&mut merged, &self.dir.join(sst_name(id)), target)?;
+                outputs.push(Table { id, sst });
+            }
+            Ok(outputs)
+        })();
+        let outputs = match written {
+            Ok(outputs) => outputs,
+            Err(e) => {
+                for id in lo_id..hi_id {
+                    let path = self.dir.join(sst_name(id));
+                    let mut tmp = path.clone().into_os_string();
+                    tmp.push(TMP_SUFFIX);
+                    let _ = fs::remove_file(&path);
+                    let _ = fs::remove_file(PathBuf::from(tmp));
+                }
+                let _ = sync_parent_dir(&self.dir.join(MANIFEST_NAME));
+                return Err(e);
+            }
+        };
 
         let old_ids: Vec<u64> = picked.iter().map(|t| t.id).collect();
         self.manifest.append(&Edit {
@@ -828,15 +861,25 @@ impl LsmTree {
         }
     }
 
+    /// Leveled compaction after a flush. The flushed data is already durable,
+    /// so a failure is logged and pauses automatic compaction until reopen.
+    pub fn auto_compact(&mut self) {
+        if self.compaction_paused {
+            return;
+        }
+        if let Err(e) = self.compact_levels() {
+            eprintln!("compaction failed, paused until the database is reopened: {e}");
+            self.compaction_paused = true;
+        }
+    }
+
     fn flush_if_full(&mut self) -> io::Result<()> {
         if self.memtable.is_full() {
             self.flush()?;
             // the write that triggered this is already durable in the wal, so
             // a failed compaction is logged rather than failing the put; the
             // inputs stay live and the next flush tries again
-            if let Err(e) = self.compact_levels() {
-                eprintln!("compaction failed, will retry after the next flush: {e}");
-            }
+            self.auto_compact();
         }
         Ok(())
     }
@@ -1029,6 +1072,50 @@ mod tests {
         assert!(db.tables().all(|t| t.id != lo));
         assert_eq!(db.get("a").unwrap(), Some("new".into()));
         qa_assert_no_stray(&dir, &db, "after crash");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_compaction_leaves_no_files_and_pauses_until_reopen() {
+        let dir = temp_dir();
+        let mut db = open_small(&dir);
+        for round in 0..2 {
+            for k in 0..300 {
+                db.put(&format!("k{k:04}"), &format!("v{round}-{}", "x".repeat(40)))
+                    .unwrap();
+            }
+            db.flush().unwrap();
+        }
+        // flip a byte in the last record of the older table: the merge writes
+        // a few outputs, then hits the checksum error
+        let victim = db.levels[0][1].sst.path().to_path_buf();
+        // 3/5 of the way in is inside the record region: the index, filter
+        // and footer take far less than the last 2/5 of the file
+        let mut bytes = fs::read(&victim).unwrap();
+        let at = bytes.len() * 3 / 5;
+        bytes[at] ^= 0xFF;
+        fs::write(&victim, &bytes).unwrap();
+
+        let live_before = qa_sst_files(&dir);
+        db.auto_compact();
+        assert!(db.compaction_paused);
+        assert_eq!(
+            qa_sst_files(&dir),
+            live_before,
+            "partial outputs must be deleted"
+        );
+        assert!(fs::read_dir(&dir).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(TMP_SUFFIX)
+        }));
+        // paused: another flush does not retry (and write) again
+        db.put("z", "1").unwrap();
+        db.flush().unwrap();
+        let next_before = db.next_id;
+        db.auto_compact();
+        assert_eq!(db.next_id, next_before);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2318,5 +2405,317 @@ mod tests {
         );
         drop(db);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- QA #10: leveled compaction, adversarial ----
+
+    fn qa_model_check(db: &LsmTree, model: &std::collections::BTreeMap<String, String>, ctx: &str) {
+        let scanned: Vec<(String, String)> = db
+            .scan_merge()
+            .unwrap()
+            .live()
+            .map(|e| e.unwrap())
+            .collect();
+        let want: Vec<(String, String)> =
+            model.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        assert_eq!(scanned, want, "{ctx}: scan != model");
+        for (k, v) in model {
+            assert_eq!(
+                db.get(k).unwrap().as_deref(),
+                Some(v.as_str()),
+                "{ctx}: get {k}"
+            );
+        }
+    }
+
+    // a compaction whose every entry is a dropped tombstone writes no table.
+    // The commit must still close the reservation (design: "the commit edit
+    // clears it"), and the database must keep working across a reopen.
+    #[test]
+    fn qa_lvl_all_tombstone_compaction_has_no_outputs_and_clears_reservation() {
+        let dir = temp_dir();
+        let mut db = open_small(&dir);
+        db.put("a", "1").unwrap();
+        db.put("b", "1").unwrap();
+        db.flush().unwrap();
+        db.delete("a").unwrap();
+        db.delete("b").unwrap();
+        db.flush().unwrap();
+        db.compact_levels().unwrap();
+        assert_eq!(db.sstable_count(), 0, "{:?}", db.level_counts());
+        assert_eq!(db.get("a").unwrap(), None);
+        qa_assert_no_stray(&dir, &db, "after empty compaction");
+        let reserved = db.manifest.version().reserved;
+        drop(db);
+        let mut db = open_small(&dir);
+        assert_eq!(db.sstable_count(), 0);
+        db.put("c", "1").unwrap();
+        db.flush().unwrap();
+        db.put("d", "1").unwrap();
+        db.flush().unwrap();
+        db.compact_levels().unwrap();
+        assert_eq!(db.get("c").unwrap(), Some("1".into()));
+        qa_assert_no_stray(&dir, &db, "after next compaction");
+        drop(db);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(reserved, None, "zero-output commit left reservation open");
+    }
+
+    // crash after rsv with one finished output and one half-written (.tmp)
+    // output; reopen, then a later real compaction must still work and the
+    // stale reservation must not get in the way
+    #[test]
+    fn qa_lvl_crash_after_rsv_with_partial_outputs_then_compact_again() {
+        let dir = temp_dir();
+        let mut db = open_small(&dir);
+        let mut model = std::collections::BTreeMap::new();
+        for round in 0..3 {
+            for k in 0..150 {
+                let (key, val) = (format!("k{k:04}"), format!("r{round}-{k}"));
+                db.put(&key, &val).unwrap();
+                model.insert(key, val);
+            }
+            db.flush().unwrap();
+            db.compact_levels().unwrap();
+        }
+        db.put("k0001", "fresh").unwrap();
+        model.insert("k0001".into(), "fresh".into());
+        db.flush().unwrap();
+        let lo = db.next_id;
+        db.manifest
+            .append(&Edit {
+                next: lo + 3,
+                rsv: Some((lo, lo + 3)),
+                ..Edit::default()
+            })
+            .unwrap();
+        let mut stale = MemTable::new();
+        stale.put("k0001".into(), "STALE".into());
+        stale.put("zzz".into(), "ghost".into());
+        SSTable::flush_from_memtable(&stale, &dir.join(sst_name(lo))).unwrap();
+        let mut tmp = dir.join(sst_name(lo + 1)).into_os_string();
+        tmp.push(TMP_SUFFIX);
+        fs::write(&tmp, b"half a table").unwrap();
+        drop(db);
+
+        let mut db = open_small(&dir);
+        assert!(!dir.join(sst_name(lo)).exists());
+        assert!(!Path::new(&tmp).exists());
+        qa_model_check(&db, &model, "after crash");
+        qa_assert_no_stray(&dir, &db, "after crash");
+        assert!(db.next_id >= lo + 3, "reserved ids must never be reused");
+        for k in 0..150 {
+            let (key, val) = (format!("k{k:04}"), format!("after-{k}"));
+            db.put(&key, &val).unwrap();
+            model.insert(key, val);
+        }
+        db.flush().unwrap();
+        db.put("k0002", "x").unwrap();
+        model.insert("k0002".into(), "x".into());
+        db.flush().unwrap();
+        db.compact_levels().unwrap();
+        assert_levels_ok(&db);
+        assert_eq!(db.level_counts()[0], 0);
+        qa_model_check(&db, &model, "after new compaction");
+        drop(db);
+        let db = open_small(&dir);
+        qa_model_check(&db, &model, "after reopen");
+        qa_assert_no_stray(&dir, &db, "after reopen");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // crash after an L1->L2 commit but before unlinking its inputs (L1 and
+    // L2 tables): leftovers are garbage and nothing older comes back
+    #[test]
+    fn qa_lvl_crash_after_leveled_commit_before_unlinks() {
+        let dir = temp_dir();
+        let mut db = open_small(&dir);
+        let mut model = std::collections::BTreeMap::new();
+        for k in 0..100 {
+            db.put(&format!("k{k:04}"), "old").unwrap();
+        }
+        db.flush().unwrap();
+        let l0: Vec<(usize, u64)> = db.levels[0].iter().map(|t| (0, t.id)).collect();
+        db.run_compaction(&l0, 2).unwrap();
+        for k in 0..100 {
+            let key = format!("k{k:04}");
+            if k % 3 == 0 {
+                db.delete(&key).unwrap();
+            } else {
+                db.put(&key, "new").unwrap();
+                model.insert(key, "new".to_string());
+            }
+        }
+        db.flush().unwrap();
+        let l0: Vec<(usize, u64)> = db.levels[0].iter().map(|t| (0, t.id)).collect();
+        db.run_compaction(&l0, 1).unwrap();
+        let mut inputs: Vec<(usize, u64)> = db.levels[1].iter().map(|t| (1, t.id)).collect();
+        inputs.extend(db.levels[2].iter().map(|t| (2, t.id)));
+        let saved: Vec<(PathBuf, Vec<u8>)> = db
+            .tables()
+            .map(|t| (t.sst.path().to_path_buf(), fs::read(t.sst.path()).unwrap()))
+            .collect();
+        db.run_compaction(&inputs, 2).unwrap();
+        qa_model_check(&db, &model, "after commit");
+        drop(db);
+        for (p, b) in &saved {
+            fs::write(p, b).unwrap(); // the unlinks never happened
+        }
+        let db = open_small(&dir);
+        qa_model_check(&db, &model, "after reopen");
+        qa_assert_no_stray(&dir, &db, "after reopen");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // values and tombstones spread over memtable, L0, L1, L2, L3: scan, range,
+    // prefix and get must all see the newest version and hide tombstones
+    #[test]
+    fn qa_lvl_scans_across_every_level_return_newest_and_hide_tombstones() {
+        let dir = temp_dir();
+        let mut db = open_small(&dir);
+        let mut model = std::collections::BTreeMap::new();
+        let keys: Vec<String> = (0..40)
+            .map(|i| format!("{}:{i:02}", ["p", "q"][i % 2]))
+            .collect();
+        // layer 0 = L3 (oldest) ... layer 4 = memtable (newest)
+        for layer in 0..5u8 {
+            for (i, key) in keys.iter().enumerate() {
+                match (i + layer as usize) % 5 {
+                    0 => {}
+                    1 => {
+                        db.delete(key).unwrap();
+                        model.remove(key);
+                    }
+                    _ => {
+                        let v = format!("L{layer}-{i}");
+                        db.put(key, &v).unwrap();
+                        model.insert(key.clone(), v);
+                    }
+                }
+            }
+            if layer < 4 {
+                db.flush().unwrap();
+                let l0: Vec<(usize, u64)> = db.levels[0].iter().map(|t| (0, t.id)).collect();
+                let out = 3 - layer;
+                if out > 0 {
+                    db.run_compaction(&l0, out).unwrap();
+                }
+            }
+        }
+        assert!(
+            db.level_counts().iter().all(|&c| c > 0),
+            "{:?}",
+            db.level_counts()
+        );
+        assert_levels_ok(&db);
+        qa_model_check(&db, &model, "five layers");
+        let prefix: Vec<_> = db
+            .scan_merge()
+            .unwrap()
+            .with_prefix("q:")
+            .live()
+            .map(|e| e.unwrap())
+            .collect();
+        let want: Vec<_> = model
+            .iter()
+            .filter(|(k, _)| k.starts_with("q:"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        assert_eq!(prefix, want);
+        let range: Vec<_> = db
+            .scan_merge()
+            .unwrap()
+            .with_range(Some("p:10"), Some("p:30"))
+            .live()
+            .map(|e| e.unwrap())
+            .collect();
+        let want: Vec<_> = model
+            .range("p:10".to_string().."p:30".to_string())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        assert_eq!(range, want);
+        db.flush().unwrap();
+        drop(db);
+        let db = open_small(&dir);
+        qa_model_check(&db, &model, "after reopen");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // a trivially moved table holding a tombstone keeps shadowing the deeper
+    // value, at its new level, across reopen, and a final merge into L3 drops it
+    #[test]
+    fn qa_lvl_trivial_move_of_tombstone_table_survives_reopen() {
+        let dir = temp_dir();
+        let mut db = open_small(&dir);
+        db.put("a", "deep").unwrap();
+        db.put("m", "deep").unwrap();
+        db.flush().unwrap();
+        let l0: Vec<(usize, u64)> = db.levels[0].iter().map(|t| (0, t.id)).collect();
+        db.run_compaction(&l0, 3).unwrap();
+        db.delete("a").unwrap();
+        db.put("b", "1").unwrap();
+        db.flush().unwrap();
+        let l0: Vec<(usize, u64)> = db.levels[0].iter().map(|t| (0, t.id)).collect();
+        db.run_compaction(&l0, 1).unwrap();
+        let id = db.levels[1][0].id;
+        let files_before = qa_sst_files(&dir);
+        db.run_compaction(&[(1, id)], 2).unwrap();
+        assert_eq!(qa_sst_files(&dir), files_before, "a move rewrites nothing");
+        assert_eq!(
+            db.levels[2].iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![id]
+        );
+        assert_eq!(db.get("a").unwrap(), None);
+        drop(db);
+        let mut db = open_small(&dir);
+        assert_eq!(db.manifest.version().live.get(&id), Some(&2));
+        assert_eq!(db.get("a").unwrap(), None);
+        assert_eq!(db.get("m").unwrap(), Some("deep".into()));
+        let rows: Vec<_> = db
+            .scan_merge()
+            .unwrap()
+            .live()
+            .map(|e| e.unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![("b".into(), "1".into()), ("m".into(), "deep".into())]
+        );
+        db.compact().unwrap();
+        assert_eq!(db.get("a").unwrap(), None);
+        for t in db.tables() {
+            assert!(t
+                .sst
+                .iter_entries()
+                .unwrap()
+                .all(|e| e.unwrap().1.is_some()));
+        }
+        drop(db);
+        let db = open_small(&dir);
+        assert_eq!(db.get("a").unwrap(), None);
+        qa_assert_no_stray(&dir, &db, "end");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // l0_trigger 0 is accepted by open_with; it must not turn every flush
+    // into 16 empty compactions that each burn manifest edits and ids
+    #[test]
+    fn qa_lvl_l0_trigger_zero_does_not_spin_empty_compactions() {
+        let dir = temp_dir();
+        let opts = Options {
+            l0_trigger: 0,
+            ..small_opts()
+        };
+        let mut db = LsmTree::open_with(dir.to_str().unwrap(), opts).unwrap();
+        db.compact_levels().unwrap();
+        let next = db.next_id;
+        let compactions = db.stats().compactions;
+        drop(db);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (compactions, next),
+            (0, 0),
+            "empty database ran compactions / burned ids"
+        );
     }
 }

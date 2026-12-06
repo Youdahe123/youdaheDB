@@ -170,12 +170,18 @@ impl Engine {
     }
 
     /// Flushes the current memtable while excluding other operations.
+    /// Flushes the memtable, then runs leveled compaction (#10) if a level is
+    /// over target.
     pub fn flush(&self) -> io::Result<()> {
-        self.write()?.flush()
+        let mut db = self.write()?;
+        db.flush()?;
+        db.auto_compact();
+        Ok(())
     }
 
-    /// Merges every disk table into one, holding the write lock throughout.
-    /// Reads and writes wait for the whole merge; background compaction is #17.
+    /// Merges every disk table into the bottom level, holding the write lock
+    /// throughout. Reads and writes wait for the whole merge; background
+    /// compaction is #17.
     pub fn compact(&self) -> io::Result<()> {
         self.write()?.compact()
     }

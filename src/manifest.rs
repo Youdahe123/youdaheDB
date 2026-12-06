@@ -160,7 +160,8 @@ impl Version {
             let reserved = self.reserved.is_some_and(|(lo, hi)| id >= lo && id < hi);
             // deleted and re-added in one edit: the same file moving to a
             // deeper level untouched (a trivial move), not a reused id
-            let moved = edit.del.contains(&id);
+            let moved =
+                edit.del.contains(&id) && self.live.get(&id).is_some_and(|&old| level > old);
             if level > MAX_LEVEL
                 || !(fresh || reserved || moved)
                 || v.live.insert(id, level).is_some()
@@ -171,7 +172,9 @@ impl Version {
             }
             used_reservation |= reserved;
         }
-        if used_reservation {
+        // a compaction's commit closes its reservation, even one that wrote
+        // nothing (every entry was a dropped tombstone)
+        if used_reservation || (edit.rsv.is_none() && !edit.del.is_empty()) {
             v.reserved = None;
         }
         if let Some((lo, hi)) = edit.rsv {
@@ -825,5 +828,102 @@ mod tests {
         assert_eq!(v.live.len(), MAX_EDITS + 5);
         assert_eq!(v.next, MAX_EDITS as u64 + 5);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // QA #10: a compaction commit that adds nothing (every entry was a dropped
+    // tombstone) still ends the compaction, so it must close the reservation
+    #[test]
+    fn qa_lvl_commit_with_empty_add_closes_reservation() {
+        let v = version(&[1, 2], 3);
+        let v = v
+            .apply(&Edit {
+                next: 5,
+                rsv: Some((3, 5)),
+                ..Edit::default()
+            })
+            .unwrap();
+        let v = v
+            .apply(&Edit {
+                del: vec![1, 2],
+                next: 5,
+                ..Edit::default()
+            })
+            .unwrap();
+        assert!(v.live.is_empty());
+        assert_eq!(v.reserved, None, "reservation outlived its compaction");
+    }
+
+    // QA #10: a stale reservation (crashed compaction) stays open across later
+    // flushes, so an id from it can be added long after its file was deleted
+    // as garbage. Pins current behaviour; a new rsv replaces it.
+    #[test]
+    fn qa_lvl_stale_reservation_is_replaced_by_the_next_one() {
+        let v = version(&[1], 2);
+        let v = v
+            .apply(&Edit {
+                next: 4,
+                rsv: Some((2, 4)),
+                ..Edit::default()
+            })
+            .unwrap();
+        // flush after reopen
+        let v = v
+            .apply(&Edit {
+                add: vec![(4, 0)],
+                next: 5,
+                ..Edit::default()
+            })
+            .unwrap();
+        assert_eq!(
+            v.reserved,
+            Some((2, 4)),
+            "flush does not touch the reservation"
+        );
+        let v2 = v
+            .apply(&Edit {
+                next: 7,
+                rsv: Some((5, 7)),
+                ..Edit::default()
+            })
+            .unwrap();
+        assert_eq!(v2.reserved, Some((5, 7)));
+        assert!(v2
+            .apply(&Edit {
+                add: vec![(2, 1)],
+                next: 7,
+                ..Edit::default()
+            })
+            .is_err());
+        assert!(v2
+            .apply(&Edit {
+                add: vec![(5, 1)],
+                del: vec![1],
+                next: 7,
+                ..Edit::default()
+            })
+            .is_ok());
+    }
+
+    // QA #10: a "move" edit may only push a table deeper; moving an L1+
+    // table back up to L0 would put it above newer L0 data by id order
+    #[test]
+    fn qa_lvl_move_up_to_l0_is_refused() {
+        let v = version(&[], 0)
+            .apply(&Edit {
+                add: vec![(0, 2)],
+                next: 1,
+                ..Edit::default()
+            })
+            .unwrap();
+        let up = v.apply(&Edit {
+            add: vec![(0, 0)],
+            del: vec![0],
+            next: 1,
+            ..Edit::default()
+        });
+        assert!(
+            up.is_err(),
+            "manifest accepted moving table 0 from L2 to L0"
+        );
     }
 }

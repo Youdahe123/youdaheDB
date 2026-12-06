@@ -628,3 +628,67 @@ fn qa_concurrent_writers_across_segments_survive_reopen() {
         .count();
     eprintln!("qa concurrent: {segs} segments on disk after reopen");
 }
+
+// QA #10: a plain put loop through Engine crosses memtable-full several times,
+// so leveled compaction runs on its own; newest values win and deleted keys
+// stay deleted through scan_prefix, scan_range, get and a reopen
+#[test]
+fn qa_lvl_engine_put_loop_triggers_auto_compaction() {
+    let dir = TestDir::new();
+    let db = dir.open();
+    let mut model = std::collections::BTreeMap::new();
+    let big = "x".repeat(200 * 1024);
+    for round in 0..6 {
+        for i in 0..60 {
+            let key = format!("{}:{i:02}", ["p", "q"][i % 2]);
+            if (i + round) % 7 == 0 {
+                db.delete(&key).unwrap();
+                model.remove(&key);
+            } else {
+                let v = format!("{round}-{big}");
+                db.put(&key, &v).unwrap();
+                model.insert(key, v);
+            }
+        }
+    }
+    let stats = db.stats().unwrap();
+    assert!(stats.flushes >= 5, "flushes {}", stats.flushes);
+    assert!(stats.compactions >= 1, "no auto compaction ran: {stats:?}");
+    assert!(db.sstable_count().unwrap() < stats.flushes as usize);
+    let check = |db: &Engine| {
+        for (k, v) in &model {
+            assert_eq!(db.get(k).unwrap().as_deref(), Some(v.as_str()), "get {k}");
+        }
+        let p: Vec<_> = db
+            .scan_prefix("q:")
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect();
+        let want: Vec<_> = model
+            .iter()
+            .filter(|(k, _)| k.starts_with("q:"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        assert_eq!(p.len(), want.len());
+        assert!(p == want, "scan_prefix differs from model");
+        let r: Vec<_> = db
+            .scan_range(Some("p:15"), Some("q:"))
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect();
+        let want: Vec<_> = model
+            .range("p:15".to_string().."q:".to_string())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        assert!(r == want, "scan_range differs from model");
+        assert!(rows(db) == model.clone().into_iter().collect::<Vec<_>>());
+    };
+    check(&db);
+    drop(db);
+    let db = dir.open();
+    check(&db);
+}
