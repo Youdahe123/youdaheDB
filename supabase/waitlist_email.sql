@@ -22,7 +22,9 @@ create extension if not exists pg_net with schema extensions;
 --     'https://YOUR-PROJECT-REF.supabase.co/functions/v1/send-waitlist-email',
 --     'waitlist_email_url');
 --
---   select vault.create_secret('YOUR-SERVICE-ROLE-KEY', 'waitlist_email_key');
+--   select vault.create_secret('SAME-VALUE-AS-WAITLIST_HOOK_TOKEN', 'waitlist_email_key');
+--   (a random token, not the service key; the function is deployed with
+--   --no-verify-jwt and checks this header instead)
 --
 -- To rotate later, use vault.update_secret(id, new_value) — not a second
 -- create_secret, which would leave two rows with the same name.
@@ -53,7 +55,7 @@ begin
     url     := v_url,
     headers := jsonb_build_object(
                  'Content-Type',  'application/json',
-                 'Authorization', 'Bearer ' || v_key
+                 'x-hook-token',  v_key
                ),
     body    := jsonb_build_object(
                  'id',     new.id,

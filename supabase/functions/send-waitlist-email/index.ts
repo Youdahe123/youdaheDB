@@ -8,11 +8,17 @@
 //   RESEND_API_KEY   from resend.com
 //   WAITLIST_FROM    e.g. "youdaheDB <hello@youdahedb.dev>" — domain must be
 //                    verified in Resend or everything soft-bounces
+//   WAITLIST_HOOK_TOKEN  random; the trigger sends it as x-hook-token (the same
+//                    value is in vault as waitlist_email_key). Deployed with
+//                    --no-verify-jwt, so this token is the only way in.
+//   UNSUB_SECRET     signs unsubscribe links (see _shared/unsub.ts)
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are injected by the platform.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { unsubHeaders, unsubLinks } from "../_shared/unsub.ts";
 
 const RESEND_KEY = Deno.env.get("RESEND_API_KEY");
+const HOOK_TOKEN = Deno.env.get("WAITLIST_HOOK_TOKEN");
 const FROM = Deno.env.get("WAITLIST_FROM") ?? "youdaheDB <hello@youdahedb.dev>";
 const SITE = Deno.env.get("SITE_URL") ?? "https://youdahedb.dev";
 
@@ -23,7 +29,7 @@ const admin = createClient(
 
 /* Plain and text-first on purpose. A first message from an unknown domain that
    is mostly markup and images is what filters are built to catch. */
-function body(email: string) {
+function body(email: string, unsub: string) {
   const text = [
     `You're on the youdaheDB waitlist.`,
     ``,
@@ -40,6 +46,7 @@ function body(email: string) {
     `— Youdahe`,
     ``,
     `Signed up as ${email}. Not you? Ignore this and nothing further is sent.`,
+    `Unsubscribe: ${unsub}`,
   ].join("\n");
 
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#fbfbfa;
@@ -57,7 +64,7 @@ function body(email: string) {
   <p style="margin:0 0 4px;color:rgba(8,9,10,.75)">&mdash; Youdahe</p>
   <p style="margin:24px 0 0;padding-top:16px;border-top:1px solid rgba(8,9,10,.11);
     font-size:12px;color:rgba(8,9,10,.5)">Signed up as ${email}. Not you? Ignore this and nothing
-    further is sent.</p>
+    further is sent. <a href="${unsub}" style="color:rgba(8,9,10,.5)">Unsubscribe</a></p>
 </div></body></html>`;
 
   return { text, html };
@@ -65,6 +72,7 @@ function body(email: string) {
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
+  if (!HOOK_TOKEN || req.headers.get("x-hook-token") !== HOOK_TOKEN) return new Response("forbidden", { status: 403 });
   if (!RESEND_KEY) return new Response("RESEND_API_KEY is not set", { status: 500 });
 
   let row: { id?: string; email?: string };
@@ -85,7 +93,7 @@ Deno.serve(async (req) => {
     });
   }
 
-  const { text, html } = body(row.email);
+  const { text, html } = body(row.email, (await unsubLinks(row.email)).page);
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -98,6 +106,8 @@ Deno.serve(async (req) => {
       subject: "You're on the youdaheDB waitlist",
       text,
       html,
+      reply_to: "youdaheasfaw@gmail.com",
+      headers: await unsubHeaders(row.email),
     }),
   });
 
