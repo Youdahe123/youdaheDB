@@ -185,6 +185,83 @@ a.cell:hover .go{color:var(--t0)}
 .mtrack i{display:block;height:100%;background:var(--st-good);transition:width .18s ease}
 .mbar .mono{font-size:11px;color:var(--t3);white-space:nowrap}
 
+.uses{grid-template-columns:repeat(2,1fr)}
+@media (max-width:640px){.uses{grid-template-columns:1fr}}
+/* hero eyebrow */
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:11px;color:var(--t2);
+  border:1px solid var(--line);padding:5px 11px;margin-bottom:22px;letter-spacing:.02em}
+.eyebrow .dot{width:6px;height:6px;background:var(--st-good);display:inline-block}
+.hero .btn.copy{cursor:pointer}
+
+/* proof strip */
+.proof{display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line-soft);
+  border-bottom:1px solid var(--line-soft)}
+.pf{padding:22px 18px;border-right:1px solid var(--line-soft);text-align:center}
+.pf:last-child{border-right:0}
+.pf b{display:block;font-family:var(--mono);font-weight:500;font-size:20px;color:var(--t0);letter-spacing:-.02em}
+.pf span{font-size:12px;color:var(--t2)}
+
+/* three steps */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:0;border-top:1px solid var(--line-soft)}
+.step{padding:24px 22px 8px 0;border-right:1px solid var(--line-soft);margin-right:22px}
+.step:last-child{border-right:0;margin-right:0}
+.step .n{font-family:var(--mono);font-size:11px;color:var(--t3)}
+.step h3{margin:10px 0 6px;font-size:17px;color:var(--t0)}
+.step p{margin:0;color:var(--t2);font-size:13.5px}
+
+/* architecture */
+.arch{border:1px solid var(--line);padding:22px;background:var(--fill)}
+.arow{display:flex;gap:12px}
+.abox{flex:1;border:1px solid var(--line);background:var(--bg);padding:13px 15px;min-width:0}
+.abox.wide{flex:1}
+.abox b{display:block;color:var(--t0);font-weight:500;font-size:13.5px;margin-bottom:3px}
+.abox span{font-size:12px;color:var(--t2);font-family:var(--mono)}
+.abox.planned{border-style:dashed;opacity:.8}
+.aarrow{font-family:var(--mono);font-size:11px;color:var(--t3);text-align:center;padding:9px 0}
+
+/* benchmark cards */
+.bench{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line-soft);border-left:1px solid var(--line-soft)}
+.bc{padding:20px 18px;border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+.bc .n{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:var(--t3)}
+.bc .v{font-family:var(--mono);font-size:30px;color:var(--t0);margin:8px 0 4px;letter-spacing:-.03em}
+.bc .v small{font-size:13px;color:var(--t2);letter-spacing:0}
+.bc p{margin:0;font-size:12.5px;color:var(--t2)}
+.fine{font-size:12.5px;color:var(--t3);max-width:80ch;margin-top:16px}
+
+/* comparison */
+.cmp-wrap{overflow-x:auto}
+.cmp{width:100%;border-collapse:collapse;font-size:13px}
+.cmp th,.cmp td{padding:11px 14px;border-bottom:1px solid var(--line-soft);text-align:left}
+.cmp th{font-weight:500;color:var(--t1);font-family:var(--mono);font-size:12px}
+.cmp th:nth-child(2),.cmp td:nth-child(2){background:var(--fill-2)}
+.cmp td:first-child{color:var(--t2)}
+.cmp td.y{color:var(--t0)} .cmp td.y::before{content:"● ";color:var(--st-good)}
+.cmp td.n{color:var(--t3)} .cmp td.n::before{content:"○ "}
+.cmp td.p{color:var(--t2)} .cmp td.p::before{content:"◐ ";color:var(--st-warn)}
+
+/* pricing */
+.tiers{display:grid;grid-template-columns:repeat(2,minmax(0,380px));gap:16px}
+.tier{border:1px solid var(--line);padding:24px;display:flex;flex-direction:column;gap:6px}
+.tier .n{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:var(--t3)}
+.tier .v{font-family:var(--mono);font-size:30px;color:var(--t0);letter-spacing:-.03em}
+.tier ul{margin:8px 0 18px;padding-left:18px;color:var(--t2);font-size:13px}
+.tier .btn{align-self:flex-start;margin-top:auto}
+
+/* faq */
+.faq details{border-bottom:1px solid var(--line-soft);padding:15px 0;max-width:820px}
+.faq summary{cursor:pointer;color:var(--t1);font-size:15px;list-style:none}
+.faq summary::before{content:"+";font-family:var(--mono);color:var(--t3);display:inline-block;width:22px}
+.faq details[open] summary::before{content:"−"}
+.faq details p{margin:10px 0 0 22px;color:var(--t2);font-size:13.5px;max-width:70ch}
+
+@media (max-width:840px){
+  .proof{grid-template-columns:repeat(2,1fr)}
+  .pf{border-bottom:1px solid var(--line-soft)}
+  .steps,.bench{grid-template-columns:1fr 1fr}
+  .step{margin-right:0;padding-right:14px;border-right:0}
+  .arow{flex-direction:column}
+  .tiers{grid-template-columns:1fr}
+}
 @media (max-width:840px){
   .vgrid{grid-template-columns:1fr}
   .vleft{border-right:0;border-bottom:1px solid var(--line-soft)}
@@ -236,13 +313,69 @@ a.cell:hover .go{color:var(--t0)}
 <main class="wrap">
 
   <section class="hero">
-    <h1>The database that shows<br><em>you its work.</em></h1>
-    <p class="lede plain">A database built from scratch in Rust. Every diagram on this page is
-      interactive — click one and watch the path your data takes through it.</p>
+    <div class="eyebrow mono"><span class="dot"></span>M1 storage engine · leveled compaction next</div>
+    <h1>A storage engine you can<br><em>read in an afternoon.</em></h1>
+    <p class="lede plain">youdaheDB is a database written from scratch in Rust, with zero dependencies.
+      Every write hits disk before it is acknowledged, every byte is checksummed, and every diagram on
+      this page is interactive.</p>
     <div class="cta">
-      <a class="btn primary" href="access.html?next=start.html">Get started</a>
-      <a class="btn" href="access.html?next=console.html">Open the console</a>
+      <a class="btn primary" href="access.html?next=start.html">Start building</a>
+      <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
       <a class="btn" href="docs.html">Docs</a>
+    </div>
+  </section>
+
+  <!-- ── proof strip: facts, not logos ── -->
+  <section class="proof">
+    <div class="pf"><b>0</b><span>third-party crates</span></div>
+    <div class="pf"><b>176</b><span>tests, including kill -9 in a loop</span></div>
+    <div class="pf"><b>fsync</b><span>before every acknowledgement</span></div>
+    <div class="pf"><b>CRC-32</b><span>on every record, salted per file</span></div>
+    <div class="pf"><b>54&times;</b><span>smaller index with sparse blocks</span></div>
+  </section>
+
+  <!-- ── why an LSM ── -->
+  <section class="sec">
+    <div class="kicker">Why a log-structured engine</div>
+    <h2>Three moves, and nothing is ever overwritten</h2>
+    <p class="lede plain">Disks are fast at appending and slow at jumping around. A log-structured
+      merge tree turns every write into an append and pushes the sorting off to later.</p>
+    <div class="steps">
+      <div class="step"><div class="n">01</div><h3>Append</h3>
+        <p>The write goes to the end of the log and is fsynced. Only then does the caller hear
+          "done". A crash one millisecond later loses nothing.</p></div>
+      <div class="step"><div class="n">02</div><h3>Sort in memory</h3>
+        <p>The same write lands in a sorted map in RAM, so reads of recent data never touch disk.</p></div>
+      <div class="step"><div class="n">03</div><h3>Merge in the background</h3>
+        <p>When memory fills, it is written out as an immutable sorted file. Compaction merges
+          those files later, keeping the newest value of each key.</p></div>
+    </div>
+  </section>
+
+  <!-- ── architecture ── -->
+  <section class="sec">
+    <div class="kicker">Architecture</div>
+    <h2>Where a key lives, and how it gets there</h2>
+    <p class="lede plain">Everything below is built and tested today, except where marked.</p>
+    <div class="arch">
+      <div class="arow"><div class="abox wide"><b>Engine</b><span>thread-safe handle · one process owns a data directory</span></div></div>
+      <div class="aarrow">put / delete ↓ &nbsp;&nbsp;&nbsp; get / scan ↓</div>
+      <div class="arow">
+        <div class="abox"><b>WAL segments</b><span>wal-000001.log, … · fsync per write · rotate at 1 MiB</span></div>
+        <div class="abox"><b>Memtable</b><span>sorted in RAM · newest data · first stop for reads</span></div>
+      </div>
+      <div class="aarrow">flush ↓ &nbsp;·&nbsp; commit in MANIFEST &nbsp;·&nbsp; old segments deleted</div>
+      <div class="arow">
+        <div class="abox"><b>SSTables</b><span>immutable · ~4 KiB blocks · checksummed records</span></div>
+        <div class="abox"><b>Bloom filter + sparse index</b><span>"definitely not here" · one block read per lookup</span></div>
+        <div class="abox"><b>MANIFEST</b><span>the durable list of live tables · atomic swaps</span></div>
+      </div>
+      <div class="aarrow">compaction ↓ &nbsp;·&nbsp; next on the roadmap →</div>
+      <div class="arow">
+        <div class="abox"><b>Full merge</b><span>newest value wins · tombstones dropped</span></div>
+        <div class="abox planned"><b>Leveled compaction</b><span><span class="pill status designed">Designed</span>#10 · L0 → L3</span></div>
+        <div class="abox planned"><b>Network server + auth</b><span><span class="pill status designed">Designed</span>#19 · TCP, then Postgres wire</span></div>
+      </div>
     </div>
   </section>
 
@@ -254,7 +387,7 @@ a.cell:hover .go{color:var(--t0)}
     <h2>What happens when you save something</h2>
     <p class="lede plain">Before a save counts as done, it is written down somewhere safe. So if the
       power goes out one second later, nothing is lost.</p>
-    <p class="cue">Press an action below and watch the path it takes. The bloom filters and L0–L3 levels show the design; today's engine checks one flat list of SSTables (<a href="https://github.com/Youdahe123/youdaheDB/issues/5" target="_blank" rel="noopener">#5</a>, <a href="https://github.com/Youdahe123/youdaheDB/issues/10" target="_blank" rel="noopener">#10</a>).</p>
+    <p class="cue">Press an action below and watch the path it takes. Bloom filters are built (<a href="https://github.com/Youdahe123/youdaheDB/issues/5" target="_blank" rel="noopener">#5</a>); the L0–L3 levels show the design, and today's engine checks one flat list of SSTables (<a href="https://github.com/Youdahe123/youdaheDB/issues/10" target="_blank" rel="noopener">#10</a>).</p>
   </section>
 
   <section class="engine">
@@ -286,9 +419,9 @@ a.cell:hover .go{color:var(--t0)}
       <div class="cell"><div class="n">02</div><h3>Files are never edited</h3>
         <p><span class="pill status built">Built</span>Once a file is written it is never changed again. Cleaning up means merging old files
            into a new one and swapping it in.</p></div>
-      <div class="cell"><div class="n">03</div><h3>It will avoid pointless work</h3>
-        <p><span class="pill status designed">Designed</span>Before reading a file it will ask a tiny in-memory check that can say "definitely not in
-           here" — so looking for something that isn't there will be nearly free.</p></div>
+      <div class="cell"><div class="n">03</div><h3>It avoids pointless work</h3>
+        <p><span class="pill status built">Built</span>Before reading a file it asks a tiny in-memory check that can say "definitely not in
+           here", then reads exactly one 4 KiB block if the answer is maybe.</p></div>
       <div class="cell"><div class="n">04</div><h3>It will survive a dead machine</h3>
         <p><span class="pill status designed">Designed</span>Every slice of your data will live on three machines. Lose one and the others keep answering
            without anyone noticing.</p></div>
@@ -307,8 +440,11 @@ a.cell:hover .go{color:var(--t0)}
       <p>Reads check the memtable first, then SSTables newest-first. Every record carries a checksum,
         so corruption on disk is reported instead of returned. A crash test kills the engine mid-write
         in a loop and checks every acknowledged write comes back.</p>
-      <p><b>Designed, not built yet:</b> a <b>bloom filter</b> per file to skip whole files without a
-        disk seek; each key range its own <b>Raft</b> group of three replicas, placed by
+      <p>Each SSTable carries a <b>bloom filter</b> (10 bits per key, about 1% false positives) and a
+        <b>sparse index</b> with one entry per ~4 KiB block, so a lookup costs at most one block read.
+        A <b>MANIFEST</b> records which tables are live, and the log is split into <b>numbered segments</b>
+        that are deleted once a flush commits.</p>
+      <p><b>Designed, not built yet:</b> each key range its own <b>Raft</b> group of three replicas, placed by
         <b>consistent hashing with virtual nodes</b> (the hash ring itself is written and tested), with
         ranges that split and merge as they grow; and the <b>PostgreSQL wire protocol</b> for clients.</p>
     </div></details>
@@ -506,6 +642,105 @@ db.delete(<span class="s">"user:1"</span>)?;
     </div>
   </section>
 
+  <!-- ── use cases ── -->
+  <section class="sec" id="use-cases">
+    <div class="kicker">Use cases</div>
+    <h2>What it is for</h2>
+    <div class="grid feat uses">
+      <div class="cell"><div class="n">01</div><h3>An embedded store for a Rust app</h3>
+        <p><span class="pill status built">Built</span>Settings, queues, caches and indexes that must survive a crash, without running a server or pulling in a dependency tree.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Learning how databases really work</h3>
+        <p><span class="pill status built">Built</span>Every layer, from the log to compaction, is small enough to read, with the reasoning written next to the code and in the posts.</p></div>
+      <div class="cell"><div class="n">03</div><h3>Memory for AI agents</h3>
+        <p><span class="pill status designed">Designed</span>Agents reading and writing their own state over MCP, with batched reads tuned for fetching many passages at once.</p></div>
+      <div class="cell"><div class="n">04</div><h3>Hosted projects with sign-in</h3>
+        <p><span class="pill status designed">Designed</span>Create a project, get a connection string and an API key, and connect from any app over TCP.</p></div>
+    </div>
+  </section>
+
+  <!-- ── benchmarks ── -->
+  <section class="sec">
+    <div class="kicker">Benchmarks</div>
+    <h2>Measured, with the caveats attached</h2>
+    <p class="lede plain">One client on an Apple M5 MacBook Air, 10,000 keys of 100 bytes, every write
+      fsynced. Redis runs with AOF <code>appendfsync always</code> so both sides make the same
+      durability promise.</p>
+    <div class="bench">
+      <div class="bc"><div class="n">95% READS, ZIPFIAN</div><div class="v">6,254<small> ops/s</small></div>
+        <p>vs 2,740 for Redis on the same workload</p></div>
+      <div class="bc"><div class="n">READ LATENCY p50</div><div class="v">1.5<small> µs</small></div>
+        <p>embedded, so no network round trip; Redis 131 µs</p></div>
+      <div class="bc"><div class="n">WRITE LATENCY p50</div><div class="v">3.0<small> ms</small></div>
+        <p>the cost of fsync on every write; Redis 4.1 ms</p></div>
+      <div class="bc"><div class="n">INDEX MEMORY</div><div class="v">7.6<small> KB</small></div>
+        <p>for 10,000 keys, against 410 KB with a dense index</p></div>
+    </div>
+    <p class="fine">This compares an embedded library with a network server, so the read gap is mostly
+      Redis's round trip and fsync stalls, not lookup speed. Reproduce every number with
+      <code>cargo run --release --bin bench</code>; the full table and caveats are in the
+      <a class="ext" href="https://github.com/Youdahe123/youdaheDB#benchmarks" target="_blank" rel="noopener">README</a>.</p>
+  </section>
+
+  <!-- ── comparison ── -->
+  <section class="sec">
+    <div class="kicker">Compared</div>
+    <h2>Where it stands, honestly</h2>
+    <div class="cmp-wrap"><table class="cmp">
+      <thead><tr><th></th><th>youdaheDB</th><th>Redis</th><th>SQLite</th><th>Postgres</th></tr></thead>
+      <tbody>
+        <tr><td>Runs inside your process</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td><td class="n">no</td></tr>
+        <tr><td>Every write durable before ack, by default</td><td class="y">yes</td><td class="n">no, opt-in</td><td class="y">yes</td><td class="y">yes</td></tr>
+        <tr><td>Network server</td><td class="p">designed</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td></tr>
+        <tr><td>SQL</td><td class="p">designed</td><td class="n">no</td><td class="y">yes</td><td class="y">yes</td></tr>
+        <tr><td>Replication</td><td class="p">designed</td><td class="y">yes</td><td class="n">no</td><td class="y">yes</td></tr>
+        <tr><td>Production track record</td><td class="n">none yet</td><td class="y">decades</td><td class="y">decades</td><td class="y">decades</td></tr>
+        <tr><td>Small enough to read end to end</td><td class="y">yes</td><td class="n">no</td><td class="n">no</td><td class="n">no</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ── pricing ── -->
+  <section class="sec">
+    <div class="kicker">Pricing</div>
+    <h2>Free to run. Hosting is next.</h2>
+    <div class="tiers">
+      <div class="tier">
+        <div class="n">OPEN SOURCE</div><div class="v">$0</div>
+        <ul><li>MIT licensed</li><li>Embed it in any Rust program</li><li>Every line on GitHub</li></ul>
+        <a class="btn primary" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">Get the code</a>
+      </div>
+      <div class="tier">
+        <div class="n">HOSTED <span class="pill status designed">Designed</span></div><div class="v">Waitlist</div>
+        <ul><li>Projects with sign-in and API keys</li><li>Connect over TCP</li><li>No price until it exists</li></ul>
+        <a class="btn" href="access.html?next=start.html">Join the waitlist</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── faq ── -->
+  <section class="sec faq">
+    <div class="kicker">FAQ</div>
+    <h2>Questions people ask</h2>
+    <details><summary>Is it ready for production?</summary>
+      <p>Not yet. The storage engine is tested hard, including a crash test that kills it mid-write in a loop,
+        but it has no network server, replication or track record. Use it for embedded state you could rebuild,
+        and for learning.</p></details>
+    <details><summary>Why no dependencies at all?</summary>
+      <p>Because the point is to understand every layer. The log format, checksums, bloom filter hash and merge
+        iterator are all written here, and <code>Cargo.toml</code> has an empty dependency list.</p></details>
+    <details><summary>What happens if the machine loses power?</summary>
+      <p>Every write is fsynced to the log before the call returns, so everything acknowledged comes back on
+        restart. A torn last record is cut off; damage in the middle of a file makes startup refuse to open
+        rather than silently drop data.</p></details>
+    <details><summary>Why are writes about 3 ms?</summary>
+      <p>That is one fsync on this laptop's SSD. Redis with the same guarantee is in the same range. Group commit
+        (<a class="ext" href="https://github.com/Youdahe123/youdaheDB/issues/18" target="_blank" rel="noopener">#18</a>),
+        which shares one fsync across many writers, is on the roadmap.</p></details>
+    <details><summary>Will it speak Postgres?</summary>
+      <p>That is the plan: a TCP server first, then the Postgres wire protocol so <code>psql</code> and ORMs connect
+        unchanged. It is designed, not built.</p></details>
+  </section>
+
   <!-- ── principles ── -->
   <section class="sec">
     <div class="kicker">How it is built</div>
@@ -552,7 +787,7 @@ db.delete(<span class="s">"user:1"</span>)?;
 </div></footer>
 
 <script src="tracer.js?v=20260920"></script>
-<script src="home.js?v=20261205"></script>
+<script src="home.js?v=20261206"></script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=20260920"></script>
