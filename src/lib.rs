@@ -38,6 +38,7 @@
 //! }
 //! ```
 
+mod bloom;
 mod engine;
 mod hash_ring;
 mod lsm;

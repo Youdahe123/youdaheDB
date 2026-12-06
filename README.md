@@ -284,10 +284,10 @@ Every write is serialized and appended to the WAL, a sequential append-only file
              │
              ▼
     SSTables, newest → oldest
-        └─ planned (#5): a bloom filter first, so "definitely not here" skips the file with zero I/O
+        └─ bloom filter first (#5): "definitely not here" skips the table
 ```
 
-Reads traverse the hierarchy newest to oldest and stop at the first answer. Today each SSTable lookup is a binary search of its in-memory index and one read. Next, a Bloom filter per SSTable ([#5](https://github.com/Youdahe123/youdaheDB/issues/5)) will be consulted before any disk I/O — at roughly a 1% false-positive rate, that eliminates the large majority of unnecessary reads. Range scans use a merge iterator over a priority queue across all levels, yielding keys in sorted order.
+Reads traverse the hierarchy newest to oldest and stop at the first answer. Each SSTable carries a Bloom filter ([#5](https://github.com/Youdahe123/youdaheDB/issues/5)), 10 bits per key and about a 1% false-positive rate, checked before anything else; a key it rules out costs no index search and no I/O. Otherwise the lookup binary-searches the table's sparse index ([#6](https://github.com/Youdahe123/youdaheDB/issues/6)): records are grouped into ~4 KiB blocks and only each block's first key is kept in memory, so the search finds the one block that could hold the key, reads it in a single I/O and scans it. For 10,000 keys that index is 7.6 KB across 185 blocks, against 410 KB for one entry per key. Because the sparse index can't say a key is absent, the filter is what keeps a miss off disk. Range scans use a merge iterator over a priority queue across all levels, yielding keys in sorted order.
 
 ### Write-Ahead Log
 
@@ -302,7 +302,7 @@ header: [ magic "YDBWAL01" ][ salt: u32 ][ header_crc: u32 ]
 record: [ head_crc: u32 ][ key_len: u32 ][ val_len: u32 ][ body_crc: u32 ][ key ][ value ]
 ```
 
-`head_crc` covers the lengths and `body_crc`, and is checked before any length is trusted. `body_crc` covers the key and value. Both are CRC-32 seeded with the file's random salt, so a record copied into a value, or left over from an older file, can't pass the check. Keys are capped at 64 KiB and values at 4 MiB. SSTables use the same records behind a `YDBSST01` header.
+`head_crc` covers the lengths and `body_crc`, and is checked before any length is trusted. `body_crc` covers the key and value. Both are CRC-32 seeded with the file's random salt, so a record copied into a value, or left over from an older file, can't pass the check. Keys are capped at 64 KiB and values at 4 MiB. SSTables use the same records behind a `YDBSST02` header, followed by the index, the Bloom filter and a footer whose CRC covers both. Tables written before filters (`YDBSST01`) are still read, with every key treated as a maybe.
 
 A delete writes `u32::MAX` in the value-length slot as a tombstone sentinel, so replay can tell a deletion from a zero-length string.
 
@@ -338,7 +338,7 @@ In an LSM-tree, deleting data always makes the database bigger. It only gets sma
 
 ### Compaction
 
-As SSTables accumulate, every read miss searches more files and superseded values are never reclaimed. Today `compact()` merges every SSTable into one run, keeping the newest version of each key and dropping tombstones. Planned ([#10](https://github.com/Youdahe123/youdaheDB/issues/10), [#17](https://github.com/Youdahe123/youdaheDB/issues/17)): leveled compaction, which merges SSTables from Level N into the overlapping tables at Level N+1: duplicate keys resolve to their newest version, tombstones are garbage collected, and the output is written with fresh Bloom filters and indexes. Compaction will be rate-limited so background merging cannot starve foreground I/O.
+As SSTables accumulate, every read miss searches more files and superseded values are never reclaimed. Leveled compaction ([#10](https://github.com/Youdahe123/youdaheDB/issues/10)) runs after every flush. L0 holds flushed tables, which may overlap; L1 to L3 hold sorted runs whose tables never overlap, each level 10x the size target of the one above (10 MiB, 100 MiB, then the bottom). When L0 reaches 4 tables, all of it merges into the L1 tables it overlaps. When a deeper level is over target, the table that would drag the fewest bytes below with it merges into the next level, or simply moves down if nothing there overlaps it. Output is cut into ~2 MiB tables with fresh Bloom filters and indexes. A tombstone is dropped only when no deeper level could still hold the key. Each compaction reserves its output ids in the MANIFEST before writing, then commits with one edit, so a crash leaves exactly one of inputs or outputs live. A compaction that fails deletes its partial output and pauses automatic compaction until the database is reopened. `compact()` still squashes everything into the bottom level on demand. Today compaction runs inline, under the write lock, on the put that fills the memtable; planned ([#17](https://github.com/Youdahe123/youdaheDB/issues/17)): a background thread with rate limiting so merging cannot stall foreground writes.
 
 A tombstone may only be dropped once **no older run can still hold that key**. Drop it early and the delete is undone.
 
@@ -440,7 +440,7 @@ Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One c
 
 - **One client, so no batching shows up.** Every durable write costs about 3–4 ms on this disk, which is its flush time. youdaheDB fsyncs inside its write lock on every put. Redis with `appendfsync always` fsyncs once per event-loop pass, covering every client's writes in that pass, so with many clients Redis would pull ahead on writes. youdaheDB gets the same trick in #18 (group commit) and #70 (batch writes). Until then a single writer loads at about 270 writes/s.
 - **The read gap has two parts.** The loopback round trip is about 63 µs: that's Redis's read latency with no writes in the mix (the 100%-reads row) or with `everysec`. The rest, up to 242 µs, shows up only when fsyncs are frequent. It grows with the write share, so it is tied to Redis waiting on its fsyncs, not to lookup speed. youdaheDB runs embedded in the benchmark process and pays neither cost. The `always` rows' throughput gap comes from that. So this compares an embedded library with a server; a like-for-like comparison waits for youdaheDB's own server (#19).
-- **Everything here fits in memory.** 10,000 keys of 100 bytes never fill the 4 MiB memtable, so reads are an in-memory map lookup. With 1 KB values (10 MB, two flushes), reads that go to SSTables measured **96 µs p50 / 373 µs p99**, because each lookup opens the file. Block caching, bloom filters and a sparse index (#5, #6) are what fix that.
+- **Everything here fits in memory.** 10,000 keys of 100 bytes never fill the 4 MiB memtable, so reads are an in-memory map lookup. With 1 KB values (10 MB, two flushes), reads that go to SSTables measured **96 µs p50 / 373 µs p99**, because each lookup opens the file. Those numbers predate the sparse index and bloom filters (#5, #6), which change how many bytes a lookup reads but not the cost of opening the file; a block cache is what fixes that.
 - **Redis does things youdaheDB doesn't:** expiry, eviction, data types, replication, a network server. youdaheDB has none of those, and no compression.
 - **`everysec` is not a durability match.** It acknowledges before the fsync, so up to a second of acknowledged writes can be lost. It's in the table to show what fsync costs.
 - **Zipfian follows YCSB:** ranks drawn over YCSB's 10^10 item space, then hashed into the keyspace (`ScrambledZipfianGenerator`). Keys, operation choice and values come from separate seeded streams, so changing the value size or read ratio doesn't change which keys are touched.
@@ -452,7 +452,15 @@ Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One c
 | 100-byte values, no flush | 1.14x (WAL record and header overhead) | 2.28x: the WAL holds every overwrite until the next flush |
 | 1 KB values, 2 flushes | 1.73x during the run, 2.45x counting a final full compaction | 1.24x |
 
-Compaction merges everything into one run, so write amplification will grow with dataset size until leveled compaction (#10) bounds it.
+Compaction write amplification (flushed + compacted bytes per flushed byte; the WAL is the same for both and left out), leveled vs the old merge-everything policy (merge every 4 flushes), same workload, 100-byte values (`cargo test --release --lib measure_write_amp -- --ignored --nocapture`):
+
+| Workload | Full merge | Leveled |
+|---|---|---|
+| 1M puts over 100k keys (mostly overwrites, ~12 MB live) | 2.23x | 3.15x |
+| 1M new keys (~120 MB) | 7.24x | 6.26x |
+| 3M new keys (~360 MB) | 19.74x | 11.76x |
+
+The full merge rewrites the whole dataset every time, so its cost grows with the data; leveled is bounded by the level fan-out. On a small dataset that fits in a few flushes the full merge is cheaper, which is the trade leveled makes.
 
 ---
 
@@ -475,7 +483,10 @@ Compaction merges everything into one run, so write amplification will grow with
 | Benchmark harness — seeded workloads, latency percentiles, amplification, Redis comparison | ✅ built | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
 | MANIFEST — durable live-table set, atomic flush and compaction commits | ✅ built | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) |
 | WAL rotation — numbered segments, deleted after a flush commits | ✅ built | [#9](https://github.com/Youdahe123/youdaheDB/issues/9) |
-| Bloom filters, block index, leveled compaction, frozen memtable | 🔜 M1 | [#5](https://github.com/Youdahe123/youdaheDB/issues/5) [#6](https://github.com/Youdahe123/youdaheDB/issues/6) [#10](https://github.com/Youdahe123/youdaheDB/issues/10) [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
+| Bloom filters — one per SSTable, stable hash, checked before the index | ✅ built | [#5](https://github.com/Youdahe123/youdaheDB/issues/5) |
+| Sparse block index — one entry per ~4 KiB block, one read per lookup | ✅ built | [#6](https://github.com/Youdahe123/youdaheDB/issues/6) |
+| Leveled compaction — L0–L3, crash-safe id reservation, trivial moves | ✅ built | [#10](https://github.com/Youdahe123/youdaheDB/issues/10) |
+| Frozen memtable | 🔜 M1 | [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
 | Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
