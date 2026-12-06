@@ -185,6 +185,96 @@ a.cell:hover .go{color:var(--t0)}
 .mtrack i{display:block;height:100%;background:var(--st-good);transition:width .18s ease}
 .mbar .mono{font-size:11px;color:var(--t3);white-space:nowrap}
 
+
+/* ── lab ── */
+.badge{font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;padding:2px 6px;margin-left:8px;vertical-align:1px;text-transform:uppercase;border:1px solid}
+.badge.sim{color:var(--cat-1);border-color:var(--cat-1)}
+.badge.meas{color:var(--st-good);border-color:var(--st-good)}
+.ticker{margin-top:22px;font-size:12px;color:var(--t2);min-height:20px}
+.ticker .badge{margin:0 8px 0 0}
+.lab{border:1px solid var(--line)}
+.lab .eng-bar{border:0;border-bottom:1px solid var(--line-soft);flex-wrap:wrap}
+.lab-form{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line-soft);background:var(--fill)}
+.lab-form span{color:var(--st-good);font-size:12.5px}
+.lab-form input{flex:1;font-size:12.5px;padding:4px 0}
+.lab-grid{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line-soft)}
+.lab-col{padding:14px 16px;border-right:1px solid var(--line-soft);min-height:190px;min-width:0}
+.lab-col:last-child{border-right:0}
+.lab-item{border:1px solid var(--line-soft);padding:7px 9px;margin-top:8px;background:var(--bg)}
+.lab-item b{display:block;font-size:11.5px;color:var(--t0);font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.lab-item span{font-size:11px;color:var(--t2)}
+.lab-blocks{display:flex;gap:3px;margin-top:6px;flex-wrap:wrap}
+.lab-blocks em{font-style:normal;font-family:var(--mono);font-size:10px;padding:1px 5px;background:var(--fill-2);color:var(--t2)}
+.lab-edit{font-size:11px;color:var(--t1);padding:5px 0;border-bottom:1px dashed var(--line-soft)}
+.lab-note{font-size:11.5px;color:var(--t3);display:block;margin-top:8px}
+.lab-meter{height:3px;background:var(--fill-2);margin-top:10px}.lab-meter i{display:block;height:100%;background:var(--cat-1)}
+.lab-run{display:grid;grid-template-columns:1.4fr 1fr}
+.lab-trace{padding:14px 16px;border-right:1px solid var(--line-soft);min-height:230px}
+.lab-side{padding:14px 16px}
+.lab-cmd{font-size:12px;color:var(--t2);margin:8px 0 2px}
+.lab-res{font-size:13px;color:var(--t0);margin-bottom:8px;word-break:break-all}
+.lab-step{font-size:12.5px;color:var(--t1);padding:5px 0 5px 18px;position:relative;animation:labin .35s both}
+.lab-step i{position:absolute;left:0;top:11px;width:7px;height:7px;background:var(--t3)}
+.lab-step.disk i{background:var(--cat-2)} .lab-step.mem i{background:var(--cat-1)} .lab-step.ok i{background:var(--st-good)}
+.lab-step.commit i{background:var(--st-warn)} .lab-step.skip i{background:var(--t4)} .lab-step.log i{background:var(--cat-3)}
+.lab-step.skip{color:var(--t2)}
+@keyframes labin{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
+.lab-cost{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--line-soft);border:1px solid var(--line-soft);margin-top:8px}
+.lab-cost.wide{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-top:14px}
+.lab-cost div{background:var(--bg);padding:11px 12px}
+.lab-cost b{display:block;font-size:20px;color:var(--t0);font-weight:500;letter-spacing:-.02em}
+.lab-cost span{font-size:11.5px;color:var(--t2)}
+.cmp.mini{font-size:12px;margin-top:8px}.cmp.mini td,.cmp.mini th{padding:7px 8px}
+.cmp.mini th:nth-child(2),.cmp.mini td:nth-child(2){background:none}
+.cmp.mini th:nth-child(3),.cmp.mini td:nth-child(3){background:var(--fill-2)}
+.mtabs{display:flex;gap:0;border:1px solid var(--line);margin-bottom:22px;flex-wrap:wrap}
+.mtabs button{padding:10px 16px;font-size:12.5px;color:var(--t2);cursor:pointer;border-right:1px solid var(--line-soft)}
+.mtabs button.on{color:var(--t0);background:var(--fill-2)}
+.mpane h3{font-size:17px;color:var(--t0);margin:0 0 8px}
+.mctl.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:18px;margin:16px 0}
+.mctl.two label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--t2)}
+.mctl.two label b{font-family:var(--mono);color:var(--t0);font-weight:500}
+.mctl.two input:not([type=range]){border:1px solid var(--line);padding:7px 9px;font-size:13px}
+.bl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(13px,1fr));gap:3px;margin:8px 0}
+.bl-grid i{aspect-ratio:1;background:var(--fill-2)}
+.bl-grid i.on{background:var(--cat-1)} .bl-grid i.probe{outline:2px solid var(--st-warn);outline-offset:-1px}
+.sp-bars>div{display:grid;grid-template-columns:140px 1fr;align-items:center;gap:10px;margin:8px 0;font-size:12px;color:var(--t2)}
+.trk{height:10px;background:var(--fill);position:relative}
+.trk i{display:block;height:100%;background:var(--cat-1)} .trk i.base{background:var(--t4)}
+.rules{border:1px solid var(--line-soft);margin-top:14px}
+.rules div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:16px;padding:11px 14px;border-bottom:1px solid var(--line-soft);font-size:13px}
+.rules div:last-child{border-bottom:0}.rules b{font-weight:500;color:var(--t1)}.rules span{color:var(--t2)}
+.proofcard{margin-top:22px;border:1px solid var(--line);padding:16px 18px;background:var(--fill)}
+#crash-lab .eng-bar,#crash-lab .lab-run{border:1px solid var(--line)}
+#crash-lab .lab-run{border-top:0}
+.op.on{background:var(--fill-2);color:var(--t0)}
+.ig-legend{display:flex;gap:14px;align-items:center;font-size:11px;margin:10px 0;flex-wrap:wrap}
+.ig-legend span::before{content:"";display:inline-block;width:9px;height:9px;margin-right:6px;vertical-align:-1px}
+.ig-hex{display:flex;flex-wrap:wrap;gap:4px;padding:14px;border:1px solid var(--line)}
+.hx{width:34px;padding:7px 0;font-size:12px;cursor:pointer;border-bottom:3px solid;background:var(--fill)}
+.hx:hover{background:var(--fill-2)} .hx.flip{background:var(--st-crit);color:#fff}
+.headcrc{border-color:var(--st-warn)} .keylen,.vallen{border-color:var(--cat-1)} .bodycrc{border-color:var(--cat-2)} .key{border-color:var(--cat-3)} .value{border-color:var(--t3)}
+.ig-legend .headcrc::before{background:var(--st-warn)} .ig-legend .keylen::before,.ig-legend .vallen::before{background:var(--cat-1)}
+.ig-legend .bodycrc::before{background:var(--cat-2)} .ig-legend .key::before{background:var(--cat-3)} .ig-legend .value::before{background:var(--t3)}
+.ig-legend span{border:0}
+.ig-verdict{margin-top:10px;padding:12px 14px;font-size:13px;border-left:3px solid var(--st-good);background:var(--fill)}
+.ig-verdict.bad{border-left-color:var(--st-crit)} .ig-verdict b{color:var(--t0);font-weight:500}
+.dash-ctl{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:16px}
+.seg{display:flex;align-items:center;gap:0;flex-wrap:wrap}
+.seg .label{margin-right:10px}
+.seg button{padding:7px 12px;font-size:12px;border:1px solid var(--line);margin-left:-1px;color:var(--t2);cursor:pointer}
+.seg button.on{color:var(--t0);background:var(--fill-2)}
+.presets{margin-bottom:14px}
+.dash{display:grid;grid-template-columns:1.2fr 1fr;gap:24px;align-items:start}
+.dleg{display:flex;gap:16px;font-size:11px;color:var(--t2);margin-bottom:8px}
+.dleg span::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;vertical-align:-1px}
+.dleg .ydb::before{background:var(--cat-1)} .dleg .base::before{background:var(--t4)}
+.dbr{display:grid;grid-template-columns:80px 1fr;gap:4px 12px;margin-bottom:12px;font-size:12px;color:var(--t2)}
+.dbr .lbl{grid-row:span 2;align-self:center}
+.dbr .trk{height:14px} .dbr .trk i.ydb{background:var(--cat-1)}
+.dbr .trk em{position:absolute;right:0;top:-1px;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--t1);background:var(--bg);padding:0 6px;line-height:16px}
+.abox{color:inherit;transition:border-color .13s} a.abox:hover{border-color:var(--t3)}
+@media (max-width:900px){.lab-grid{grid-template-columns:1fr 1fr}.lab-run,.dash{grid-template-columns:1fr}.lab-trace{border-right:0;border-bottom:1px solid var(--line-soft)}}
 .uses{grid-template-columns:repeat(2,1fr)}
 @media (max-width:640px){.uses{grid-template-columns:1fr}}
 /* hero eyebrow */
@@ -322,6 +412,7 @@ a.cell:hover .go{color:var(--t0)}
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
       <a class="btn" href="docs.html">Docs</a>
     </div>
+    <div class="ticker mono"><span class="badge meas">Measured</span><span id="ticker"></span></div>
   </section>
 
   <!-- ── proof strip: facts, not logos ── -->
@@ -331,6 +422,48 @@ a.cell:hover .go{color:var(--t0)}
     <div class="pf"><b>100%</b><span>of records checksummed</span></div>
     <div class="pf"><b>0</b><span>servers to run</span></div>
     <div class="pf"><b>0</b><span>third-party dependencies</span></div>
+  </section>
+
+
+  <!-- ── THE LAB ── -->
+  <section class="sec" id="lab">
+    <div class="kicker">The lab <span class="badge sim">Simulated</span></div>
+    <h2>Run youdaheDB. Watch every byte it touches.</h2>
+    <p class="lede plain">Every action runs the engine's own rules in your browser: the same record format and
+      checksums, the same bloom filter hash, sparse blocks, manifest commits and log segments. Each step's cost
+      is counted exactly. Sizes are scaled down so you can watch a flush happen (6 entries, not 4 MiB);
+      timings come from the measured dashboard below, not this sandbox.</p>
+    <div class="lab">
+      <div class="eng-bar">
+        <span class="label">Try</span>
+        <button class="op" data-lab="write" title="Appends to the log, fsyncs, then updates memory">Write a key</button>
+        <button class="op" data-lab="readmem" title="Found in memory">Read a recent key</button>
+        <button class="op" data-lab="readdisk" title="Goes past memory to the data files">Read an old key</button>
+        <button class="op" data-lab="miss" title="The worst case for most engines">Read a missing key</button>
+        <button class="op" data-lab="del">Delete a key</button>
+        <button class="op" data-lab="fill" title="Writes until the memtable flushes">Fill memory</button>
+        <button class="op" data-lab="compact">Compact</button>
+        <button class="op" data-lab="crash">Pull the plug →</button>
+        <button class="op" data-lab="reset">Reset</button>
+      </div>
+      <form id="lab-form" class="lab-form"><span class="mono">youdahedb&gt;</span>
+        <input id="lab-in" class="mono" autocomplete="off" spellcheck="false" placeholder="put user:42 ada   ·   get user:42   ·   del user:42   ·   scan user:   ·   flush   ·   compact"></form>
+      <div class="lab-grid">
+        <div class="lab-col"><div class="label">Log segments</div><div id="lab-segs"></div></div>
+        <div class="lab-col"><div class="label">Memtable</div><div id="lab-mem"></div></div>
+        <div class="lab-col"><div class="label">Data files · blocks</div><div id="lab-ssts"></div></div>
+        <div class="lab-col"><div class="label">Manifest edits</div><div id="lab-man"></div></div>
+      </div>
+      <div class="lab-run">
+        <div class="lab-trace"><div class="label">What just happened</div><div id="lab-out"></div></div>
+        <div class="lab-side">
+          <div class="label">Cost of that action</div><div class="lab-cost" id="lab-cost"></div>
+          <div class="label" style="margin-top:16px">Same action, typical networked database</div>
+          <table class="cmp mini"><thead><tr><th></th><th>typical</th><th>youdaheDB</th></tr></thead><tbody id="lab-base"></tbody></table>
+          <p class="fine">Costs are counted from the algorithm, not estimated. Measured time is in the dashboard.</p>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- ── why an LSM ── -->
@@ -359,19 +492,19 @@ a.cell:hover .go{color:var(--t0)}
       <div class="arow"><div class="abox wide"><b>Engine</b><span>thread-safe handle · one process owns a data directory</span></div></div>
       <div class="aarrow">put / delete ↓ &nbsp;&nbsp;&nbsp; get / scan ↓</div>
       <div class="arow">
-        <div class="abox"><b>Write-ahead log</b><span>every write on disk before "done" · <span class="pill status designed">Next release</span> self-cleaning segments</span></div>
+        <a class="abox" href="#mechanisms" data-tab="mp-seg"><b>Write-ahead log</b><span>every write on disk before "done" · <span class="pill status designed">Next release</span> self-cleaning segments</span></a>
         <div class="abox"><b>Memtable</b><span>newest data in memory · first stop for reads</span></div>
       </div>
       <div class="aarrow">flushed to disk when memory fills ↓</div>
       <div class="arow">
         <div class="abox"><b>Data files</b><span>never edited in place · every record checksummed</span></div>
-        <div class="abox"><b>Bloom filter + sparse index</b><span><span class="pill status designed">Next release</span> skips files that can't hold your key · one small read per lookup</span></div>
-        <div class="abox"><b>Manifest</b><span><span class="pill status designed">Next release</span> a durable record of live files · atomic swaps</span></div>
+        <a class="abox" href="#mechanisms" data-tab="mp-bloom"><b>Bloom filter + sparse index</b><span><span class="pill status designed">Next release</span> skips files that can't hold your key · one small read per lookup</span></a>
+        <a class="abox" href="#mechanisms" data-tab="mp-man"><b>Manifest</b><span><span class="pill status designed">Next release</span> a durable record of live files · atomic swaps</span></a>
       </div>
       <div class="aarrow">compaction ↓ &nbsp;·&nbsp; next on the roadmap →</div>
       <div class="arow">
         <div class="abox"><b>Compaction</b><span>newest value wins · deleted data reclaimed</span></div>
-        <div class="abox planned"><b>Leveled compaction</b><span><span class="pill status designed">Designed</span>#10 · L0 → L3</span></div>
+        <a class="abox planned" href="#mechanisms" data-tab="mp-lev"><b>Leveled compaction</b><span><span class="pill status designed">Designed</span>#10 · L0 → L3</span></a>
         <div class="abox planned"><b>Network server + auth</b><span><span class="pill status designed">Designed</span>#19 · TCP, then Postgres wire</span></div>
       </div>
     </div>
@@ -447,6 +580,135 @@ a.cell:hover .go{color:var(--t0)}
     </div></details>
   </section>
 
+
+
+  <!-- ── MECHANISMS ── -->
+  <section class="sec" id="mechanisms">
+    <div class="kicker">Mechanisms <span class="badge sim">Simulated</span></div>
+    <h2>Exactly how it works</h2>
+    <p class="lede plain">The parameters below are the engine's real ones. Move them and watch the trade-offs.</p>
+    <div class="mtabs">
+      <button class="on" data-pane="mp-bloom">Bloom filter</button>
+      <button data-pane="mp-sparse">Sparse index</button>
+      <button data-pane="mp-man">Manifest</button>
+      <button data-pane="mp-seg">Log segments</button>
+      <button data-pane="mp-lev">Leveled compaction</button>
+    </div>
+
+    <div class="mpane" id="mp-bloom">
+      <h3>Rule a file out without reading it <span class="pill status designed">Next release</span></h3>
+      <p class="lede plain">Each data file carries a bit array. A key sets k bits at positions h1 + i·h2 mod m. A lookup
+        reads the file only if all k bits are set. No false negatives, ever: a key that is in the file always passes.
+        The hash is fixed and pinned by a test, so a filter written today answers the same way in every future process.</p>
+      <div class="mctl two">
+        <label><span>Key to look up</span><input id="bl-key" class="mono" value="user:42" spellcheck="false"></label>
+        <label><span>Bits per key</span><b id="bl-bpk-v"></b><input type="range" id="bl-bpk" min="4" max="16" value="10"></label>
+        <label><span>Keys in file</span><b id="bl-n-v"></b><input type="range" id="bl-n" min="8" max="64" value="32"></label>
+      </div>
+      <div class="bl-grid" id="bl-grid"></div>
+      <div class="lab-cost wide" id="bl-out"></div>
+      <p class="fine">The filter holds key0…keyN. Lit squares are set bits; outlined squares are this key's probes.
+        Same hash as the engine: FNV-1a with a splitmix64 finish, double hashing.</p>
+    </div>
+
+    <div class="mpane" id="mp-sparse" hidden>
+      <h3>One small read per lookup, at a fraction of the memory <span class="pill status designed">Next release</span></h3>
+      <p class="lede plain">Records are grouped into ~4 KiB blocks and only each block's first key stays in memory. A lookup
+        binary-searches those first keys, reads the one block that could hold the key, and scans it. The index grows
+        with your data volume, not your key count. Measured: 7.6 KB for 10,000 keys with ~50-byte values, against 410 KB with one entry per key. The sliders use the same block rule to estimate any size.</p>
+      <div class="mctl two">
+        <label><span>Keys</span><b id="sp-keys-v"></b><input type="range" id="sp-keys" min="3" max="8" step="0.1" value="4"></label>
+        <label><span>Value size</span><b id="sp-val-v"></b><input type="range" id="sp-val" min="16" max="4096" step="16" value="48"></label>
+      </div>
+      <div class="sp-bars"><div><span>sparse</span><div class="trk"><i id="sp-bar-s"></i></div></div><div><span>one entry per key</span><div class="trk"><i style="width:100%" class="base"></i></div></div></div>
+      <div class="lab-cost wide" id="sp-out"></div>
+    </div>
+
+    <div class="mpane" id="mp-man" hidden>
+      <h3>One durable answer to "which files are live?" <span class="pill status designed">Next release</span></h3>
+      <p class="lede plain">Every flush and compaction becomes real at a single instant: one fsynced append to the manifest,
+        like <code>add 7;next 8;log 5</code> or <code>add 9;del 6,7,8;next 10</code>. A crash before it leaves the old
+        state; a crash after it leaves the new one. Nothing in between can be observed.</p>
+      <div class="rules">
+        <div><b>Listed in the manifest</b><span>live</span></div>
+        <div><b>Unlisted, numbered below <code>next</code></b><span>left over from a committed compaction: deleted</span></div>
+        <div><b>Unlisted, at or above <code>next</code></b><span>an uncommitted flush or merge: adopted, because it can only be newer data</span></div>
+        <div><b>Unlisted, newer, unreadable</b><span>open refuses rather than run without it</span></div>
+      </div>
+      <p class="fine">Watch the manifest column in the Lab while you flush and compact.</p>
+    </div>
+
+    <div class="mpane" id="mp-seg" hidden>
+      <h3>A log that cleans up after itself <span class="pill status designed">Next release</span></h3>
+      <p class="lede plain">The log is a run of numbered segments that rotate at 1 MiB. A flush first starts a fresh segment,
+        then commits <code>log N</code> in its manifest edit, then deletes every segment older than N. Old log data
+        disappears only after the data file that replaces it is committed. Nothing is truncated in place, and only the
+        newest segment can end in a torn write.</p>
+      <p class="fine">Watch the log segments column in the Lab: write past 4 records to rotate, then fill memory to flush.</p>
+    </div>
+
+    <div class="mpane" id="mp-lev" hidden>
+      <h3>Rewrite less as data grows <span class="pill status designed">Designed</span></h3>
+      <p class="lede plain">Today youdaheDB merges every data file in one pass: simple, and it drops every tombstone, but it
+        rewrites everything each time. Leveled compaction (#10) merges a file only into the overlapping files one level
+        down. This is a roadmap estimate, not a measurement.</p>
+      <div class="mctl two"><label><span>Flushes of 4 MiB</span><b id="lv-data-v"></b><input type="range" id="lv-data" min="4" max="2000" step="4" value="400"></label></div>
+      <div class="lab-cost wide" id="lv-out"></div>
+    </div>
+  </section>
+
+  <!-- ── CRASH LAB ── -->
+  <section class="sec" id="crash-lab">
+    <div class="kicker">Crash lab</div>
+    <h2>Pull the plug anywhere. Count what's lost.</h2>
+    <p class="lede plain">Pick the instant the power goes out. <span class="badge sim">Simulated</span></p>
+    <div class="eng-bar"><span class="label">Kill at</span><span id="crash-pts" style="display:contents"></span></div>
+    <div class="lab-run">
+      <div class="lab-trace"><div class="label">Recovery, step by step</div><div id="crash-steps"></div></div>
+      <div class="lab-side"><div class="label">Acknowledged writes lost</div>
+        <table class="cmp mini"><tbody id="crash-res"></tbody></table>
+        <p class="fine">The fsync-once-per-second figure is a documented property of that configuration, not our measurement.</p></div>
+    </div>
+    <div class="proofcard"><div class="label">The proof <span class="badge meas">Measured</span></div>
+      <div class="lab-cost wide" id="crash-measured"></div>
+      <p class="fine" id="crash-src"></p></div>
+  </section>
+
+  <!-- ── INTEGRITY LAB ── -->
+  <section class="sec" id="integrity">
+    <div class="kicker">Integrity lab</div>
+    <h2>Damaged data is caught, never served</h2>
+    <p class="lede plain">This is a real youdaheDB record for <code>user:42 = ada</code>, encoded exactly as on disk: two
+      CRC-32s, both salted with the file's random salt. Click any byte to flip a bit. <span class="badge sim">Simulated</span></p>
+    <div class="ig-legend mono"><span class="headcrc">head_crc</span><span class="keylen">key_len</span><span class="vallen">val_len</span><span class="bodycrc">body_crc</span><span class="key">key</span><span class="value">value</span>
+      <button class="op" id="ig-reset">Restore</button></div>
+    <div class="ig-hex mono" id="ig-hex"></div>
+    <div class="ig-verdict" id="ig-verdict"></div>
+    <p class="fine">Lengths are checked against head_crc before they are trusted, so a damaged length can't cause a giant
+      read or skip over data.</p>
+    <div class="proofcard"><div class="label">The proof <span class="badge meas">Measured</span></div>
+      <div class="lab-cost wide" id="ig-measured"></div>
+      <p class="fine">From the test suite: every byte of a WAL segment flipped with masks 0x01 and 0xFF, each corrupted file
+        opened once. Every open was refused and no file was modified.</p></div>
+  </section>
+
+  <!-- ── PERFORMANCE DASHBOARD ── -->
+  <section class="sec" id="dashboard">
+    <div class="kicker">Performance <span class="badge meas">Measured</span></div>
+    <h2>Median and tail, measured</h2>
+    <p class="lede plain">The only configuration here that is durable on every write <b>and</b> reads in microseconds is youdaheDB.</p>
+    <div class="dash-ctl">
+      <div class="seg" id="db-wl"><span class="label">Workload</span><button class="on" data-wl="zipf95">95% reads · zipfian</button><button data-wl="unif50">50% reads · uniform</button></div>
+      <div class="seg" id="db-base"><span class="label">Compare with</span><button class="on" data-base="always">Networked server, fsync every write</button><button data-base="everysec">…, fsync once per second</button></div>
+    </div>
+    <div class="dash">
+      <div class="dbars"><div class="dleg mono"><span class="ydb">youdaheDB</span><span class="base">baseline</span></div><div id="db-bars"></div></div>
+      <table class="cmp" id="db-table"></table>
+    </div>
+    <p class="fine"><span id="db-note"></span> youdaheDB runs inside your app and the baseline over the network, so much of the
+      read gap is the network hop youdaheDB skips. Measured on the next-release build. Reproduce with
+      <code>cargo run --release --bin bench</code>.</p>
+  </section>
 
   <!-- ── AI-native serving path · DESIGN, NOT BUILT ── -->
   <section class="sec ai-intro">
@@ -562,6 +824,9 @@ a.cell:hover .go{color:var(--t0)}
       These are <b>sums based on your numbers, not measurements</b> — nothing here has been
       benchmarked yet.</p>
 
+    <div class="seg presets" id="mp"><span class="label">Scenario</span>
+      <button data-p="dash">Same as dashboard: <span id="mp-label">95% reads · zipfian</span></button>
+      <button data-p="readheavy">Read-heavy app</button><button data-p="writelog">Write-heavy log</button><button class="on" data-p="ai">AI retrieval batch</button></div>
     <div class="mbox" id="model">
       <div class="mctl">
         <label><span>Corpus</span><b id="m-docs-v"></b>
@@ -778,6 +1043,9 @@ db.delete(<span class="s">"user:1"</span>)?;
 
 <script src="tracer.js?v=20260920"></script>
 <script src="home.js?v=20261206"></script>
+<script src="crash-results.js?v=20261206"></script>
+<script src="lab.js?v=20261206"></script>
+<script>document.querySelectorAll('a.abox[data-tab]').forEach(function(a){a.addEventListener('click',function(){var b=document.querySelector('.mtabs button[data-pane="'+a.dataset.tab+'"]');if(b)b.click();});});</script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=20260920"></script>
