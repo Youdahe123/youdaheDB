@@ -742,24 +742,49 @@ mod tests {
         (t, path)
     }
 
-    // a miss the filter rules out never opens the file: with the file gone,
-    // most absent keys still answer NotFound instead of an io error
+    // Interior odd keys fall inside real candidate blocks, so with the backing
+    // file removed only the Bloom filter prevents a block read; disabling it
+    // forces the same lookup to try opening the file.
     #[test]
-    fn bloom_answers_most_misses_without_touching_disk() {
-        let keys: Vec<String> = (0..1000).map(|i| format!("key{i:04}")).collect();
-        let entries: Vec<(&str, Option<&str>)> =
-            keys.iter().map(|k| (k.as_str(), Some("v"))).collect();
-        let (t, path) = table_of("bloom_skip", &entries);
-        let t = SSTable::open(t.path()).unwrap(); // the filter survives a reopen
-        fs::remove_file(&path).unwrap();
-        let answered = (0..1000)
-            .filter(|i| matches!(t.get(&format!("absent{i}")), Ok(Lookup::NotFound)))
-            .count();
+    fn bloom_rejection_skips_the_candidate_block_read() {
+        let rows = numbered(1_000);
+        let written = write_numbered("bloom_skip_block", &rows);
+        let mut table = SSTable::open(written.path()).unwrap();
+        assert!(table.index.len() > 1, "expected multiple sparse blocks");
         assert!(
-            answered > 950,
-            "only {answered} of 1000 misses skipped disk"
+            rows.iter().all(|(k, _)| table.may_contain(k)),
+            "no false negatives"
         );
-        assert!(keys.iter().all(|k| t.may_contain(k)), "no false negatives");
+
+        // Stored keys are even, so each interior odd key maps to a candidate block.
+        let misses: Vec<String> = (0..rows.len() - 1)
+            .map(|i| format!("key{:06}", i * 2 + 1))
+            .collect();
+        let rejected: Vec<&str> = misses
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !table.may_contain(key))
+            .collect();
+        assert!(
+            rejected.len() > 950,
+            "only {} of {} misses rejected by Bloom filter",
+            rejected.len(),
+            misses.len()
+        );
+
+        fs::remove_file(table.path()).unwrap();
+        for key in &rejected {
+            assert!(
+                matches!(table.get(key), Ok(Lookup::NotFound)),
+                "Bloom rejection should avoid opening the SSTable for {key}"
+            );
+        }
+
+        table.filter = None;
+        assert!(
+            matches!(table.get(rejected[0]), Err(err) if err.kind() == io::ErrorKind::NotFound),
+            "the same lookup should need the SSTable file with the filter disabled"
+        );
     }
 
     // a tombstone has to pass the filter, or the value it deletes comes back
