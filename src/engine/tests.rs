@@ -692,3 +692,92 @@ fn qa_lvl_engine_put_loop_triggers_auto_compaction() {
     let db = dir.open();
     check(&db);
 }
+
+// #12: one memtable fill flushes once, however many writers pile up behind it,
+// and every acknowledged write is readable while flushes run
+#[test]
+fn concurrent_writers_flush_full_tables_and_readers_never_miss_an_acked_write() {
+    let dir = TestDir::new();
+    let db = dir.open();
+    let capacity = 16 * 1024;
+    db.write().unwrap().set_memtable_capacity(capacity);
+    let threads = 8;
+    let per_thread = 300;
+    let acked: Arc<Vec<AtomicU64>> = Arc::new((0..threads).map(|_| AtomicU64::new(0)).collect());
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let reader = {
+        let (db, acked, done) = (db.clone(), Arc::clone(&acked), Arc::clone(&done));
+        thread::spawn(move || {
+            let mut checks = 0u64;
+            while !done.load(Ordering::Acquire) {
+                for t in 0..threads {
+                    let n = acked[t].load(Ordering::Acquire);
+                    if n > 0 {
+                        let k = format!("t{t}:{:05}", n - 1);
+                        assert!(db.get(&k).unwrap().is_some(), "acked {k} not readable");
+                        checks += 1;
+                    }
+                }
+            }
+            checks
+        })
+    };
+    let writers: Vec<_> = (0..threads)
+        .map(|t| {
+            let (db, acked) = (db.clone(), Arc::clone(&acked));
+            thread::spawn(move || {
+                for i in 0..per_thread {
+                    db.put(&format!("t{t}:{i:05}"), &"v".repeat(40)).unwrap();
+                    acked[t].store(i as u64 + 1, Ordering::Release);
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    done.store(true, Ordering::Release);
+    assert!(reader.join().unwrap() > 0);
+
+    let s = db.stats().unwrap();
+    assert!(
+        s.flushes >= 3,
+        "expected several flushes, got {}",
+        s.flushes
+    );
+    // no tiny tables from writers queued behind a flush: each holds at least
+    // most of a full memtable
+    let avg = s.flush_bytes / s.flushes;
+    assert!(
+        avg as usize >= capacity / 2,
+        "average flushed table {avg} bytes"
+    );
+    let check = |db: &Engine| {
+        for t in 0..threads {
+            for i in 0..per_thread {
+                assert!(db.get(&format!("t{t}:{i:05}")).unwrap().is_some());
+            }
+        }
+    };
+    check(&db);
+    drop(db);
+    check(&dir.open());
+}
+
+#[test]
+fn a_panic_while_flushing_does_not_wedge_the_engine() {
+    let dir = TestDir::new();
+    let db = dir.open();
+    let poisoner = db.clone();
+    let _ = thread::spawn(move || {
+        let _g = poisoner.flush_guard();
+        panic!("simulated panic mid-flush");
+    })
+    .join();
+    assert!(db.flush_lock.is_poisoned());
+    db.put("k", "v").unwrap();
+    db.flush().unwrap();
+    db.compact().unwrap();
+    assert_eq!(db.get("k").unwrap(), Some("v".into()));
+}

@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::manifest::{self, Edit, Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::memtable::{Lookup, MemTable};
@@ -94,6 +95,31 @@ impl Options {
                     .saturating_mul(self.level_multiplier.saturating_pow(l as u32 - 1)),
             ),
         }
+    }
+}
+
+/// A memtable that has stopped taking writes and is waiting to be written out
+/// (#12). Everything in it is in WAL segments older than `log`.
+struct Frozen {
+    mem: Arc<MemTable>,
+    log: u64,
+}
+
+/// One flush, split so the slow part (writing the file) can run without the
+/// engine's lock: `begin_flush` under the lock, `write` without it,
+/// `finish_flush` under it again.
+pub(crate) struct FlushJob {
+    id: u64,
+    path: PathBuf,
+    mem: Arc<MemTable>,
+    log: u64,
+}
+
+impl FlushJob {
+    /// Writes the frozen memtable to its table file. Needs no lock: the
+    /// frozen memtable is never modified again.
+    pub(crate) fn write(&self) -> io::Result<SSTable> {
+        SSTable::flush_from_memtable(&self.mem, &self.path)
     }
 }
 
@@ -208,6 +234,13 @@ pub struct LsmTree {
     retired_wal_bytes: u64,
     manifest: Manifest,
     memtable: MemTable,
+    // at most one: flushes run one at a time (#12)
+    frozen: Option<Frozen>,
+    // set when a flush fails; cleared by the next one that commits. While it
+    // is set, writes are refused once the memtable is full again, rather than
+    // growing memory without bound (RocksDB stops writes on a background
+    // error the same way).
+    flush_error: Option<String>,
     // levels[0] is L0, newest id first (its tables may overlap); levels[1..]
     // are L1..L3, each sorted by smallest key with no two tables overlapping.
     // Version order is "memtable, then L0 newest first, then L1, L2, L3", never
@@ -426,6 +459,8 @@ impl LsmTree {
             stats: Stats::default(),
             dir,
             memtable,
+            frozen: None,
+            flush_error: None,
             levels,
             opts: Options {
                 l0_trigger: opts.l0_trigger.max(1),
@@ -468,30 +503,77 @@ impl LsmTree {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn put(&mut self, key: &str, value: &str) -> io::Result<()> {
-        self.rotate_if_full()?;
-        self.wal.put(key, value)?;
-        self.stats.logical_bytes += (key.len() + value.len()) as u64;
-        self.memtable.put(key.to_string(), value.to_string());
+        self.put_no_flush(key, value)?;
         self.flush_if_full()
     }
 
     // tombstones are writes too, so this can fill the memtable as well
+    #[cfg(test)]
     pub fn delete(&mut self, key: &str) -> io::Result<()> {
+        self.delete_no_flush(key)?;
+        self.flush_if_full()
+    }
+
+    /// A durable put that leaves flushing to the caller (the engine flushes
+    /// without holding its lock, #12).
+    pub(crate) fn put_no_flush(&mut self, key: &str, value: &str) -> io::Result<()> {
+        self.refuse_if_stalled()?;
+        self.rotate_if_full()?;
+        self.wal.put(key, value)?;
+        self.stats.logical_bytes += (key.len() + value.len()) as u64;
+        self.memtable.put(key.to_string(), value.to_string());
+        Ok(())
+    }
+
+    pub(crate) fn delete_no_flush(&mut self, key: &str) -> io::Result<()> {
+        self.refuse_if_stalled()?;
         self.rotate_if_full()?;
         self.wal.delete(key)?;
         self.stats.logical_bytes += key.len() as u64;
         self.memtable.delete(key);
-        self.flush_if_full()
+        Ok(())
+    }
+
+    // a flush failed and the memtable has filled again: refuse the write
+    // rather than grow memory without bound. A successful flush() clears it.
+    fn refuse_if_stalled(&self) -> io::Result<()> {
+        match &self.flush_error {
+            Some(e) if self.memtable.is_full() => Err(io::Error::other(format!(
+                "writes stopped: an earlier flush failed ({e}); flush or reopen to retry"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Shrinks the memtable's size limit so tests cross flushes quickly.
+    #[cfg(test)]
+    pub(crate) fn set_memtable_capacity(&mut self, bytes: usize) {
+        let mut fresh = MemTable::with_capacity(bytes);
+        for (k, v) in self.memtable.iter() {
+            match v {
+                Some(v) => fresh.put(k.clone(), v.clone()),
+                None => fresh.delete(k),
+            }
+        }
+        self.memtable = fresh;
+    }
+
+    pub(crate) fn memtable_full(&self) -> bool {
+        self.memtable.is_full()
     }
 
     // Deleted has to stop the search. Falling through to an older layer that
     // still holds the key brings the deleted value back.
     pub fn get(&self, key: &str) -> io::Result<Option<String>> {
-        match self.memtable.get(key) {
-            Lookup::Found(value) => return Ok(Some(value)),
-            Lookup::Deleted => return Ok(None),
-            Lookup::NotFound => {}
+        let frozen = self.frozen.iter().map(|f| &*f.mem);
+        for mem in std::iter::once(&self.memtable).chain(frozen) {
+            match mem.get(key) {
+                Lookup::Found(value) => return Ok(Some(value)),
+                Lookup::Deleted => return Ok(None),
+                Lookup::NotFound => {}
+            }
         }
 
         // L0 tables may overlap: every one, newest first. Below that at most
@@ -522,6 +604,9 @@ impl LsmTree {
     pub(crate) fn scan_merge(&self) -> io::Result<MergeIter<'_>> {
         let mut sources: Vec<EntryIter> = Vec::with_capacity(self.sstable_count() + 1);
         sources.push(memtable_source(&self.memtable));
+        if let Some(f) = &self.frozen {
+            sources.push(memtable_source(&f.mem));
+        }
         for table in self.tables() {
             sources.push(Box::new(table.sst.iter_entries()?));
         }
@@ -529,41 +614,113 @@ impl LsmTree {
     }
 
     /// Writes the memtable out as a new SSTable, then drops the log segments
-    /// it covered.
+    /// it covered. Everything inline, for single-threaded use and tests; the
+    /// engine runs the same three steps with the file write outside its lock
+    /// (#12).
+    #[cfg(test)]
     pub fn flush(&mut self) -> io::Result<()> {
-        if self.memtable.is_empty() {
-            return Ok(());
+        // at most twice: a frozen memtable left by a failed flush, then the
+        // active one
+        while let Some(job) = self.begin_flush(true)? {
+            let written = job.write();
+            self.finish_flush(job, written)?;
         }
+        Ok(())
+    }
 
+    /// Step 1, under the lock and fast: freeze the memtable and start a fresh
+    /// one. Returns the job, or None if there is nothing to flush. Without
+    /// `force`, only a full memtable is flushed (a thread that queued behind
+    /// another flush must not write out a nearly empty table), and a frozen
+    /// memtable left by a failed flush is not retried on every write.
+    pub(crate) fn begin_flush(&mut self, force: bool) -> io::Result<Option<FlushJob>> {
+        if self.frozen.is_some() {
+            if !force && self.flush_error.is_some() {
+                return Ok(None);
+            }
+        } else {
+            if self.memtable.is_empty() || (!force && !self.memtable.is_full()) {
+                return Ok(None);
+            }
+            // A fresh segment first, so `log` can name it: everything older
+            // is in the frozen memtable. Puts that rotate during the write
+            // only move past it.
+            self.rotate_wal()?;
+            let fresh = self.memtable.empty_like();
+            let mem = Arc::new(std::mem::replace(&mut self.memtable, fresh));
+            self.frozen = Some(Frozen {
+                mem,
+                log: self.wal_seq,
+            });
+        }
+        let frozen = self.frozen.as_ref().expect("frozen set above");
         let id = self.next_id;
-        let path = self.dir.join(sst_name(id));
-        let sstable = SSTable::flush_from_memtable(&self.memtable, &path)?;
         self.next_id += 1;
+        Ok(Some(FlushJob {
+            id,
+            path: self.dir.join(sst_name(id)),
+            mem: Arc::clone(&frozen.mem),
+            log: frozen.log,
+        }))
+    }
 
-        // A fresh segment first, so `log` can name it: everything older is in
-        // this table. If the commit then fails, the old segments stay live and
-        // the new one simply replays after them.
-        self.rotate_wal()?;
-
-        // the manifest edit is the commit: a crash before it leaves a table
-        // that startup adopts, with the data also still in the wal
-        self.manifest.append(&Edit {
-            add: vec![(id, 0)],
-            del: vec![],
-            next: self.next_id,
-            log: Some(self.wal_seq),
-            rsv: None,
-        })?;
+    /// Step 3, under the lock: commit the written table, then drop the frozen
+    /// memtable and the log segments it came from. On any failure the frozen
+    /// memtable stays (its data is still in the wal), the job's file is
+    /// deleted so retries can't pile up orphans, and writes stop once the new
+    /// memtable fills.
+    pub(crate) fn finish_flush(
+        &mut self,
+        job: FlushJob,
+        written: io::Result<SSTable>,
+    ) -> io::Result<()> {
+        let committed = written.and_then(|sstable| {
+            // the manifest edit is the commit: a crash before it leaves a
+            // table that startup adopts, with the data also still in the wal
+            self.manifest.append(&Edit {
+                add: vec![(job.id, 0)],
+                del: vec![],
+                next: self.next_id,
+                log: Some(job.log),
+                rsv: None,
+            })?;
+            Ok(sstable)
+        });
+        let sstable = match committed {
+            Ok(sstable) => sstable,
+            Err(e) => {
+                // If the append got as far as writing (the handle is now
+                // poisoned), its record may be on disk and reopen may list
+                // this table: keep the file. Otherwise nothing refers to it.
+                let mut tmp = job.path.clone().into_os_string();
+                tmp.push(TMP_SUFFIX);
+                let _ = fs::remove_file(PathBuf::from(tmp));
+                if !self.manifest.is_poisoned() {
+                    let _ = fs::remove_file(&job.path);
+                }
+                self.flush_error = Some(e.to_string());
+                return Err(e);
+            }
+        };
+        self.flush_error = None;
+        self.frozen = None;
         self.stats.flushes += 1;
         self.stats.flush_bytes += sstable.file_len();
-        self.levels[0].insert(0, Table { id, sst: sstable });
-        self.memtable.clear();
+        self.levels[0].insert(
+            0,
+            Table {
+                id: job.id,
+                sst: sstable,
+            },
+        );
 
-        // Committed: the older segments are obsolete. Deleted, never
-        // truncated in place; one that fails to delete is cleaned up at open.
+        // Committed: segments older than the frozen memtable's are obsolete.
+        // Newer ones hold writes made since, even if a put rotated meanwhile.
+        // Deleted, never truncated in place; one that fails to delete is
+        // cleaned up at open.
         for entry in fs::read_dir(&self.dir)? {
             let path = entry?.path();
-            let old = segment_seq(&path).is_some_and(|seq| seq < self.wal_seq)
+            let old = segment_seq(&path).is_some_and(|seq| seq < job.log)
                 || path.file_name().is_some_and(|n| n == LEGACY_WAL);
             if old {
                 if let Err(e) = fs::remove_file(&path) {
@@ -873,6 +1030,7 @@ impl LsmTree {
         }
     }
 
+    #[cfg(test)]
     fn flush_if_full(&mut self) -> io::Result<()> {
         if self.memtable.is_full() {
             self.flush()?;
@@ -1294,6 +1452,148 @@ mod tests {
             let leveled = compaction_write_amp(true, puts, keys, 20_000);
             println!("{puts} puts over {keys} keys: full merge {full:.2}x, leveled {leveled:.2}x");
         }
+    }
+
+    #[test]
+    fn reads_see_active_then_frozen_then_tables_during_a_flush() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "1").unwrap();
+        db.put("b", "1").unwrap();
+        db.flush().unwrap(); // L0: a=1 b=1
+        db.put("a", "2").unwrap();
+        db.delete("b").unwrap();
+        db.put("c", "2").unwrap();
+        let job = db
+            .begin_flush(true)
+            .unwrap()
+            .expect("memtable is non-empty");
+        assert!(db.memtable.is_empty() && db.frozen.is_some());
+        // writes keep landing in the fresh memtable mid-flush
+        db.put("a", "3").unwrap_or_else(|e| panic!("{e}"));
+        db.delete("c").unwrap();
+        db.put("b", "3").unwrap();
+        let check = |db: &LsmTree| {
+            assert_eq!(db.get("a").unwrap(), Some("3".into()));
+            assert_eq!(db.get("b").unwrap(), Some("3".into()));
+            assert_eq!(db.get("c").unwrap(), None);
+            let scanned: Vec<_> = db
+                .scan_merge()
+                .unwrap()
+                .live()
+                .map(|e| e.unwrap())
+                .collect();
+            assert_eq!(
+                scanned,
+                vec![("a".into(), "3".into()), ("b".into(), "3".into())]
+            );
+        };
+        check(&db);
+        // frozen shadows L0: the delete of b in the frozen table hides b=1
+        assert!(matches!(
+            db.frozen.as_ref().unwrap().mem.get("b"),
+            Lookup::Deleted
+        ));
+        let written = job.write();
+        check(&db);
+        db.finish_flush(job, written).unwrap();
+        assert!(db.frozen.is_none());
+        check(&db);
+        drop(db);
+        let db = open(&dir);
+        check(&db);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn begin_flush_without_force_only_takes_a_full_memtable() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "1").unwrap();
+        assert!(db.begin_flush(false).unwrap().is_none());
+        assert!(db.frozen.is_none());
+        db.memtable = MemTable::with_capacity(1);
+        db.memtable.put("a".into(), "1".into());
+        assert!(db.begin_flush(false).unwrap().is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn crash_between_freeze_and_commit_loses_nothing() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "frozen").unwrap();
+        let job = db.begin_flush(true).unwrap().unwrap();
+        db.put("b", "active").unwrap();
+        job.write().unwrap(); // the file lands, the commit never does
+        drop(db);
+        let db = open(&dir);
+        assert_eq!(db.get("a").unwrap(), Some("frozen".into()));
+        assert_eq!(db.get("b").unwrap(), Some("active".into()));
+        qa_assert_no_stray(&dir, &db, "after crash");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_flush_keeps_the_data_stops_writes_when_full_and_recovers() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.memtable = MemTable::with_capacity(64);
+        db.put_no_flush("a", "1").unwrap();
+        let job = db.begin_flush(true).unwrap().unwrap();
+        let path = job.path.clone();
+        let written = job.write();
+        assert!(path.exists());
+        let err = db.finish_flush(job, written.and(Err(io::Error::other("disk full"))));
+        assert!(err.is_err());
+        assert!(!path.exists(), "the failed job's table must be deleted");
+        assert!(db.frozen.is_some());
+        assert_eq!(db.get("a").unwrap(), Some("1".into()));
+        // not retried on every write
+        assert!(db.begin_flush(false).unwrap().is_none());
+        // writes continue until the new memtable fills, then stop
+        db.put_no_flush("b", &"x".repeat(80)).unwrap();
+        assert!(db.memtable_full());
+        let refused = db.put_no_flush("c", "1").unwrap_err();
+        assert!(refused.to_string().contains("writes stopped"), "{refused}");
+        // an explicit flush retries: frozen first, then the active memtable
+        db.flush().unwrap();
+        assert!(db.frozen.is_none() && db.memtable.is_empty() && db.flush_error.is_none());
+        db.put_no_flush("c", "1").unwrap();
+        for (k, v) in [("a", "1"), ("c", "1")] {
+            assert_eq!(db.get(k).unwrap(), Some(v.into()));
+        }
+        drop(db);
+        let db = open(&dir);
+        assert_eq!(db.get("b").unwrap(), Some("x".repeat(80)));
+        qa_assert_no_stray(&dir, &db, "after retry");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn commit_deletes_only_segments_older_than_the_frozen_memtable() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("a", "1").unwrap();
+        let job = db.begin_flush(true).unwrap().unwrap();
+        let log = job.log;
+        db.put("b", "1").unwrap();
+        db.rotate_wal().unwrap(); // as a put during the write would
+        db.put("c", "1").unwrap();
+        let written = job.write();
+        db.finish_flush(job, written).unwrap();
+        let mut segs: Vec<u64> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| segment_seq(&e.unwrap().path()))
+            .collect();
+        segs.sort();
+        assert_eq!(segs, vec![log, log + 1]);
+        drop(db);
+        let db = open(&dir);
+        for k in ["a", "b", "c"] {
+            assert_eq!(db.get(k).unwrap(), Some("1".into()), "{k}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

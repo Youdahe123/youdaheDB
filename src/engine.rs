@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::lsm::{LsmTree, Stats};
 
@@ -10,12 +10,18 @@ use crate::lsm::{LsmTree, Stats};
 #[derive(Clone)]
 pub struct Engine {
     inner: Arc<RwLock<LsmTree>>,
+    // One flush at a time (#12), so tables commit in the order their
+    // memtables froze, and a manual compaction can't reserve table ids past a
+    // flush that is still writing. Always taken before `inner`, never after.
+    flush_lock: Arc<Mutex<()>>,
 }
 
 /// A consistent read view that streams entries without collecting the dataset.
 ///
 /// Holds a read lock until dropped, including after an iterator is exhausted.
-/// Keep its scope short: writers wait for this guard. Do not call other Engine
+/// Keep its scope short: writers wait for this guard, and so does the commit
+/// at the end of a flush, so a long scan can stall writers once the next
+/// memtable fills. Do not call other Engine
 /// methods while holding it (even a recursive read can deadlock behind a queued
 /// writer on some platforms). Use `iter()` to read this view instead.
 #[must_use = "a scan guard holds a read lock until dropped"]
@@ -53,7 +59,45 @@ impl Engine {
     pub fn open(dir: &str) -> io::Result<Self> {
         Ok(Self {
             inner: Arc::new(RwLock::new(LsmTree::open(dir)?)),
+            flush_lock: Arc::new(Mutex::new(())),
         })
+    }
+
+    // a panic mid-flush leaves nothing inconsistent behind the lock (the
+    // frozen memtable stays and is retried), so poisoning is ignored
+    fn flush_guard(&self) -> MutexGuard<'_, ()> {
+        self.flush_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Flushes without holding the write lock while the table file is written:
+    // other threads keep reading, and writing into the fresh memtable, until
+    // the short commit at the end (#12). Without `force`, only a full
+    // memtable is flushed.
+    fn flush_unlocked(&self, force: bool) -> io::Result<()> {
+        let _flushing = self.flush_guard();
+        loop {
+            let Some(job) = self.write()?.begin_flush(force)? else {
+                return Ok(());
+            };
+            let written = job.write();
+            let mut db = self.write()?;
+            db.finish_flush(job, written)?;
+            db.auto_compact();
+            if !force {
+                return Ok(());
+            }
+        }
+    }
+
+    // the write is durable before this runs, so a failed flush is logged, not
+    // returned: the data is safe in the wal, and writes stop with an error
+    // once the next memtable fills too
+    fn flush_if_full(&self, full: bool) {
+        if full {
+            if let Err(e) = self.flush_unlocked(false) {
+                eprintln!("flush failed, will retry on the next flush or reopen: {e}");
+            }
+        }
     }
 
     fn read(&self) -> io::Result<RwLockReadGuard<'_, LsmTree>> {
@@ -85,15 +129,29 @@ impl Engine {
         self.read()?.get(key)
     }
 
-    /// Writes durably before returning. Holds the write lock through any flush.
+    /// Writes durably before returning. If this write fills the memtable, this
+    /// call also flushes it, but without blocking other readers and writers
+    /// while the table file is written (#12).
     /// An I/O error does not guarantee that the write was rolled back.
     pub fn put(&self, key: &str, value: &str) -> io::Result<()> {
-        self.write()?.put(key, value)
+        let full = {
+            let mut db = self.write()?;
+            db.put_no_flush(key, value)?;
+            db.memtable_full()
+        };
+        self.flush_if_full(full);
+        Ok(())
     }
 
     /// Records a durable deletion, hiding any older value.
     pub fn delete(&self, key: &str) -> io::Result<()> {
-        self.write()?.delete(key)
+        let full = {
+            let mut db = self.write()?;
+            db.delete_no_flush(key)?;
+            db.memtable_full()
+        };
+        self.flush_if_full(full);
+        Ok(())
     }
 
     /// Locks a consistent view of all live entries for streaming.
@@ -169,20 +227,17 @@ impl Engine {
         })
     }
 
-    /// Flushes the current memtable while excluding other operations.
-    /// Flushes the memtable, then runs leveled compaction (#10) if a level is
-    /// over target.
+    /// Flushes the memtable (and retries one a failed flush left frozen), then
+    /// runs leveled compaction (#10) if a level is over target.
     pub fn flush(&self) -> io::Result<()> {
-        let mut db = self.write()?;
-        db.flush()?;
-        db.auto_compact();
-        Ok(())
+        self.flush_unlocked(true)
     }
 
     /// Merges every disk table into the bottom level, holding the write lock
     /// throughout. Reads and writes wait for the whole merge; background
     /// compaction is #17.
     pub fn compact(&self) -> io::Result<()> {
+        let _flushing = self.flush_guard();
         self.write()?.compact()
     }
 
