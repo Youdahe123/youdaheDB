@@ -81,6 +81,12 @@ impl MemTable {
         self.entries.iter()
     }
 
+    /// A new empty table with the same size limit.
+    pub fn empty_like(&self) -> Self {
+        Self::with_capacity(self.max_size)
+    }
+
+    #[cfg(test)]
     pub fn clear(&mut self) {
         self.entries.clear();
         self.size_bytes = 0;

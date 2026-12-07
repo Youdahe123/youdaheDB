@@ -270,7 +270,7 @@ before choosing finer locks or group commit.
         ack the client
 ```
 
-Every write is serialized and appended to the WAL, a sequential append-only file. Only once that write is confirmed durable is it applied to the in-memory MemTable. When the MemTable crosses its size threshold it is frozen, a fresh one takes over incoming writes, and the frozen one is flushed to disk as an immutable SSTable.
+Every write is serialized and appended to the WAL, a sequential append-only file. Only once that write is confirmed durable is it applied to the in-memory MemTable. When the MemTable crosses its size threshold it is frozen, a fresh one takes over incoming writes, and the frozen one is flushed to disk as an immutable SSTable. The file is written without the engine's lock, so other threads keep reading and writing during a flush; only the short manifest commit at the end excludes them. With one writer driving four 4 MiB flushes, a concurrent reader's median `get` went from 18 ms to 24 µs and p99 from 1.06 s to 184 ms. The worst case is still about a second, because leveled compaction runs under the lock until background compaction lands ([#17](https://github.com/Youdahe123/youdaheDB/issues/17)). If a flush fails, the frozen memtable is kept (its data is still in the WAL) and writes are refused once the next memtable fills, until a flush succeeds.
 
 ### The read path
 
@@ -486,7 +486,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Bloom filters — one per SSTable, stable hash, checked before the index | ✅ built | [#5](https://github.com/Youdahe123/youdaheDB/issues/5) |
 | Sparse block index — one entry per ~4 KiB block, one read per lookup | ✅ built | [#6](https://github.com/Youdahe123/youdaheDB/issues/6) |
 | Leveled compaction — L0–L3, crash-safe id reservation, trivial moves | ✅ built | [#10](https://github.com/Youdahe123/youdaheDB/issues/10) |
-| Frozen memtable | 🔜 M1 | [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
+| Frozen memtable — flush writes the file without blocking readers or other writers | ✅ built | [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
 | Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 

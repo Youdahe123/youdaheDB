@@ -298,6 +298,12 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// Whether a write failed: a record may be partly or wholly on disk, and
+    /// every later append is refused until reopen.
+    pub fn is_poisoned(&self) -> bool {
+        self.file.is_none()
+    }
+
     pub fn version(&self) -> &Version {
         &self.version
     }
