@@ -109,6 +109,8 @@ struct Frozen {
 /// engine's lock: `begin_flush` under the lock, `write` without it,
 /// `finish_flush` under it again.
 pub(crate) struct FlushJob {
+    // true when this flushes a memtable an earlier flush left frozen
+    pub(crate) retry: bool,
     id: u64,
     path: PathBuf,
     mem: Arc<MemTable>,
@@ -541,7 +543,7 @@ impl LsmTree {
     fn refuse_if_stalled(&self) -> io::Result<()> {
         match &self.flush_error {
             Some(e) if self.memtable.is_full() => Err(io::Error::other(format!(
-                "writes stopped: an earlier flush failed ({e}); flush or reopen to retry"
+                "writes stopped: an earlier flush failed ({e}); flush to retry, or reopen if the manifest failed"
             ))),
             _ => Ok(()),
         }
@@ -634,7 +636,15 @@ impl LsmTree {
     /// another flush must not write out a nearly empty table), and a frozen
     /// memtable left by a failed flush is not retried on every write.
     pub(crate) fn begin_flush(&mut self, force: bool) -> io::Result<Option<FlushJob>> {
-        if self.frozen.is_some() {
+        // a poisoned manifest refuses every append until reopen: writing a
+        // table that can never commit would only leave files behind
+        if self.manifest.is_poisoned() {
+            let e = io::Error::other("manifest write failed earlier; reopen the database");
+            self.flush_error = Some(e.to_string());
+            return Err(e);
+        }
+        let retry = self.frozen.is_some();
+        if retry {
             if !force && self.flush_error.is_some() {
                 return Ok(None);
             }
@@ -645,7 +655,10 @@ impl LsmTree {
             // A fresh segment first, so `log` can name it: everything older
             // is in the frozen memtable. Puts that rotate during the write
             // only move past it.
-            self.rotate_wal()?;
+            if let Err(e) = self.rotate_wal() {
+                self.flush_error = Some(e.to_string());
+                return Err(e);
+            }
             let fresh = self.memtable.empty_like();
             let mem = Arc::new(std::mem::replace(&mut self.memtable, fresh));
             self.frozen = Some(Frozen {
@@ -657,6 +670,7 @@ impl LsmTree {
         let id = self.next_id;
         self.next_id += 1;
         Ok(Some(FlushJob {
+            retry,
             id,
             path: self.dir.join(sst_name(id)),
             mem: Arc::clone(&frozen.mem),
@@ -674,6 +688,7 @@ impl LsmTree {
         job: FlushJob,
         written: io::Result<SSTable>,
     ) -> io::Result<()> {
+        let was_poisoned = self.manifest.is_poisoned();
         let committed = written.and_then(|sstable| {
             // the manifest edit is the commit: a crash before it leaves a
             // table that startup adopts, with the data also still in the wal
@@ -695,7 +710,7 @@ impl LsmTree {
                 let mut tmp = job.path.clone().into_os_string();
                 tmp.push(TMP_SUFFIX);
                 let _ = fs::remove_file(PathBuf::from(tmp));
-                if !self.manifest.is_poisoned() {
+                if was_poisoned || !self.manifest.is_poisoned() {
                     let _ = fs::remove_file(&job.path);
                 }
                 self.flush_error = Some(e.to_string());
@@ -3017,5 +3032,195 @@ mod tests {
             (0, 0),
             "empty database ran compactions / burned ids"
         );
+    }
+
+    // ---- QA #12 (frozen memtable): adversarial tests ----
+
+    type Qa12Model = std::collections::BTreeMap<String, Option<String>>;
+
+    fn qa12_op(db: &mut LsmTree, model: &mut Qa12Model, seed: &mut u64, i: u64) {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        let k = format!("k{:03}", *seed % 150);
+        if seed.is_multiple_of(5) {
+            db.delete_no_flush(&k).unwrap();
+            model.insert(k, None);
+        } else {
+            let v = format!("{k}@{i}-{}", "z".repeat((*seed % 40) as usize));
+            db.put_no_flush(&k, &v).unwrap();
+            model.insert(k, Some(v));
+        }
+    }
+
+    fn qa12_check(db: &LsmTree, model: &Qa12Model, ctx: &str) {
+        for (k, v) in model {
+            assert_eq!(&db.get(k).unwrap(), v, "{ctx}: get {k}");
+        }
+        let live: Vec<(String, String)> = model
+            .iter()
+            .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
+            .collect();
+        let scanned: Vec<_> = db
+            .scan_merge()
+            .unwrap()
+            .live()
+            .map(|e| e.unwrap())
+            .collect();
+        assert_eq!(scanned, live, "{ctx}: scan");
+    }
+
+    // crash (drop without commit) at each point of a flush while puts rotate
+    // the wal several times (SEGMENT_MAX is 4096 under test); reopen must
+    // match the model, and so must a later flush + reopen
+    #[test]
+    fn qa12_crash_mid_flush_with_wal_rotations_matches_model() {
+        for variant in 0..4u64 {
+            let dir = temp_dir();
+            let mut model = Qa12Model::new();
+            let mut seed = 0x1234_5678 + variant;
+            let mut i = 0;
+            {
+                let mut db = open(&dir);
+                db.set_memtable_capacity(4096);
+                while !db.memtable_full() {
+                    qa12_op(&mut db, &mut model, &mut seed, i);
+                    i += 1;
+                }
+                let job = db.begin_flush(false).unwrap().expect("full memtable");
+                let seq0 = db.wal_seq;
+                for _ in 0..600 {
+                    qa12_op(&mut db, &mut model, &mut seed, i);
+                    i += 1;
+                }
+                assert!(
+                    db.wal_seq >= seq0 + 3,
+                    "v{variant}: wal did not rotate during flush"
+                );
+                let written = job.write();
+                qa12_check(&db, &model, &format!("v{variant} mid-flush"));
+                match variant {
+                    0 => {} // crash: file written, never committed
+                    1 => db.finish_flush(job, written).unwrap(),
+                    2 => {
+                        db.finish_flush(job, written).unwrap();
+                        let job2 = db.begin_flush(true).unwrap().unwrap();
+                        for _ in 0..200 {
+                            qa12_op(&mut db, &mut model, &mut seed, i);
+                            i += 1;
+                        }
+                        let _ = job2.write(); // crash before second commit
+                    }
+                    _ => {
+                        let r = db.finish_flush(job, written.and(Err(io::Error::other("eio"))));
+                        assert!(r.is_err());
+                        qa12_check(&db, &model, "after failed finish");
+                    }
+                }
+                qa12_check(&db, &model, &format!("v{variant} before crash"));
+            }
+            let mut db = open(&dir);
+            qa12_check(&db, &model, &format!("v{variant} after reopen"));
+            qa_assert_no_stray(&dir, &db, &format!("v{variant} after reopen"));
+            db.flush().unwrap();
+            drop(db);
+            let db = open(&dir);
+            qa12_check(&db, &model, &format!("v{variant} after flush+reopen"));
+            qa_assert_no_stray(&dir, &db, &format!("v{variant} final"));
+            drop(db);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[repr(C)]
+    struct Qa12RLimit {
+        cur: u64,
+        max: u64,
+    }
+    extern "C" {
+        fn getrlimit(resource: i32, rlim: *mut Qa12RLimit) -> i32;
+        fn setrlimit(resource: i32, rlim: *const Qa12RLimit) -> i32;
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const QA12_RLIMIT_FSIZE: i32 = 1;
+    const QA12_SIGXFSZ: i32 = 25;
+    const QA12_SIG_IGN: usize = 1;
+
+    // Real manifest write failure: RLIMIT_FSIZE caps the file size so the
+    // commit's append fails (with `extra` bytes of the record landing first),
+    // which poisons the handle. Process-wide limit, so ignored by default; run
+    // alone: cargo test --lib qa12_poisoned -- --ignored --test-threads=1
+    #[test]
+    #[ignore]
+    fn qa12_poisoned_manifest_on_commit_keeps_file_and_reopen_is_consistent() {
+        unsafe { signal(QA12_SIGXFSZ, QA12_SIG_IGN) };
+        for extra in [0u64, 7] {
+            let dir = temp_dir();
+            let mut model = Qa12Model::new();
+            let mut seed = 99 + extra;
+            let mut i = 0;
+            let kept;
+            {
+                let mut db = open(&dir);
+                for _ in 0..40 {
+                    qa12_op(&mut db, &mut model, &mut seed, i);
+                    i += 1;
+                }
+                db.flush().unwrap();
+                for _ in 0..40 {
+                    qa12_op(&mut db, &mut model, &mut seed, i);
+                    i += 1;
+                }
+                let job = db.begin_flush(true).unwrap().unwrap();
+                kept = job.path.clone();
+                let written = job.write();
+                assert!(written.is_ok());
+                let len = fs::metadata(dir.join(MANIFEST_NAME)).unwrap().len();
+                let mut old = Qa12RLimit { cur: 0, max: 0 };
+                let r = unsafe {
+                    assert_eq!(getrlimit(QA12_RLIMIT_FSIZE, &mut old), 0);
+                    let lim = Qa12RLimit {
+                        cur: len + extra,
+                        max: old.max,
+                    };
+                    assert_eq!(setrlimit(QA12_RLIMIT_FSIZE, &lim), 0);
+                    let r = db.finish_flush(job, written);
+                    assert_eq!(setrlimit(QA12_RLIMIT_FSIZE, &old), 0);
+                    r
+                };
+                assert!(r.is_err(), "extra={extra}: commit should fail");
+                assert!(db.manifest.is_poisoned(), "extra={extra}: not poisoned");
+                assert!(
+                    kept.exists(),
+                    "extra={extra}: table deleted though record may be on disk"
+                );
+                assert!(db.frozen.is_some());
+                qa12_check(&db, &model, "after poisoned commit");
+                for _ in 0..10 {
+                    qa12_op(&mut db, &mut model, &mut seed, i);
+                    i += 1;
+                }
+                assert!(
+                    db.flush().is_err(),
+                    "retry must fail on a poisoned manifest"
+                );
+                qa12_check(&db, &model, "after failed retry");
+            }
+            let mut db = open(&dir);
+            qa12_check(&db, &model, &format!("extra={extra} after reopen"));
+            qa_assert_no_stray(&dir, &db, &format!("extra={extra} after reopen"));
+            for _ in 0..30 {
+                qa12_op(&mut db, &mut model, &mut seed, i);
+                i += 1;
+            }
+            db.flush().unwrap();
+            db.compact().unwrap();
+            drop(db);
+            let db = open(&dir);
+            qa12_check(&db, &model, &format!("extra={extra} final"));
+            qa_assert_no_stray(&dir, &db, &format!("extra={extra} final"));
+            drop(db);
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }

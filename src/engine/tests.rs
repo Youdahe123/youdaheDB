@@ -781,3 +781,287 @@ fn a_panic_while_flushing_does_not_wedge_the_engine() {
     db.compact().unwrap();
     assert_eq!(db.get("k").unwrap(), Some("v".into()));
 }
+
+// ---- QA #12 (frozen memtable): adversarial tests ----
+
+fn qa12_rng(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+
+// runs `f` on a thread and panics if it doesn't finish in time (deadlock hunt)
+fn qa12_within<T: Send + 'static>(
+    secs: u64,
+    what: &str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(secs))
+        .unwrap_or_else(|_| panic!("{what}: did not finish in {secs}s (deadlock?)"))
+}
+
+// writers own disjoint key spaces and check read-your-writes on every op;
+// scanners, a flusher and a compactor run alongside with a tiny memtable.
+// Final state must equal the per-writer models, before and after reopen.
+#[test]
+fn qa12_mixed_ops_with_flush_and_compact_match_a_model_and_survive_reopen() {
+    use std::collections::BTreeMap;
+    let dir = TestDir::new();
+    let db = dir.open();
+    db.write().unwrap().set_memtable_capacity(2048);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers = 6;
+    let ops = 600;
+
+    let side: Vec<_> = (0..4)
+        .map(|role| {
+            let (db, stop) = (db.clone(), Arc::clone(&stop));
+            thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(Ordering::Acquire) {
+                    match role {
+                        0 => db.flush().unwrap(),
+                        1 => {
+                            db.compact().unwrap();
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        _ => {
+                            let w = n % writers as u64;
+                            let rows: Vec<(String, String)> = db
+                                .scan_prefix(&format!("w{w}:"))
+                                .unwrap()
+                                .iter()
+                                .unwrap()
+                                .collect::<io::Result<_>>()
+                                .unwrap();
+                            for pair in rows.windows(2) {
+                                assert!(pair[0].0 < pair[1].0, "scan unsorted/dup: {pair:?}");
+                            }
+                            for (k, v) in &rows {
+                                assert!(k.starts_with(&format!("w{w}:")), "prefix leak {k}");
+                                assert!(v.starts_with(k.as_str()), "value {v} not for {k}");
+                            }
+                        }
+                    }
+                    n += 1;
+                }
+                n
+            })
+        })
+        .collect();
+
+    let handles: Vec<_> = (0..writers)
+        .map(|w| {
+            let db = db.clone();
+            thread::spawn(move || {
+                let mut model: BTreeMap<String, Option<String>> = BTreeMap::new();
+                let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ (w as u64 + 1);
+                for i in 0..ops {
+                    let k = format!("w{w}:{:03}", qa12_rng(&mut seed) % 120);
+                    if qa12_rng(&mut seed).is_multiple_of(4) {
+                        db.delete(&k).unwrap();
+                        model.insert(k.clone(), None);
+                    } else {
+                        let v = format!("{k}#{i}#{}", "x".repeat((i % 50) as usize));
+                        db.put(&k, &v).unwrap();
+                        model.insert(k.clone(), Some(v));
+                    }
+                    assert_eq!(db.get(&k).unwrap(), model[&k], "read-your-write {k} op {i}");
+                }
+                model
+            })
+        })
+        .collect();
+    let models: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    stop.store(true, Ordering::Release);
+    for h in side {
+        h.join().unwrap();
+    }
+    let expected: Vec<(String, String)> = models
+        .iter()
+        .flat_map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
+        })
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .collect();
+    assert!(db.stats().unwrap().flushes > 5);
+    assert_eq!(rows(&db), expected, "live state != model");
+    drop(db);
+    let db = dir.open();
+    assert_eq!(rows(&db), expected, "state after reopen != model");
+    for m in &models {
+        for (k, v) in m {
+            assert_eq!(&db.get(k).unwrap(), v, "{k} after reopen");
+        }
+    }
+}
+
+// a Scan held while another thread's puts fill the memtable: the writer
+// blocks, then finishes once the scan drops
+#[test]
+fn qa12_scan_held_while_puts_fill_the_memtable_blocks_then_proceeds() {
+    let dir = TestDir::new();
+    let db = dir.open();
+    db.write().unwrap().set_memtable_capacity(1024);
+    for i in 0..30 {
+        db.put(&format!("pre{i:02}"), &"p".repeat(30)).unwrap();
+    }
+    let progress = Arc::new(AtomicU64::new(0));
+    let scan = db.scan().unwrap();
+    let mut it = scan.iter().unwrap();
+    assert!(it.next().is_some());
+    let writer = {
+        let (db, progress) = (db.clone(), Arc::clone(&progress));
+        thread::spawn(move || {
+            for i in 0..400 {
+                db.put(&format!("k{i:04}"), &"v".repeat(40)).unwrap();
+                progress.fetch_add(1, Ordering::Release);
+            }
+        })
+    };
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        progress.load(Ordering::Acquire),
+        0,
+        "writer ran past a held scan"
+    );
+    drop(it);
+    drop(scan);
+    qa12_within(60, "writer after scan dropped", move || {
+        writer.join().unwrap()
+    });
+    assert!(db.stats().unwrap().flushes >= 3);
+    assert_eq!(rows(&db).len(), 430);
+}
+
+// Engine::flush, Engine::compact, puts, deletes and gets all at once, under a
+// watchdog
+#[test]
+fn qa12_flush_compact_and_writes_concurrently_do_not_deadlock() {
+    let dir = TestDir::new();
+    let db = dir.open();
+    db.write().unwrap().set_memtable_capacity(1024);
+    let db2 = db.clone();
+    qa12_within(120, "flush/compact/write storm", move || {
+        let db = db2;
+        let mut hs = Vec::new();
+        for t in 0..4u64 {
+            let db = db.clone();
+            hs.push(thread::spawn(move || {
+                for i in 0..400u64 {
+                    let k = format!("t{t}:{:03}", i % 97);
+                    if i % 5 == 0 {
+                        db.delete(&k).unwrap();
+                    } else {
+                        db.put(&k, &format!("{i}")).unwrap();
+                    }
+                    let _ = db.get(&k).unwrap();
+                }
+            }));
+        }
+        for t in 0..2 {
+            let db = db.clone();
+            hs.push(thread::spawn(move || {
+                for _ in 0..60 {
+                    if t == 0 {
+                        db.flush().unwrap();
+                    } else {
+                        db.compact().unwrap();
+                    }
+                }
+            }));
+        }
+        for h in hs {
+            h.join().unwrap();
+        }
+    });
+    db.flush().unwrap();
+    let before = rows(&db);
+    drop(db);
+    assert_eq!(rows(&dir.open()), before);
+}
+
+// tombstones alone fill the memtable and flush; deletes of keys in older
+// tables stay hidden through flush, compaction and reopen
+#[test]
+fn qa12_delete_only_workload_fills_flushes_and_stays_hidden() {
+    let dir = TestDir::new();
+    let db = dir.open();
+    for i in 0..200 {
+        db.put(&format!("k{i:04}"), "old").unwrap();
+    }
+    db.flush().unwrap();
+    db.write().unwrap().set_memtable_capacity(512);
+    let flushes = db.stats().unwrap().flushes;
+    let hs: Vec<_> = (0..4)
+        .map(|t| {
+            let db = db.clone();
+            thread::spawn(move || {
+                for i in (t..2000).step_by(4) {
+                    db.delete(&format!("k{i:04}")).unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in hs {
+        h.join().unwrap();
+    }
+    assert!(
+        db.stats().unwrap().flushes > flushes + 10,
+        "delete-only workload never flushed"
+    );
+    let check = |db: &Engine, ctx: &str| {
+        assert_eq!(rows(db), vec![], "{ctx}");
+        for i in (0..2000).step_by(37) {
+            assert_eq!(db.get(&format!("k{i:04}")).unwrap(), None, "{ctx} k{i}");
+        }
+    };
+    check(&db, "live");
+    db.compact().unwrap();
+    check(&db, "after compact");
+    drop(db);
+    check(&dir.open(), "after reopen");
+}
+
+// a forced flush returns even while other threads keep filling the memtable
+#[test]
+fn flush_returns_under_steady_writes() {
+    let dir = TestDir::new();
+    let db = dir.open();
+    db.write().unwrap().set_memtable_capacity(1 << 30);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers: Vec<_> = (0..4)
+        .map(|t| {
+            let (db, stop) = (db.clone(), Arc::clone(&stop));
+            thread::spawn(move || {
+                let mut i = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    db.put(&format!("w{t}:{i}"), "v").unwrap();
+                    i += 1;
+                }
+            })
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(50));
+    let before = db.stats().unwrap().flushes;
+    let (tx, rx) = mpsc::channel();
+    let flusher = db.clone();
+    thread::spawn(move || tx.send(flusher.flush()).unwrap());
+    let result = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("flush() did not return");
+    stop.store(true, Ordering::Relaxed);
+    for w in writers {
+        w.join().unwrap();
+    }
+    result.unwrap();
+    let flushes = db.stats().unwrap().flushes - before;
+    assert!((1..=2).contains(&flushes), "{flushes} flushes");
+}

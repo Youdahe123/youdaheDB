@@ -75,18 +75,25 @@ impl Engine {
     // memtable is flushed.
     fn flush_unlocked(&self, force: bool) -> io::Result<()> {
         let _flushing = self.flush_guard();
-        loop {
+        // Forced: at most two passes, one for a memtable an earlier failed
+        // flush left frozen and one for the memtable as it was when this call
+        // started. Looping until the memtable is empty would never end while
+        // other threads keep writing.
+        let passes = if force { 2 } else { 1 };
+        for _ in 0..passes {
             let Some(job) = self.write()?.begin_flush(force)? else {
                 return Ok(());
             };
+            let retried_frozen = job.retry;
             let written = job.write();
             let mut db = self.write()?;
             db.finish_flush(job, written)?;
             db.auto_compact();
-            if !force {
+            if !retried_frozen {
                 return Ok(());
             }
         }
+        Ok(())
     }
 
     // the write is durable before this runs, so a failed flush is logged, not
