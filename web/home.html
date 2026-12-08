@@ -7,8 +7,8 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>youdaheDB — every write saved, every read in microseconds</title>
-<meta name="description" content="youdaheDB is an embedded database that never acknowledges a write it could lose and answers reads in microseconds. No server, no network hop, no dependency tree.">
+<title>youdaheDB — a graph database that shows its work</title>
+<meta name="description" content="youdaheDB is a graph database that returns every query with its execution trace: what it traversed, which shards served it, and how long each hop took.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -421,10 +421,11 @@ a.cell:hover .go{color:var(--t0)}
 <main class="wrap">
 
   <section class="hero">
-    <div class="eyebrow mono"><span class="dot"></span>Embedded database · built for AI workloads</div>
-    <h1>Every write saved.<br><em>Every read in microseconds.</em></h1>
-    <p class="lede plain">youdaheDB is the embedded database that never acknowledges a write it could
-      lose, and answers reads from inside your app. No server, no network hop, no dependency tree.</p>
+    <div class="eyebrow mono"><span class="dot"></span>Graph database · built in the open</div>
+    <h1>A graph database<br><em>that shows its work.</em></h1>
+    <p class="lede plain">Every query comes back with its execution trace: the nodes and edges it walked,
+      the shards and Raft leaders that served it, and the time each hop took. The storage engine underneath
+      ships today: every write fsynced before it's acknowledged, reads in microseconds, zero dependencies.</p>
     <div class="cta">
       <a class="btn primary" href="access.html?next=start.html">Start building</a>
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
