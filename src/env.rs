@@ -1,0 +1,217 @@
+//! Everything the engine needs from the operating system: files, directories,
+//! a clock and randomness. Engine code reaches the OS only through [`Env`], so
+//! a simulated environment can stand in for the real one and a failing run
+//! can be replayed from a seed (#71, groundwork for #29 and #30).
+//!
+//! [`StdEnv`] is the production implementation: a passthrough to `std` that
+//! returns the same `io::Error` kinds the engine saw before this layer
+//! existed. This file is the only engine file allowed to touch `std::fs`,
+//! `Instant` or `RandomState` directly (enforced by clippy.toml).
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// An open file.
+pub trait EnvFile: Read + Write + Seek + Send {
+    /// Force the file's data to stable storage.
+    fn sync_all(&self) -> io::Result<()>;
+    /// Truncate or extend the file.
+    fn set_len(&self, len: u64) -> io::Result<()>;
+    /// Length of the file behind this handle (not a fresh lookup by path,
+    /// which could race with a rename).
+    fn len(&self) -> io::Result<u64>;
+}
+
+/// A held advisory lock. Dropping it releases the lock.
+pub trait EnvLock: Send + Sync {}
+
+pub trait Env: Send + Sync + 'static {
+    /// Open an existing file read-only. NotFound if it is missing.
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
+    /// Open an existing file read+write. Never creates: NotFound if missing.
+    fn open_rw(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
+    /// Open for appending, creating the file if missing. Every write lands at
+    /// the end of the file, including after a `set_len` rollback.
+    fn open_append(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
+    /// Create the file, truncating it if it already exists (`File::create`).
+    fn create_truncate(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn remove_file(&self, path: &Path) -> io::Result<()>;
+    /// Full paths of the directory's entries, in no particular order.
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
+    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+    fn exists(&self, path: &Path) -> bool;
+    /// Make the directory entry for `path` durable by syncing its parent
+    /// directory (an empty parent means "."). A no-op where unsupported.
+    fn sync_dir(&self, path: &Path) -> io::Result<()>;
+    /// Take an exclusive lock on `path`, creating it if missing and never
+    /// truncating it. `WouldBlock` if someone else holds it.
+    fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>>;
+    /// Monotonic time since an arbitrary fixed origin.
+    fn now(&self) -> Duration;
+    fn next_u64(&self) -> u64;
+}
+
+pub type EnvRef = Arc<dyn Env>;
+
+/// The shared production environment.
+pub fn std_env() -> EnvRef {
+    static ENV: OnceLock<EnvRef> = OnceLock::new();
+    ENV.get_or_init(|| Arc::new(StdEnv::new())).clone()
+}
+
+/// Passthrough to the real operating system.
+pub struct StdEnv {
+    origin: Instant,
+}
+
+impl StdEnv {
+    pub fn new() -> Self {
+        StdEnv {
+            origin: Instant::now(),
+        }
+    }
+}
+
+impl Default for StdEnv {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct StdFile(File);
+
+impl Read for StdFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for StdFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Seek for StdFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl EnvFile for StdFile {
+    fn sync_all(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.0.set_len(len)
+    }
+    fn len(&self) -> io::Result<u64> {
+        Ok(self.0.metadata()?.len())
+    }
+}
+
+struct StdLock(#[allow(dead_code)] File);
+
+impl EnvLock for StdLock {}
+
+fn boxed(file: File) -> Box<dyn EnvFile> {
+    Box::new(StdFile(file))
+}
+
+impl Env for StdEnv {
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        File::open(path).map(boxed)
+    }
+
+    fn open_rw(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map(boxed)
+    }
+
+    fn open_append(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map(boxed)
+    }
+
+    fn create_truncate(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        File::create(path).map(boxed)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        fs::read_dir(path)?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect()
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::create_dir_all(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let parent = match path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            File::open(parent)?.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        Ok(())
+    }
+
+    fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        file.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("{} is locked by another process", path.display()),
+            ),
+            fs::TryLockError::Error(error) => error,
+        })?;
+        Ok(Box::new(StdLock(file)))
+    }
+
+    fn now(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    fn next_u64(&self) -> u64 {
+        use std::hash::{BuildHasher, Hasher};
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    }
+}

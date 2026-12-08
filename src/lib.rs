@@ -40,6 +40,7 @@
 
 mod bloom;
 mod engine;
+pub mod env;
 mod hash_ring;
 mod lsm;
 mod manifest;
