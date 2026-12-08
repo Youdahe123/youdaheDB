@@ -382,14 +382,14 @@ a.cell:hover .go{color:var(--t0)}
 .mock-bar{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--t3)}
 .mock-bar i{width:8px;height:8px;border:1px solid var(--t4);display:inline-block}
 .mock-bar .sp{margin-left:auto}
-.mock-body{display:grid;grid-template-columns:150px 1fr 230px;min-height:380px}
+.mock-body{display:grid;grid-template-columns:150px 1fr 260px;min-height:430px}
 .mock-nav{border-right:1px solid var(--line);padding:12px 0;font-size:12.5px}
 .mock-nav a{display:block;padding:6px 14px;color:var(--t2)}
 .mock-nav a.on{color:var(--t0);background:var(--fill-2);box-shadow:inset 2px 0 0 var(--t0)}
 .mock-main{padding:16px;display:flex;flex-direction:column;gap:14px;min-width:0}
 .kpis{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line)}
 .kpi{padding:10px 12px;border-right:1px solid var(--line)}.kpi:last-child{border-right:0}
-.kpi b{display:block;font-size:19px;font-weight:500;color:var(--t0);font-family:var(--mono)}
+.kpi b{display:block;font-size:17px;font-weight:500;color:var(--t0);font-family:var(--mono);white-space:nowrap;font-variant-numeric:tabular-nums}
 .kpi span{font-size:11px;color:var(--t2)}
 .kpi em{font-style:normal;font-family:var(--mono);font-size:10.5px;color:var(--st-good);margin-left:6px}
 .panel{border:1px solid var(--line)}
@@ -453,6 +453,30 @@ a.cell:hover .go{color:var(--t0)}
 .posts p{margin:0;font-size:12.5px;color:var(--t2);flex:1}
 .posts .when{font-family:var(--mono);font-size:11px;color:var(--t3)}
 @media(max-width:760px){.posts{grid-template-columns:1fr}.posts a{border-right:0;border-bottom:1px solid var(--line)}}
+
+/* ── live console + agent ── */
+.wf .bar{transition:width .5s ease,left .5s ease}
+.agent{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;max-height:430px}
+.agent-h{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);font-size:12px;color:var(--t0)}
+.agent-h .dot{width:7px;height:7px;background:var(--st-good);animation:blink 1.6s infinite}
+.agent-h .sp{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--t3)}
+.agent-log{flex:1;overflow:hidden;padding:10px 12px;display:flex;flex-direction:column;justify-content:flex-end;gap:8px}
+.msg{font-size:11.5px;line-height:1.45;animation:rise .35s ease}
+.msg.you{align-self:flex-end;background:var(--fill-2);padding:7px 9px;color:var(--t0);max-width:92%}
+.msg.bot{color:var(--t1)}
+.msg.bot .who{display:block;font-family:var(--mono);font-size:10px;color:var(--t3);margin-bottom:2px}
+.act{border:1px solid var(--line);padding:7px 9px;font-size:11.5px;display:flex;flex-direction:column;gap:4px;animation:rise .35s ease}
+.act b{color:var(--t0);font-weight:500;font-family:var(--mono);font-size:11px}
+.act .st{font-family:var(--mono);font-size:10.5px;color:var(--t3);display:flex;align-items:center;gap:6px}
+.act .st::before{content:"";width:7px;height:7px;background:var(--cat-1)}
+.act.done .st{color:var(--t1)}.act.done .st::before{background:var(--st-good)}
+.act.run .st::before{background:var(--st-warn);animation:blink .8s infinite}
+.agent-in{border-top:1px solid var(--line);padding:9px 12px;font-size:11.5px;color:var(--t2);min-height:36px}
+.agent-in .caret{display:inline-block;width:6px;height:12px;background:var(--t2);vertical-align:-2px;margin-left:2px;animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.25}}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media(max-width:900px){.agent{display:none}}
+@media(prefers-reduced-motion:reduce){.msg,.act{animation:none}.agent-h .dot,.agent-in .caret,.act.run .st::before{animation:none}}
 </style>
 </head>
 <body>
@@ -514,38 +538,29 @@ a.cell:hover .go{color:var(--t0)}
         <nav class="mock-nav"><a class="on">Overview</a><a>Queries</a><a>Traces</a><a>Tuning</a><a>Storage</a><a>Cluster</a></nav>
         <div class="mock-main">
           <div class="kpis">
-            <div class="kpi"><b>1.5 µs</b><span>median read</span></div>
-            <div class="kpi"><b>3.1 ms</b><span>p99 write</span><em>−84%</em></div>
-            <div class="kpi"><b>98.9%</b><span>misses skipped by Bloom</span></div>
-            <div class="kpi"><b>0</b><span>acked writes lost</span></div>
+            <div class="kpi"><b id="k-read">1.5 µs</b><span>median read</span></div>
+            <div class="kpi"><b id="k-p99">21.0 ms</b><span>p99 write</span><em id="k-delta"></em></div>
+            <div class="kpi"><b id="k-bloom">98.9%</b><span>misses skipped by Bloom</span></div>
+            <div class="kpi"><b id="k-ops">0</b><span>ops/s · 0 acked writes lost</span></div>
           </div>
           <div class="panel">
-            <div class="panel-h"><b>MATCH (u:User {id: 42})-[:FOLLOWS]->(f) RETURN f</b><span>2.1 ms · 412 edges</span></div>
-            <div class="wf">
-              <span class="n">plan</span><span class="track"><span class="bar" style="left:0;width:3%"></span></span><span class="t">0.06 ms</span>
-              <span class="n">route → shard 3 · n2</span><span class="track"><span class="bar" style="left:3%;width:12%"></span></span><span class="t">0.25 ms</span>
-              <span class="n">scan edges · L0, L1</span><span class="track"><span class="bar c2" style="left:15%;width:58%"></span></span><span class="t">1.22 ms</span>
-              <span class="n">fan-out · 3 shards</span><span class="track"><span class="bar c3" style="left:20%;width:46%"></span></span><span class="t">0.97 ms</span>
-              <span class="n">gather</span><span class="track"><span class="bar" style="left:73%;width:27%"></span></span><span class="t">0.57 ms</span>
-            </div>
+            <div class="panel-h"><b id="t-q">MATCH (u:User {id: 42})-[:FOLLOWS]->(f) RETURN f</b><span id="t-meta">2.1 ms · 412 edges</span></div>
+            <div class="wf" id="t-wf"></div>
           </div>
           <div class="panel">
-            <div class="panel-h"><b>p99 write latency, last 24 h</b><span>write-heavy profile applied 14:02</span></div>
-            <svg class="chart" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="p99 write latency falls from about 20 ms to about 3 ms after the tuning change">
-              <g stroke="var(--grid)"><line x1="30" y1="20" x2="600" y2="20"/><line x1="30" y1="55" x2="600" y2="55"/><line x1="30" y1="90" x2="600" y2="90"/></g>
-              <text x="0" y="23">20ms</text><text x="0" y="58">10ms</text><text x="6" y="93">0</text>
-              <line x1="360" y1="10" x2="360" y2="100" stroke="var(--axis)" stroke-dasharray="3 3"/>
-              <polyline fill="none" stroke="var(--cat-2)" stroke-width="1.6" points="30,34 60,28 90,38 120,22 150,30 180,26 210,40 240,24 270,31 300,20 330,29 360,27 390,70 420,79 450,80 480,78 510,81 540,79 570,80 600,79"/>
-              <text x="366" y="112">tuner</text>
+            <div class="panel-h"><b>p99 write latency · live</b><span id="c-note">profile: balanced</span></div>
+            <svg class="chart" id="c-svg" viewBox="0 0 600 120" role="img" aria-label="Live p99 write latency, falling each time the tuning agent applies a change">
+              <g stroke="var(--grid)"><line x1="34" y1="20" x2="600" y2="20"/><line x1="34" y1="55" x2="600" y2="55"/><line x1="34" y1="90" x2="600" y2="90"/></g>
+              <text x="0" y="23">30ms</text><text x="0" y="58">15ms</text><text x="10" y="93">0</text>
+              <g id="c-marks"></g>
+              <polyline id="c-line" fill="none" stroke="var(--cat-2)" stroke-width="1.6" stroke-linejoin="round"/>
             </svg>
           </div>
         </div>
-        <aside class="pulse">
-          <div class="label">Pulse</div>
-          <a>Shard 3 is your slowest hop<span>58% of this query's time is its edge scan</span></a>
-          <a>Bloom filters skipped 4,812 reads today<span>misses answered without touching disk</span></a>
-          <a>Switched to write-heavy compaction<span>92% writes · p99 down from 20 ms to 3 ms</span></a>
-          <a>Raft leader moved n1 → n2<span>no writes lost, 1.2 s of retries</span></a>
+        <aside class="agent">
+          <div class="agent-h"><span class="dot"></span>Tuning agent<span class="sp">watching</span></div>
+          <div class="agent-log" id="a-log" aria-live="polite"></div>
+          <div class="agent-in"><span id="a-typing"></span><i class="caret"></i></div>
         </aside>
       </div>
     </div>
@@ -887,5 +902,85 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=20260920"></script>
+<script>
+/* live console: chart, stats, trace replay, and the tuning agent loop */
+(function(){
+  var svg=document.getElementById('c-svg'); if(!svg) return;
+  var reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var $=function(id){return document.getElementById(id)};
+  var line=$('c-line'), marks=$('c-marks'), log=$('a-log'), typing=$('a-typing');
+  var N=60, X0=34, W=600-X0, Y=function(ms){return 90-Math.min(ms,32)/30*70};
+  var target=21, bloom=98.9, ops=5900, pts=[], events=[], tick=0;
+  for(var i=0;i<N;i++) pts.push(target+(Math.random()-.5)*5);
+  function draw(){
+    line.setAttribute('points',pts.map(function(v,i){return (X0+i*W/(N-1)).toFixed(1)+','+Y(v).toFixed(1)}).join(' '));
+    marks.innerHTML=events.filter(function(e){return tick-e.t<N}).map(function(e){
+      var x=(X0+(N-1-(tick-e.t))*W/(N-1)).toFixed(1);
+      return '<line x1="'+x+'" y1="12" x2="'+x+'" y2="98" stroke="var(--axis)" stroke-dasharray="3 3"/><text x="'+(+x+4)+'" y="110">'+e.label+'</text>';
+    }).join('');
+  }
+  function step(){
+    tick++;
+    var last=pts[pts.length-1], next=last+(target-last)*.25+(Math.random()-.5)*target*.22;
+    if(Math.random()<.04) next+=target*.6; // the odd stall
+    pts.shift(); pts.push(Math.max(.8,next)); draw();
+    var p99=pts[pts.length-1];
+    $('k-p99').textContent=p99.toFixed(1)+' ms';
+    var d=Math.round((1-target/21)*100); $('k-delta').textContent=d>0?'−'+d+'%':'';
+    $('k-read').textContent=(1.4+Math.random()*.2).toFixed(1)+' µs';
+    $('k-bloom').textContent=(bloom+(Math.random()-.5)*.1).toFixed(1)+'%';
+    $('k-ops').textContent=Math.round(ops*(.95+Math.random()*.1)).toLocaleString();
+  }
+
+  // trace replay
+  var queries=[
+    {q:'MATCH (u:User {id: 42})-[:FOLLOWS]->(f) RETURN f',edges:412,hops:[['plan',.06],['route → shard 3 · n2',.25],['scan edges · L0, L1',1.22,'c2'],['fan-out · 3 shards',.97,'c3'],['gather',.57]]},
+    {q:'MATCH (p:Player {id: 9001})-[:IN]->(m:Match) RETURN m',edges:38,hops:[['plan',.04],['route → shard 1 · n1',.18],['scan edges · memtable',.31,'c2'],['gather',.12]]},
+    {q:'MATCH (a)-[:FRIEND*2]->(b) WHERE a.id = 7 RETURN count(b)',edges:2894,hops:[['plan',.09],['route → shard 2 · n3',.21],['hop 1 · scan L1',1.9,'c2'],['hop 2 · fan-out · 4 shards',2.6,'c3'],['dedupe + count',.44]]}
+  ], qi=0;
+  function trace(){
+    var t=queries[qi++%queries.length], scale=Math.max(.45,target/21), total=0;
+    var hops=t.hops.map(function(h){var ms=h[1]*(h[2]?scale:1)*(.9+Math.random()*.2); total+=ms; return [h[0],ms,h[2]||'']});
+    $('t-q').textContent=t.q; $('t-meta').textContent=total.toFixed(1)+' ms · '+t.edges.toLocaleString()+' edges';
+    var wf=$('t-wf'), at=0, html='';
+    hops.forEach(function(h,i){html+='<span class="n">'+h[0]+'</span><span class="track"><span class="bar '+h[2]+'" data-l="'+(at/total*100).toFixed(1)+'" data-w="'+Math.max(1.5,h[1]/total*100).toFixed(1)+'" style="left:'+(at/total*100).toFixed(1)+'%;width:0"></span></span><span class="t">'+h[1].toFixed(2)+' ms</span>'; at+=h[1]*.82});
+    wf.innerHTML=html;
+    [].forEach.call(wf.querySelectorAll('.bar'),function(b,i){setTimeout(function(){b.style.width=b.dataset.w+'%'},reduce?0:120+i*260)});
+  }
+
+  // agent script
+  function el(cls,html){var d=document.createElement('div');d.className=cls;d.innerHTML=html;log.appendChild(d);while(log.children.length>7)log.removeChild(log.firstChild);return d}
+  function say(t){el('msg bot','<span class="who">agent</span>'+t)}
+  function act(name,why,apply,label){
+    var a=el('act run','<b>'+name+'</b><span>'+why+'</span><span class="st">applying…</span>');
+    return function(){a.className='act done';a.querySelector('.st').textContent='applied · measured';apply();events.push({t:tick,label:label})};
+  }
+  function type(text,done){
+    if(reduce){typing.textContent='';el('msg you',text);return done()}
+    var i=0;(function k(){typing.textContent=text.slice(0,++i);if(i<text.length)setTimeout(k,28);else setTimeout(function(){typing.textContent='';el('msg you',text);done()},400)})();
+  }
+  var timers=[];
+  function at(ms,f){timers.push(setTimeout(f,ms))}
+  function run(){
+    timers.forEach(clearTimeout);timers=[];log.innerHTML='';
+    target=21;bloom=98.9;ops=5900;events=[];$('c-note').textContent='profile: balanced';
+    at(600,function(){type("We're building a multiplayer game. Lots of small writes, reads by player id.",function(){
+      at(900,function(){say('Watching your traffic. 92% writes, flushing every 4 s, p99 write at 21 ms.')});
+      var a1;at(3200,function(){a1=act('memtable 16 MB → 64 MB','fewer, bigger flushes for a write-heavy load',function(){target=11;ops=8200;$('c-note').textContent='profile: write-heavy'},'memtable')});
+      at(5600,function(){a1()});
+      var a2;at(8400,function(){a2=act('fsync batching · 2 ms','1,200 writers were each paying their own fsync',function(){target=4.2;ops=14600},'batching')});
+      at(10800,function(){a2()});
+      var a3;at(13600,function(){a3=act('bloom 10 → 14 bits a key','31% of reads look up players that don’t exist',function(){bloom=99.6},'bloom')});
+      at(16000,function(){a3()});
+      at(18200,function(){say('p99 write 21 ms → 4 ms. Durability unchanged: every write still on disk before OK.')});
+      at(30000,run);
+    })});
+  }
+  draw();trace();
+  setInterval(step,reduce?2000:500);
+  setInterval(trace,reduce?8000:3600);
+  run();
+})();
+</script>
 </body>
 </html>
