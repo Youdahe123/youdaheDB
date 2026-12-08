@@ -173,15 +173,14 @@ h1.big{font-size:36px;margin-bottom:12px}
         <li><code>NotFound</code> — not in this layer; continue to the next one</li>
       </ul>
       <h3>SSTables</h3>
-      <p>Immutable sorted files produced by flushing a memtable. Today each holds a full in-memory index of
-        its keys, so a lookup binary-searches the index and reads one record. <span class="pill status designed">Designed</span>Next, a sparse index
-        over ~4KB blocks (#6) and a bloom filter in the footer (#5), so a lookup reads exactly one block
-        and often skips the file entirely without any disk I/O at all.</p>
+      <p>Immutable sorted files produced by flushing a memtable. Each keeps a sparse index in memory, one entry per
+        ~4 KiB block (#6), and a bloom filter (#5), so a lookup reads exactly one block and often skips the
+        file entirely without any disk I/O at all.</p>
       <div class="rule"><b>The bloom filter hash must be stable across process restarts.</b> Rust's
         default <code>HashMap</code> hasher is seeded per process — a filter written today would reject
         keys it actually contains when reloaded tomorrow. That is silent data loss on read.</div>
-      <h3>MANIFEST <span class="pill status designed">Designed</span></h3>
-      <p>Planned in #8: an append-only log of which SSTables are live. Startup will read the manifest, not a directory
+      <h3>MANIFEST <span class="pill status built">Built</span></h3>
+      <p>An append-only log of which SSTables are live, and at which level (#8, #10). Startup reads the manifest, not a directory
         listing, so a half-written file from a crashed flush is simply garbage with no manifest record —
         which makes crash cleanup trivial rather than a heuristic.</p>
     </section>
@@ -215,8 +214,8 @@ h1.big{font-size:36px;margin-bottom:12px}
 <pre>memtable      → Found  <span class="c">→ return</span>
               → Deleted <span class="c">→ return absent, STOP</span>
               → NotFound
-sst-0003      → bloom says "definitely not" <span class="c">→ skip, no disk I/O (planned, #5)</span>
-sst-0002      → key outside [min_key, max_key] <span class="c">→ skip (planned)</span>
+sst-0003      → bloom says "definitely not" <span class="c">→ skip, no disk I/O</span>
+sst-0002      → key outside [min_key, max_key] <span class="c">→ skip (L1+: one file per level)</span>
 sst-0001      → Found <span class="c">→ return</span>
               <span class="c">exhausted → not found</span></pre>
       </div>
@@ -229,8 +228,8 @@ sst-0001      → Found <span class="c">→ return</span>
         merges runs, keeps the newest version of each key, and drops what is dead.</p>
       <div class="rule"><b>A tombstone can only be dropped once no older run can still hold that key.</b>
         Drop it while an older file still has the value and the delete is undone — the old value comes
-        back on the next read. Merging everything into one run, which is what ships today, satisfies
-        this trivially; partial (leveled) compaction, planned in #10, has to check what is below first.</div>
+        back on the next read. A full merge into one run satisfies this trivially; leveled compaction (#10)
+        drops a tombstone only when no deeper level overlaps the files being merged.</div>
       <p>The merge iterator that compaction needs is the same one that powers <code>scan</code> — a
         priority queue over one cursor per layer, yielding the smallest key, newer layers shadowing older.
         It is built once and used for both, which is why it is sequenced before compaction.</p>

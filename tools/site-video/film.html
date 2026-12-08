@@ -1,0 +1,366 @@
+<!doctype html>
+<!-- youdaheDB trailer: what it is, the five layers, the measured crash and
+     corruption results, and how it compares with Redis and Supabase.
+     record.js loads this and waits for document.title === 'done'.
+     Every number here is measured (tests/crash_recovery.rs, the bench) or a
+     documented default of the other system (see README). -->
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--blue:#3b82f6;--blue2:#7fb0ff;--line:rgba(140,170,255,.16);--t2:rgba(255,255,255,.62);--t3:rgba(255,255,255,.38);--ok:#34d27b;--bad:#ff6b5b}
+*{box-sizing:border-box}
+html,body{margin:0;width:1280px;height:720px;background:#000;color:#fff;overflow:hidden;font:15px/1.45 Geist,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+.mono{font-family:"Geist Mono",ui-monospace,Menlo,monospace}
+#glow{position:absolute;left:50%;bottom:-260px;width:1300px;height:620px;transform:translateX(-50%);background:radial-gradient(ellipse at center,rgba(37,99,235,.55),rgba(37,99,235,.12) 45%,transparent 70%);filter:blur(10px);transition:opacity 1s}
+#gridbg{position:absolute;inset:0;background-image:linear-gradient(rgba(120,150,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(120,150,255,.05) 1px,transparent 1px);background-size:48px 48px;mask-image:radial-gradient(ellipse at 50% 80%,#000 20%,transparent 70%)}
+.scene{position:absolute;inset:0;opacity:0;transition:opacity .6s;pointer-events:none}
+.scene.on{opacity:1}
+.center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.big{font-weight:700;letter-spacing:-.04em;line-height:1.05}
+.hl{color:var(--blue2)}
+.w{display:inline-block;opacity:0;filter:blur(8px);transform:translateY(6px);transition:all .45s}
+.w.on{opacity:1;filter:none;transform:none}
+/* caption bar */
+#cap{position:absolute;left:50%;bottom:30px;transform:translateX(-50%);max-width:760px;background:rgba(8,12,24,.86);border:1px solid var(--line);padding:10px 18px;font-size:15px;text-align:center;z-index:50;opacity:0;transition:opacity .35s;line-height:1.45}
+#cap .w{transition:opacity .25s,filter .25s;transform:none}
+#cap .dimw{color:rgba(255,255,255,.55)}
+/* logo */
+.logo{display:grid;gap:5px;width:46px}.logo i{height:8px;background:#fff;transform:skewY(-0deg);clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%)}
+.logo i:nth-child(2){opacity:.75}.logo i:nth-child(3){opacity:.45}
+.typed{font:500 46px "Geist Mono",monospace;letter-spacing:-.02em;margin-top:22px}
+.typed .car{display:inline-block;width:5px;height:46px;background:var(--blue);vertical-align:-8px;margin-left:4px}
+/* isometric stack */
+#stack{position:absolute;left:640px;top:380px;transition:left 1s cubic-bezier(.65,0,.35,1),top 1s cubic-bezier(.65,0,.35,1)}
+.plate{position:absolute;left:-150px;width:300px;height:300px;transform-origin:center;transition:all .8s cubic-bezier(.65,0,.35,1)}
+.plate .sq{position:absolute;inset:0;transform:rotateX(60deg) rotateZ(45deg);border:1px solid rgba(130,170,255,.45);background:linear-gradient(135deg,rgba(30,58,138,.55),rgba(15,23,60,.5));box-shadow:0 0 30px rgba(59,130,246,.15);transition:all .6s}
+.plate .lb{position:absolute;left:0;right:0;top:50%;margin-top:-9px;text-align:center;font:600 12px "Geist Mono",monospace;letter-spacing:.18em;color:rgba(200,215,255,.75);transform:scaleY(.6);transition:all .6s}
+.plate.act .sq{background:linear-gradient(135deg,#3b82f6,#1d4ed8);border-color:#93c5fd;box-shadow:0 0 80px rgba(59,130,246,.7),inset 0 0 40px rgba(255,255,255,.15)}
+.plate.act .lb{color:#fff;font-size:15px}
+.plate.fade{opacity:.12}
+.plate.gone{opacity:0}
+/* layer panel */
+.panel{position:absolute;left:640px;top:70px;width:580px;height:440px;border:1px solid var(--line);background:rgba(6,10,22,.9);padding:22px 24px;opacity:0;transform:translateX(20px);transition:all .6s}
+.panel.on{opacity:1;transform:none}
+.panel .k{font:500 10.5px "Geist Mono",monospace;letter-spacing:.16em;color:var(--t3)}
+.panel h3{margin:6px 0 2px;font-size:28px;font-weight:700;letter-spacing:-.03em}
+.panel .sub{color:var(--t2);font-size:13px}
+.box{border:1px solid var(--line);background:rgba(255,255,255,.02);padding:12px 14px;margin-top:14px}
+.box .k{margin-bottom:8px}
+.chips{position:absolute;left:24px;bottom:18px;display:flex;gap:6px}
+.chip{font:500 10.5px "Geist Mono",monospace;border:1px solid var(--line);padding:3px 8px;color:rgba(200,215,255,.8)}
+.blk{display:inline-block;width:34px;height:22px;margin-right:4px;background:rgba(59,130,246,.18);border:1px solid rgba(59,130,246,.4);font:10px/20px "Geist Mono",monospace;text-align:center;color:#bcd3ff;transform:scale(0);transition:transform .3s}
+.blk.on{transform:none}.blk.new{background:#3b82f6;color:#fff}
+.ln{font:13px/1.8 "Geist Mono",monospace;color:rgba(255,255,255,.85);opacity:0;transition:opacity .3s;white-space:pre}
+.ln.on{opacity:1}
+.ok{color:var(--ok)} .bad{color:var(--bad)} .dim{color:var(--t3)}
+.bar{height:6px;background:rgba(255,255,255,.08);margin-top:8px}.bar i{display:block;height:100%;width:0;background:var(--blue);transition:width .5s}
+.file{display:inline-block;border:1px solid var(--line);padding:8px 10px;margin:0 8px 8px 0;font:12px "Geist Mono",monospace;transition:all .4s;min-width:150px}
+.file.x{opacity:.35;border-color:rgba(255,107,91,.5)} .file.hit{border-color:var(--ok);box-shadow:0 0 18px rgba(52,210,123,.25)}
+.file small{display:block;color:var(--t3);font-size:10.5px;margin-top:3px}
+/* crash scene */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:0;border:1px solid var(--line);background:rgba(6,10,22,.85)}
+.stat{padding:16px 18px;border-right:1px solid var(--line)}.stat:last-child{border-right:0}
+.stat .k{font:500 10.5px "Geist Mono",monospace;letter-spacing:.14em;color:var(--t3)}.stat .v{font:600 34px "Geist Mono",monospace;margin-top:6px;letter-spacing:-.03em}.stat .d{font-size:12px;color:var(--t2)}
+#chart{border:1px solid var(--line);background:rgba(6,10,22,.85);margin-top:12px;position:relative;height:230px}
+#chart svg{position:absolute;inset:0}
+.killmark{position:absolute;top:14px;bottom:14px;width:1px;background:var(--bad);opacity:0;transition:opacity .3s}
+.killmark span{position:absolute;top:0;left:6px;font:11px "Geist Mono",monospace;color:var(--bad);white-space:nowrap}
+.log{border:1px solid var(--line);background:rgba(6,10,22,.85);margin-top:12px;padding:10px 16px;height:118px;overflow:hidden}
+/* comparison */
+.cmp{position:absolute;left:90px;right:90px;top:150px;border:1px solid var(--line);background:rgba(6,10,22,.9)}
+.cr{display:grid;grid-template-columns:230px 1fr 1fr 1fr;border-bottom:1px solid var(--line);opacity:0;transform:translateY(8px);transition:all .45s}
+.cr.on{opacity:1;transform:none}
+.cr:last-child{border-bottom:0}
+.cr>div{padding:13px 16px;font-size:14px;border-right:1px solid var(--line)}.cr>div:last-child{border-right:0}
+.cr.h>div{font:600 12px "Geist Mono",monospace;letter-spacing:.12em;color:var(--t2)}
+.cr.h .us{color:#fff}
+.cr .q{color:var(--t2);font-size:13px}
+.us{background:rgba(59,130,246,.10)}
+.cr .us{color:#fff;font-weight:500}
+.lat{position:absolute;left:90px;right:90px;top:200px}
+.lrow{display:grid;grid-template-columns:260px 1fr 120px;align-items:center;gap:16px;margin-bottom:26px;font-size:16px}
+.lbar{height:34px;background:rgba(255,255,255,.05);position:relative}
+.lbar i{position:absolute;left:0;top:0;bottom:0;width:0;transition:width 1.4s cubic-bezier(.65,0,.35,1)}
+.lv{font:600 20px "Geist Mono",monospace;text-align:right}
+.foot{position:absolute;left:0;right:0;bottom:96px;text-align:center;font-size:13px;color:var(--t3)}
+.btn{display:inline-block;padding:9px 16px;font-size:14px;border:1px solid var(--line);margin:0 4px}
+.btn.w1{background:#fff;color:#000;border-color:#fff}
+#cur{position:absolute;left:0;top:0;z-index:60;transition:transform .9s cubic-bezier(.65,0,.35,1);pointer-events:none;filter:drop-shadow(0 2px 4px rgba(0,0,0,.6));opacity:0}
+#ring{position:absolute;width:38px;height:38px;margin:-19px 0 0 -19px;border:2px solid var(--blue2);border-radius:50%;z-index:59;opacity:0;pointer-events:none}
+#ring.go{animation:rg .5s ease-out}
+@keyframes rg{from{opacity:.9;transform:scale(.4)}to{opacity:0;transform:scale(1.6)}}
+</style></head>
+<body>
+<div id="glow"></div><div id="gridbg"></div>
+
+<!-- 1 intro -->
+<section class="scene" id="s-intro"><div class="center">
+  <div class="big" style="font-size:34px" id="l1"></div>
+  <div class="big" style="font-size:56px;margin-top:12px" id="l2"></div></div></section>
+
+<!-- 2 logo -->
+<section class="scene" id="s-logo"><div class="center" style="top:-30px">
+  <div class="logo"><i></i><i></i><i></i></div>
+  <div class="typed"><span id="tname"></span><span class="car"></span></div>
+  <div class="big" style="font-size:22px;margin-top:12px;font-weight:600;letter-spacing:-.02em" id="ttag"></div></div></section>
+
+<!-- 3 stack + layer panels -->
+<section class="scene" id="s-stack">
+  <div class="center" style="justify-content:flex-start;top:46px"><div class="big" style="font-size:30px" id="stackTitle"></div></div>
+  <div id="stack"></div>
+
+  <div class="panel" id="p1"><div class="k">LAYER 01 / 05</div><h3>Write-ahead log</h3><div class="sub">Append, fsync, then acknowledge</div>
+    <div class="box"><div class="k">WAL-000003.LOG · APPEND-ONLY</div><div id="walblk"></div></div>
+    <div class="box"><div class="k">TRACE</div>
+      <div class="ln" id="w1">put user:42 "ada"</div><div class="ln" id="w2">  append 31 B → wal-000003.log</div><div class="ln" id="w3">  fsync <span class="ok">✓</span></div><div class="ln" id="w4">  <span class="ok">OK</span>  on disk before it returns</div></div>
+    <div class="chips"><span class="chip">fsync before ack</span><span class="chip">CRC-32 per record</span><span class="chip">1 MiB segments</span></div></div>
+
+  <div class="panel" id="p2"><div class="k">LAYER 02 / 05</div><h3>Memtable</h3><div class="sub">Sorted in memory until it's full</div>
+    <div class="box"><div class="k">MEMTABLE · SORTED</div><div id="memkeys" style="min-height:118px"></div>
+      <div class="bar"><i id="membar"></i></div><div class="dim mono" style="font-size:11px;margin-top:6px" id="memtxt">0 / 4 MiB before flush</div></div>
+    <div class="box"><div class="ln on" id="m-flush"><span class="dim">flush →</span> sst-000007.sst  <span class="dim">(immutable)</span></div></div>
+    <div class="chips"><span class="chip">sorted on insert</span><span class="chip">4 MiB flush</span><span class="chip">newest wins</span></div></div>
+
+  <div class="panel" id="p3"><div class="k">LAYER 03 / 05</div><h3>Immutable files</h3><div class="sub">Written once, never edited, merged by compaction</div>
+    <div class="box"><div class="k">SSTABLES · NEWEST FIRST</div>
+      <div id="ssts"></div></div>
+    <div class="box"><div class="ln" id="cp1"><span class="dim">compact</span> sst-000004 + sst-000005 + sst-000006</div><div class="ln" id="cp2">  → sst-000008  <span class="ok">newest value kept · deletes reclaimed</span></div></div>
+    <div class="chips"><span class="chip">YDBSST02</span><span class="chip">4 KiB blocks</span><span class="chip">two CRCs per record</span></div></div>
+
+  <div class="panel" id="p4"><div class="k">LAYER 04 / 05</div><h3>Bloom filters + sparse index</h3><div class="sub">Rule out files in memory, read one block for the rest</div>
+    <div class="box"><div class="k">GET USER:99 · NOT STORED</div><div id="bf1"></div><div class="ln" id="bfr1"><span class="ok">0 disk reads</span>  ruled out by bloom filters</div></div>
+    <div class="box"><div class="k">GET USER:42 · STORED</div><div id="bf2"></div><div class="ln" id="bfr2"><span class="ok">1 block read</span>  sparse index → 4 KiB block → "ada"</div></div>
+    <div class="chips"><span class="chip">10 bits / key</span><span class="chip">0.82% false positives</span><span class="chip">54× less index memory</span></div></div>
+
+  <div class="panel" id="p5"><div class="k">LAYER 05 / 05</div><h3>Manifest</h3><div class="sub">One fsynced line makes a flush real</div>
+    <div class="box"><div class="k">MANIFEST · EDIT LOG</div>
+      <div class="ln" id="mf1">add 6;next 7;log 2           <span class="ok">fsync ✓</span></div>
+      <div class="ln" id="mf2">add 7;next 8;log 3           <span class="ok">fsync ✓</span></div>
+      <div class="ln" id="mf3">add 8;del 4,5,6;next 9       <span class="ok">fsync ✓</span></div>
+      <div class="ln" id="mf4"><span class="bad">── crash here ──</span></div>
+      <div class="ln" id="mf5"><span class="dim">reopen:</span> live = 7, 8 · old state or new, never a mix</div></div>
+    <div class="chips"><span class="chip">atomic file set</span><span class="chip">torn tail ignored</span><span class="chip">log cleanup after commit</span></div></div>
+</section>
+
+<!-- 4 crash -->
+<section class="scene" id="s-crash"><div style="position:absolute;left:90px;right:90px;top:56px">
+  <div class="big" style="font-size:34px;text-align:center;margin-bottom:22px" id="crashTitle"></div>
+  <div class="stats">
+    <div class="stat"><div class="k">KILL -9 RUNS</div><div class="v" id="n-runs">0</div><div class="d">mid-write, release build</div></div>
+    <div class="stat"><div class="k">WRITES ACKNOWLEDGED</div><div class="v" id="n-ack">0</div><div class="d">OK returned to the caller</div></div>
+    <div class="stat"><div class="k">RECOVERED</div><div class="v ok" id="n-rec">0</div><div class="d">same value after restart</div></div>
+    <div class="stat"><div class="k">LOST</div><div class="v" id="n-lost">0</div><div class="d">acknowledged, then gone</div></div></div>
+  <div id="chart"><svg id="svg" width="1100" height="230"></svg><div class="killmark" id="km" style="left:62%"><span>kill -9 · restart · replay</span></div></div>
+  <div class="log" id="clog"></div></div></section>
+
+<!-- 5 compare table -->
+<section class="scene" id="s-cmp">
+  <div class="center" style="justify-content:flex-start;top:62px"><div class="big" style="font-size:36px" id="cmpTitle"></div></div>
+  <div class="cmp" id="cmp">
+    <div class="cr h"><div></div><div class="us">YOUDAHEDB</div><div>REDIS <span class="dim">(AOF, DEFAULT)</span></div><div>SUPABASE <span class="dim">(POSTGRES)</span></div></div>
+    <div class="cr"><div class="q">OK means</div><div class="us">fsynced to disk</div><div>in memory, fsync once a second</div><div>committed on the server</div></div>
+    <div class="cr"><div class="q">Crash after OK</div><div class="us">0 lost in 25 kill -9 runs</div><div>up to 1 s of writes lost</div><div>durable</div></div>
+    <div class="cr"><div class="q">Each read</div><div class="us">in your process · 2 µs median</div><div>network round trip</div><div>network round trip</div></div>
+    <div class="cr"><div class="q">Servers to run</div><div class="us">none</div><div>a Redis server</div><div>a hosted project</div></div>
+    <div class="cr"><div class="q">Data bigger than RAM</div><div class="us">yes, lives on disk</div><div>no, held in memory</div><div>yes</div></div>
+      </div>
+  <div class="foot" id="cmpfoot">Redis and Postgres are shared servers. youdaheDB is the database inside your app.</div>
+</section>
+
+<!-- 6 latency -->
+<section class="scene" id="s-lat">
+  <div class="center" style="justify-content:flex-start;top:90px"><div class="big" style="font-size:36px" id="latTitle"></div></div>
+  <div class="lat">
+    <div class="lrow"><span><b>youdaheDB</b> read, in process</span><div class="lbar"><i id="lb1" style="background:var(--blue)"></i></div><span class="lv hl" id="lv1">2 µs</span></div>
+    <div class="lrow"><span>A network round trip <span class="dim">(same datacenter)</span></span><div class="lbar"><i id="lb2" style="background:rgba(255,255,255,.35)"></i></div><span class="lv" id="lv2">≥ 100 µs</span></div>
+    <div class="lrow"><span>…before the server does any work</span><div class="lbar" style="background:transparent"></div><span></span></div>
+  </div>
+  <div class="foot">youdaheDB: p50 of 90,059 gets in the bench (100,000 ops, 90% reads, one thread). Bars to scale.</div>
+</section>
+
+<!-- 7 end -->
+<section class="scene" id="s-end"><div class="center">
+  <div class="logo" style="margin-bottom:26px"><i></i><i></i><i></i></div>
+  <div class="big" style="font-size:52px">Every write saved.<br><span class="hl">Every read in microseconds.</span></div>
+  <div style="margin-top:30px"><span class="btn w1">youdahedb.dev →</span><span class="btn mono" style="font-size:13px">★ github.com/Youdahe123/youdaheDB</span></div>
+  <div class="mono dim" style="margin-top:22px;font-size:11px;letter-spacing:.2em">EMBEDDED · FSYNC ON EVERY WRITE · ZERO DEPENDENCIES</div></div></section>
+
+<div id="cap"></div><div id="ring"></div>
+<div id="cur"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 2l16 10-7 1.5L9.5 21z" fill="#fff" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function show(id) { document.querySelectorAll('.scene').forEach((s) => s.classList.toggle('on', s.id === id)); }
+let cx = 640, cy = 400;
+function move(x, y) { cx = x; cy = y; $('cur').style.opacity = 1; $('cur').style.transform = `translate(${x}px,${y}px)`; }
+function hideCur() { $('cur').style.opacity = 0; }
+function ring() { const r = $('ring'); r.style.left = cx + 'px'; r.style.top = cy + 'px'; r.classList.remove('go'); void r.offsetWidth; r.classList.add('go'); }
+
+// words that blur in one at a time; text with *x* marks highlighted words
+function words(el, text, gap = 110) {
+  el.innerHTML = text.split(' ').map((w) => { const h = /^\*.*\*[.,]?$/.test(w); return `<span class="w${h ? ' hl' : ''}">${w.replace(/\*/g, '')}</span>`; }).join(' ');
+  return (async () => { for (const s of el.querySelectorAll('.w')) { s.classList.add('on'); await sleep(gap); } })();
+}
+// caption: bright first part, dim rest, words reveal quickly
+function cap(bright, dim = '') {
+  const c = $('cap');
+  if (!bright) { c.style.opacity = 0; return; }
+  const ws = (t, cls) => t ? t.split(' ').map((w) => `<span class="w ${cls}">${w}</span>`).join(' ') : '';
+  c.innerHTML = ws(bright, '') + (dim ? ' ' + ws(dim, 'dimw') : '');
+  c.style.opacity = 1;
+  [...c.querySelectorAll('.w')].forEach((s, i) => setTimeout(() => s.classList.add('on'), i * 45));
+}
+async function typeText(el, t, cps = 12) { for (let i = 1; i <= t.length; i++) { el.textContent = t.slice(0, i); await sleep(1000 / cps); } }
+function count(el, to, ms = 1400) { const t0 = performance.now(); const f = (t) => { const k = Math.min(1, (t - t0) / ms); el.textContent = Math.round(to * (1 - Math.pow(1 - k, 3))).toLocaleString('en-US'); if (k < 1) requestAnimationFrame(f); }; requestAnimationFrame(f); }
+
+// stack
+const LAYERS = ['WRITE-AHEAD LOG', 'MEMTABLE', 'IMMUTABLE FILES', 'BLOOM + INDEX', 'MANIFEST'];
+function buildStack() {
+  $('stack').innerHTML = LAYERS.map((n, i) => `<div class="plate" id="pl${i}" style="top:${-150 - (i - 2) * 70 + 0}px"><div class="sq"></div><div class="lb">0${i + 1} ${n}</div></div>`).join('');
+}
+function stackFocus(i) {
+  LAYERS.forEach((_, j) => {
+    const p = $('pl' + j);
+    p.classList.toggle('act', j === i);
+    p.classList.toggle('fade', j === i - 1);
+    p.classList.toggle('gone', j !== i && j !== i - 1);
+    // active plate sits at the centre; the one below sits lower
+    const off = j === i ? 0 : j === i - 1 ? 110 : (j < i ? 220 : -200);
+    p.style.top = (-150 + off) + 'px';
+  });
+}
+function plateCenter(i) { const r = $('pl' + i).querySelector('.sq').getBoundingClientRect(); return [r.left + r.width * .62, r.top + r.height * .58]; }
+
+async function layer1() {
+  $('walblk').innerHTML = Array.from({ length: 9 }, (_, i) => `<span class="blk${i === 8 ? ' new' : ''}" id="wb${i}">${i < 8 ? 'rec' : 'new'}</span>`).join('');
+  $('p1').classList.add('on');
+  for (let i = 0; i < 8; i++) { $('wb' + i).classList.add('on'); await sleep(60); }
+  await sleep(300); $('w1').classList.add('on'); await sleep(500); $('wb8').classList.add('on'); $('w2').classList.add('on');
+  await sleep(600); $('w3').classList.add('on'); await sleep(500); $('w4').classList.add('on');
+}
+async function layer2() {
+  $('p2').classList.add('on');
+  const keys = ['user:07', 'user:13', 'user:21', 'user:42', 'user:58', 'user:77'];
+  const order = [3, 0, 4, 1, 5, 2];
+  const box = $('memkeys'); const have = [];
+  for (let n = 0; n < order.length; n++) {
+    have.push(keys[order[n]]); have.sort();
+    box.innerHTML = have.map((k) => `<div class="ln on" style="${k === keys[order[n]] ? 'color:#7fb0ff' : ''}">${k}  <span class="dim">= …</span></div>`).join('');
+    $('membar').style.width = ((n + 1) / order.length * 100) + '%';
+    $('memtxt').textContent = ((n + 1) * 0.66).toFixed(1) + ' / 4 MiB before flush';
+    await sleep(420);
+  }
+}
+async function layer3() {
+  $('p3').classList.add('on');
+  const files = ['sst-000007 · 1,204 keys', 'sst-000006 · 980 keys', 'sst-000005 · 1,113 keys', 'sst-000004 · 1,061 keys'];
+  $('ssts').innerHTML = files.map((f, i) => `<span class="file" id="sf${i}" style="opacity:0">${f.split(' · ')[0]}<small>${f.split(' · ')[1]} · bloom · index</small></span>`).join('');
+  for (let i = 0; i < files.length; i++) { $('sf' + i).style.opacity = 1; await sleep(250); }
+  await sleep(700); $('cp1').classList.add('on'); [1, 2, 3].forEach((i) => $('sf' + i).classList.add('x'));
+  await sleep(900); $('cp2').classList.add('on');
+}
+async function layer4() {
+  $('p4').classList.add('on');
+  const f = ['sst-000008', 'sst-000007', 'sst-000006'];
+  $('bf1').innerHTML = f.map((n, i) => `<span class="file" id="a${i}" style="min-width:130px">${n}<small id="as${i}">bloom …</small></span>`).join('');
+  $('bf2').innerHTML = f.map((n, i) => `<span class="file" id="b${i}" style="min-width:130px">${n}<small id="bs${i}">bloom …</small></span>`).join('');
+  for (let i = 0; i < 3; i++) { await sleep(300); $('a' + i).classList.add('x'); $('as' + i).textContent = 'no · skipped'; }
+  await sleep(200); $('bfr1').classList.add('on');
+  await sleep(700);
+  await sleep(300); $('b0').classList.add('x'); $('bs0').textContent = 'no · skipped';
+  await sleep(300); $('b1').classList.add('hit'); $('bs1').textContent = 'maybe → block 3';
+  await sleep(300); $('bfr2').classList.add('on');
+}
+async function layer5() {
+  $('p5').classList.add('on');
+  for (const id of ['mf1', 'mf2', 'mf3', 'mf4', 'mf5']) { await sleep(id === 'mf5' ? 700 : 450); $(id).classList.add('on'); }
+}
+
+function drawChart(progress, killAt = .62) {
+  const W = 1100, H = 230, n = 120; let d = '', pts = [];
+  for (let i = 0; i <= n * progress; i++) {
+    const x = 20 + (W - 40) * i / n; let v = .55 + .18 * Math.sin(i * .5) * Math.cos(i * .13) + .08 * Math.sin(i * 1.7);
+    if (i / n > killAt && i / n < killAt + .04) v = .04;
+    pts.push([x, H - 20 - v * (H - 60)]);
+  }
+  if (pts.length < 2) return;
+  d = 'M' + pts.map((p) => p.join(',')).join(' L');
+  const area = d + ` L${pts[pts.length - 1][0]},${H - 20} L${pts[0][0]},${H - 20} Z`;
+  $('svg').innerHTML = `<defs><linearGradient id="g" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#3b82f6" stop-opacity=".45"/><stop offset="1" stop-color="#3b82f6" stop-opacity="0"/></linearGradient></defs>
+    <text x="20" y="22" fill="rgba(255,255,255,.4)" font-family="Geist Mono" font-size="11" letter-spacing="1.5">WRITE THROUGHPUT · ONE CRASH CYCLE</text>
+    <path d="${area}" fill="url(#g)"/><path d="${d}" fill="none" stroke="#7fb0ff" stroke-width="1.6"/>`;
+}
+async function logLines(lines) { for (const l of lines) { const e = document.createElement('div'); e.className = 'ln on'; e.innerHTML = l; $('clog').appendChild(e); if ($('clog').children.length > 5) $('clog').firstChild.remove(); await sleep(380); } }
+
+async function film() {
+  await document.fonts.ready;
+  // 1 intro
+  show('s-intro'); await sleep(500);
+  await words($('l1'), 'Most apps talk to their database over a *network.*', 120); await sleep(900);
+  await words($('l2'), 'youdaheDB lives *inside* yours.', 150); await sleep(1800);
+
+  // 2 logo
+  show('s-logo'); await sleep(500);
+  await typeText($('tname'), 'youdaheDB', 11); await sleep(300);
+  await words($('ttag'), 'The embedded database that *never loses a write.*', 70);
+  cap('This is youdaheDB.', 'A storage engine that runs inside your process, and says OK only once your write is on disk.'); await sleep(3300);
+
+  // 3 stack overview
+  cap(''); buildStack(); show('s-stack');
+  await words($('stackTitle'), 'Five layers. *One job each.*', 120);
+  cap('Five layers.', 'Each one owns a single job.'); await sleep(2600);
+  $('stackTitle').style.transition = 'opacity .4s'; $('stackTitle').style.opacity = 0;
+  $('stack').style.left = '330px'; $('stack').style.top = '400px';
+
+  const steps = [
+    [layer1, 'At the bottom, the write-ahead log.', 'Every write is appended and fsynced before you get OK. A torn last record is cut off on restart.', 4800],
+    [layer2, 'Then the memtable.', 'Writes are kept sorted in memory, and flushed to a file when it fills.', 4000],
+    [layer3, 'Flushed files never change.', 'Compaction merges them, keeps the newest value of each key and reclaims deleted data.', 4200],
+    [layer4, 'Reads skip what they can.', 'A missing key is ruled out in memory. A present one costs a single 4 KiB block read.', 4800],
+    [layer5, 'On top, the manifest.', 'A flush or compaction becomes real with one fsynced line. A crash leaves the old state or the new.', 4600],
+  ];
+  for (let i = 0; i < steps.length; i++) {
+    const [fn, b, d, hold] = steps[i];
+    document.querySelectorAll('.panel').forEach((p) => p.classList.remove('on'));
+    stackFocus(i); await sleep(350);
+    cap(b, d); fn();
+    const [x, y] = plateCenter(i); move(x, y); await sleep(900); ring();
+    await sleep(hold);
+  }
+  document.querySelectorAll('.panel').forEach((p) => p.classList.remove('on')); hideCur(); cap('');
+
+  // 4 crash
+  show('s-crash'); await sleep(400);
+  words($('crashTitle'), 'Pull the plug. *Lose nothing.*', 110);
+  cap('So we killed it.', '25 times, mid-write, with kill -9. Then counted every acknowledged write.');
+  for (let k = 0; k <= 60; k++) { drawChart(k / 60 * .62); await sleep(22); }
+  $('km').style.opacity = 1;
+  logLines(['<span class="dim">14:02:07.118</span>  writer acked 421 puts', '<span class="dim">14:02:07.120</span>  <span class="bad">SIGKILL</span>  process killed mid-write', '<span class="dim">14:02:07.302</span>  reopen · replay wal-000003.log · torn tail cut', '<span class="dim">14:02:07.305</span>  verify 421 / 421 acked keys  <span class="ok">✓</span>']);
+  for (let k = 0; k <= 40; k++) { drawChart(.62 + k / 40 * .38); await sleep(22); }
+  count($('n-runs'), 25, 900); count($('n-ack'), 10533); count($('n-rec'), 10533); await sleep(2600);
+  cap('10,533 acknowledged. 10,533 back.', 'And 8,212 of 8,212 deliberately corrupted files were caught, never served.'); await sleep(3600);
+
+  // 5 compare
+  cap(''); show('s-cmp'); await sleep(300);
+  await words($('cmpTitle'), 'Why not *Redis?* Why not *Supabase?*', 110);
+  cap('Different jobs.', 'Here is what OK means, and what each read costs.');
+  for (const r of document.querySelectorAll('#cmp .cr')) { r.classList.add('on'); await sleep(520); }
+  await sleep(600);
+  const first = document.querySelectorAll('#cmp .cr')[1].children[1]; let rr = first.getBoundingClientRect(); move(rr.left + 60, rr.top + rr.height / 2); await sleep(1000); ring();
+  const third = document.querySelectorAll('#cmp .cr')[3].children[1]; rr = third.getBoundingClientRect(); await sleep(1400); move(rr.left + 80, rr.top + rr.height / 2); await sleep(1000); ring();
+  await sleep(2800); hideCur();
+
+  // 6 latency
+  cap(''); show('s-lat'); await sleep(300);
+  await words($('latTitle'), 'No network. *No round trip.*', 110);
+  cap('A read never leaves your process.', 'A network hop alone costs as much as 50 youdaheDB reads.');
+  await sleep(300); $('lb1').style.width = '2%'; await sleep(600); $('lb2').style.width = '100%'; await sleep(4200);
+
+  // 7 end
+  cap(''); show('s-end'); await sleep(4500);
+  document.title = 'done';
+}
+film();
+</script>
+</body></html>

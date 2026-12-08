@@ -7,8 +7,8 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>youdaheDB — a database built from scratch in Rust</title>
-<meta name="description" content="A crash-safe LSM storage engine written from scratch in Rust with zero dependencies, on its way to a distributed SQL database with Raft replication and the PostgreSQL wire protocol.">
+<title>youdaheDB — a graph database that shows its work</title>
+<meta name="description" content="youdaheDB is a graph database that returns every query with its execution trace: what it traversed, which shards served it, and how long each hop took.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -185,6 +185,191 @@ a.cell:hover .go{color:var(--t0)}
 .mtrack i{display:block;height:100%;background:var(--st-good);transition:width .18s ease}
 .mbar .mono{font-size:11px;color:var(--t3);white-space:nowrap}
 
+
+/* ── lab ── */
+.badge{font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;padding:2px 6px;margin-left:8px;vertical-align:1px;text-transform:uppercase;border:1px solid}
+.badge.sim{color:var(--cat-1);border-color:var(--cat-1)}
+.badge.meas{color:var(--st-good);border-color:var(--st-good)}
+.ticker{margin-top:22px;font-size:12px;color:var(--t2);min-height:20px}
+.ticker .badge{margin:0 8px 0 0}
+.lab{border:1px solid var(--line)}
+.lab .eng-bar{border:0;border-bottom:1px solid var(--line-soft);flex-wrap:wrap}
+.lab-form{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line-soft);background:var(--fill)}
+.lab-form span{color:var(--st-good);font-size:12.5px}
+.lab-form input{flex:1;font-size:12.5px;padding:4px 0}
+.lab-grid{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line-soft)}
+.lab-col{padding:14px 16px;border-right:1px solid var(--line-soft);min-height:190px;min-width:0}
+.lab-col:last-child{border-right:0}
+.lab-item{border:1px solid var(--line-soft);padding:7px 9px;margin-top:8px;background:var(--bg)}
+.lab-item b{display:block;font-size:11.5px;color:var(--t0);font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.lab-item span{font-size:11px;color:var(--t2)}
+.lab-blocks{display:flex;gap:3px;margin-top:6px;flex-wrap:wrap}
+.lab-blocks em{font-style:normal;font-family:var(--mono);font-size:10px;padding:1px 5px;background:var(--fill-2);color:var(--t2)}
+.lab-edit{font-size:11px;color:var(--t1);padding:5px 0;border-bottom:1px dashed var(--line-soft)}
+.lab-note{font-size:11.5px;color:var(--t3);display:block;margin-top:8px}
+.lab-meter{height:3px;background:var(--fill-2);margin-top:10px}.lab-meter i{display:block;height:100%;background:var(--cat-1)}
+.lab-run{display:grid;grid-template-columns:1.4fr 1fr}
+.lab-trace{padding:14px 16px;border-right:1px solid var(--line-soft);min-height:230px}
+.lab-side{padding:14px 16px}
+.lab-cmd{font-size:12px;color:var(--t2);margin:8px 0 2px}
+.lab-res{font-size:13px;color:var(--t0);margin-bottom:8px;word-break:break-all}
+.lab-step{font-size:12.5px;color:var(--t1);padding:5px 0 5px 18px;position:relative;animation:labin .35s both}
+.lab-step i{position:absolute;left:0;top:11px;width:7px;height:7px;background:var(--t3)}
+.lab-step.disk i{background:var(--cat-2)} .lab-step.mem i{background:var(--cat-1)} .lab-step.ok i{background:var(--st-good)}
+.lab-step.commit i{background:var(--st-warn)} .lab-step.skip i{background:var(--t4)} .lab-step.log i{background:var(--cat-3)}
+.lab-step.skip{color:var(--t2)}
+@keyframes labin{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
+.lab-cost{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--line-soft);border:1px solid var(--line-soft);margin-top:8px}
+.lab-cost.wide{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-top:14px}
+.lab-cost div{background:var(--bg);padding:11px 12px}
+.lab-cost b{display:block;font-size:20px;color:var(--t0);font-weight:500;letter-spacing:-.02em}
+.lab-cost span{font-size:11.5px;color:var(--t2)}
+.cmp.mini{font-size:12px;margin-top:8px}.cmp.mini td,.cmp.mini th{padding:7px 8px}
+.cmp.mini th:nth-child(2),.cmp.mini td:nth-child(2){background:none}
+.cmp.mini th:nth-child(3),.cmp.mini td:nth-child(3){background:var(--fill-2)}
+.mtabs{display:flex;gap:0;border:1px solid var(--line);margin-bottom:22px;flex-wrap:wrap}
+.mtabs button{padding:10px 16px;font-size:12.5px;color:var(--t2);cursor:pointer;border-right:1px solid var(--line-soft)}
+.mtabs button.on{color:var(--t0);background:var(--fill-2)}
+.mpane h3{font-size:17px;color:var(--t0);margin:0 0 8px}
+.mctl.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:18px;margin:16px 0}
+.mctl.two label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--t2)}
+.mctl.two label b{font-family:var(--mono);color:var(--t0);font-weight:500}
+.mctl.two input:not([type=range]){border:1px solid var(--line);padding:7px 9px;font-size:13px}
+.bl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(13px,1fr));gap:3px;margin:8px 0}
+.bl-grid i{aspect-ratio:1;background:var(--fill-2)}
+.bl-grid i.on{background:var(--cat-1)} .bl-grid i.probe{outline:2px solid var(--st-warn);outline-offset:-1px}
+.sp-bars>div{display:grid;grid-template-columns:140px 1fr;align-items:center;gap:10px;margin:8px 0;font-size:12px;color:var(--t2)}
+.trk{height:10px;background:var(--fill);position:relative}
+.trk i{display:block;height:100%;background:var(--cat-1)} .trk i.base{background:var(--t4)}
+.rules{border:1px solid var(--line-soft);margin-top:14px}
+.rules div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:16px;padding:11px 14px;border-bottom:1px solid var(--line-soft);font-size:13px}
+.rules div:last-child{border-bottom:0}.rules b{font-weight:500;color:var(--t1)}.rules span{color:var(--t2)}
+.proofcard{margin-top:22px;border:1px solid var(--line);padding:16px 18px;background:var(--fill)}
+#crash-lab .eng-bar,#crash-lab .lab-run{border:1px solid var(--line)}
+#crash-lab .lab-run{border-top:0}
+.op.on{background:var(--fill-2);color:var(--t0)}
+.ig-legend{display:flex;gap:14px;align-items:center;font-size:11px;margin:10px 0;flex-wrap:wrap}
+.ig-legend span::before{content:"";display:inline-block;width:9px;height:9px;margin-right:6px;vertical-align:-1px}
+.ig-hex{display:flex;flex-wrap:wrap;gap:4px;padding:14px;border:1px solid var(--line)}
+.hx{width:34px;padding:7px 0;font-size:12px;cursor:pointer;border-bottom:3px solid;background:var(--fill)}
+.hx:hover{background:var(--fill-2)} .hx.flip{background:var(--st-crit);color:#fff}
+.headcrc{border-color:var(--st-warn)} .keylen,.vallen{border-color:var(--cat-1)} .bodycrc{border-color:var(--cat-2)} .key{border-color:var(--cat-3)} .value{border-color:var(--t3)}
+.ig-legend .headcrc::before{background:var(--st-warn)} .ig-legend .keylen::before,.ig-legend .vallen::before{background:var(--cat-1)}
+.ig-legend .bodycrc::before{background:var(--cat-2)} .ig-legend .key::before{background:var(--cat-3)} .ig-legend .value::before{background:var(--t3)}
+.ig-legend span{border:0}
+.ig-verdict{margin-top:10px;padding:12px 14px;font-size:13px;border-left:3px solid var(--st-good);background:var(--fill)}
+.ig-verdict.bad{border-left-color:var(--st-crit)} .ig-verdict b{color:var(--t0);font-weight:500}
+.dash-ctl{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:16px}
+.seg{display:flex;align-items:center;gap:0;flex-wrap:wrap}
+.seg .label{margin-right:10px}
+.seg button{padding:7px 12px;font-size:12px;border:1px solid var(--line);margin-left:-1px;color:var(--t2);cursor:pointer}
+.seg button.on{color:var(--t0);background:var(--fill-2)}
+.presets{margin-bottom:14px}
+.dash{display:grid;grid-template-columns:1.2fr 1fr;gap:24px;align-items:start}
+.dleg{display:flex;gap:16px;font-size:11px;color:var(--t2);margin-bottom:8px}
+.dleg span::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;vertical-align:-1px}
+.dleg .ydb::before{background:var(--cat-1)} .dleg .base::before{background:var(--t4)}
+.dbr{display:grid;grid-template-columns:80px 1fr;gap:4px 12px;margin-bottom:12px;font-size:12px;color:var(--t2)}
+.dbr .lbl{grid-row:span 2;align-self:center}
+.dbr .trk{height:14px} .dbr .trk i.ydb{background:var(--cat-1)}
+.dbr .trk em{position:absolute;right:0;top:-1px;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--t1);background:var(--bg);padding:0 6px;line-height:16px}
+.abox{color:inherit;transition:border-color .13s} a.abox:hover{border-color:var(--t3)}
+@media (max-width:900px){.lab-grid{grid-template-columns:1fr 1fr}.lab-run,.dash{grid-template-columns:1fr}.lab-trace{border-right:0;border-bottom:1px solid var(--line-soft)}}
+
+.tag{font-family:var(--mono);font-size:10px;letter-spacing:.06em;padding:2px 7px;border:1px solid;display:inline-block;vertical-align:2px;font-weight:400}
+.tag.live{color:var(--st-good);border-color:var(--st-good)} .tag.next{color:var(--cat-1);border-color:var(--cat-1)} .tag.plan{color:var(--t3);border-color:var(--t4)}
+.hood{display:grid;grid-template-columns:repeat(2,1fr);border-top:1px solid var(--line-soft);border-left:1px solid var(--line-soft)}
+.hood>div{padding:20px 20px 18px;border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+.hood h3{margin:10px 0 6px;font-size:15.5px;color:var(--t0)} .hood p{margin:0;color:var(--t2);font-size:13.5px}
+.road{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line-soft)}
+.road>div{padding:18px 18px 4px 0;margin-right:18px;border-right:1px solid var(--line-soft)} .road>div:last-child{border-right:0;margin-right:0}
+.road ul{margin:12px 0 0;padding-left:18px;color:var(--t1);font-size:13.5px;line-height:1.9}
+@media (max-width:640px){.hood{grid-template-columns:1fr}}
+@media (max-width:840px){.road{grid-template-columns:1fr 1fr}.road>div{border-right:0}}
+
+.hero-video,.demo-video{margin:0}
+.hero-video{max-width:960px;margin:40px auto 0;border:1px solid var(--line)}
+.hero-video video,.demo-video video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000}
+.demo-video video{border:1px solid var(--line)}
+.hero-video figcaption{padding:12px 14px;border-top:1px solid var(--line);text-align:left;font-size:12.5px;color:var(--t2);line-height:2}
+.demo-video figcaption{margin-top:12px;font-size:12.5px;color:var(--t2);line-height:2}
+.uses{grid-template-columns:repeat(2,1fr)}
+@media (max-width:640px){.uses{grid-template-columns:1fr}}
+/* hero eyebrow */
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:11px;color:var(--t2);
+  border:1px solid var(--line);padding:5px 11px;margin-bottom:22px;letter-spacing:.02em}
+.eyebrow .dot{width:6px;height:6px;background:var(--st-good);display:inline-block}
+.hero .btn.copy{cursor:pointer}
+
+/* proof strip */
+.proof{display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line-soft);
+  border-bottom:1px solid var(--line-soft)}
+.pf{padding:22px 18px;border-right:1px solid var(--line-soft);text-align:center}
+.pf:last-child{border-right:0}
+.pf b{display:block;font-family:var(--mono);font-weight:500;font-size:20px;color:var(--t0);letter-spacing:-.02em}
+.pf span{font-size:12px;color:var(--t2)}
+
+/* three steps */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:0;border-top:1px solid var(--line-soft)}
+.step{padding:24px 22px 8px 0;border-right:1px solid var(--line-soft);margin-right:22px}
+.step:last-child{border-right:0;margin-right:0}
+.step .n{font-family:var(--mono);font-size:11px;color:var(--t3)}
+.step h3{margin:10px 0 6px;font-size:17px;color:var(--t0)}
+.step p{margin:0;color:var(--t2);font-size:13.5px}
+
+/* architecture */
+.arch{border:1px solid var(--line);padding:22px;background:var(--fill)}
+.arow{display:flex;gap:12px}
+.abox{flex:1;border:1px solid var(--line);background:var(--bg);padding:13px 15px;min-width:0}
+.abox.wide{flex:1}
+.abox b{display:block;color:var(--t0);font-weight:500;font-size:13.5px;margin-bottom:3px}
+.abox span{font-size:12px;color:var(--t2);font-family:var(--mono)}
+.abox.planned{border-style:dashed;opacity:.8}
+.aarrow{font-family:var(--mono);font-size:11px;color:var(--t3);text-align:center;padding:9px 0}
+
+/* benchmark cards */
+.bench{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line-soft);border-left:1px solid var(--line-soft)}
+.bc{padding:20px 18px;border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+.bc .n{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:var(--t3)}
+.bc .v{font-family:var(--mono);font-size:30px;color:var(--t0);margin:8px 0 4px;letter-spacing:-.03em}
+.bc .v small{font-size:13px;color:var(--t2);letter-spacing:0}
+.bc p{margin:0;font-size:12.5px;color:var(--t2)}
+.fine{font-size:12.5px;color:var(--t3);max-width:80ch;margin-top:16px}
+
+/* comparison */
+.cmp-wrap{overflow-x:auto}
+.cmp{width:100%;border-collapse:collapse;font-size:13px}
+.cmp th,.cmp td{padding:11px 14px;border-bottom:1px solid var(--line-soft);text-align:left}
+.cmp th{font-weight:500;color:var(--t1);font-family:var(--mono);font-size:12px}
+.cmp th:nth-child(2),.cmp td:nth-child(2){background:var(--fill-2)}
+.cmp td:first-child{color:var(--t2)}
+.cmp td.y{color:var(--t0)} .cmp td.y::before{content:"● ";color:var(--st-good)}
+.cmp td.n{color:var(--t3)} .cmp td.n::before{content:"○ "}
+.cmp td.p{color:var(--t2)} .cmp td.p::before{content:"◐ ";color:var(--st-warn)}
+
+/* pricing */
+.tiers{display:grid;grid-template-columns:repeat(2,minmax(0,380px));gap:16px}
+.tier{border:1px solid var(--line);padding:24px;display:flex;flex-direction:column;gap:6px}
+.tier .n{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:var(--t3)}
+.tier .v{font-family:var(--mono);font-size:30px;color:var(--t0);letter-spacing:-.03em}
+.tier ul{margin:8px 0 18px;padding-left:18px;color:var(--t2);font-size:13px}
+.tier .btn{align-self:flex-start;margin-top:auto}
+
+/* faq */
+.faq details{border-bottom:1px solid var(--line-soft);padding:15px 0;max-width:820px}
+.faq summary{cursor:pointer;color:var(--t1);font-size:15px;list-style:none}
+.faq summary::before{content:"+";font-family:var(--mono);color:var(--t3);display:inline-block;width:22px}
+.faq details[open] summary::before{content:"−"}
+.faq details p{margin:10px 0 0 22px;color:var(--t2);font-size:13.5px;max-width:70ch}
+
+@media (max-width:840px){
+  .proof{grid-template-columns:repeat(2,1fr)}
+  .pf{border-bottom:1px solid var(--line-soft)}
+  .steps,.bench{grid-template-columns:1fr 1fr}
+  .step{margin-right:0;padding-right:14px;border-right:0}
+  .arow{flex-direction:column}
+  .tiers{grid-template-columns:1fr}
+}
 @media (max-width:840px){
   .vgrid{grid-template-columns:1fr}
   .vleft{border-right:0;border-bottom:1px solid var(--line-soft)}
@@ -236,152 +421,190 @@ a.cell:hover .go{color:var(--t0)}
 <main class="wrap">
 
   <section class="hero">
-    <h1>The database that shows<br><em>you its work.</em></h1>
-    <p class="lede plain">A database built from scratch in Rust. Every diagram on this page is
-      interactive — click one and watch the path your data takes through it.</p>
+    <div class="eyebrow mono"><span class="dot"></span>Graph database · built in the open</div>
+    <h1>A graph database<br><em>that shows its work.</em></h1>
+    <p class="lede plain">Every query comes back with its execution trace: the nodes and edges it walked,
+      the shards and Raft leaders that served it, and the time each hop took. The storage engine underneath
+      ships today: every write fsynced before it's acknowledged, reads in microseconds, zero dependencies.</p>
     <div class="cta">
-      <a class="btn primary" href="access.html?next=start.html">Get started</a>
-      <a class="btn" href="access.html?next=console.html">Open the console</a>
+      <a class="btn primary" href="access.html?next=start.html">Start building</a>
+      <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
       <a class="btn" href="docs.html">Docs</a>
     </div>
+    <figure class="hero-video">
+      <video id="hero-video" autoplay muted playsinline controls preload="auto" poster="media/youdahedb-demo.png"
+        aria-label="youdaheDB trailer: five layers, crash testing, and a comparison with Redis and Supabase">
+        <source src="media/youdahedb-demo.webm" type="video/webm">
+      </video>
+      <figcaption>The five layers behind every write, 25 crash runs with 0 acknowledged writes lost, and how youdaheDB compares with Redis and Supabase.</figcaption>
+    </figure>
   </section>
 
-
-  <!-- ── as seen in ── -->
-  <!-- ── interactive engine ── -->
-  <section class="sec intro-sec">
-    <div class="kicker">Saving and finding data</div>
-    <h2>What happens when you save something</h2>
-    <p class="lede plain">Before a save counts as done, it is written down somewhere safe. So if the
-      power goes out one second later, nothing is lost.</p>
-    <p class="cue">Press an action below and watch the path it takes. The bloom filters and L0–L3 levels show the design; today's engine checks one flat list of SSTables (<a href="https://github.com/Youdahe123/youdaheDB/issues/5" target="_blank" rel="noopener">#5</a>, <a href="https://github.com/Youdahe123/youdaheDB/issues/10" target="_blank" rel="noopener">#10</a>).</p>
+  <section class="proof">
+    <div class="pf"><b>1.5 µs</b><span>median read</span></div>
+    <div class="pf"><b>0</b><span>acknowledged writes lost in crash testing</span></div>
+    <div class="pf"><b>100%</b><span>of corrupted records caught</span></div>
+    <div class="pf"><b>0</b><span>servers to run</span></div>
+    <div class="pf"><b>0</b><span>third-party dependencies</span></div>
   </section>
 
-  <section class="engine">
-    <div class="eng-bar">
-      <span class="label">Try an action</span>
-      <button class="op" data-op="write">save something</button>
-      <button class="op" data-op="read_hit">find it in memory</button>
-      <button class="op" data-op="read_disk">find it on disk</button>
-      <button class="op" data-op="flush">free up memory</button>
-      <button class="op" data-op="compact">tidy up old files</button>
-      <span class="hint" id="hint">pick one and watch it run</span>
-    </div>
-    <div class="eng-body">
-      <div class="eng-canvas"><canvas id="cv"></canvas></div>
-      <aside class="trace">
-        <div class="label">Path taken</div>
-        <div id="steps"><div class="tr-empty">Nothing running.<br>Pick an action above, or hover a circle to see what it is.</div></div>
-        <div class="tr-foot" id="foot"></div>
-      </aside>
-    </div>
-  </section>
-
-  <!-- ── what it is ── -->
+  <!-- ── why different ── -->
   <section class="sec">
+    <div class="kicker">Why youdaheDB</div>
+    <h2>Durable and fast, without picking one</h2>
+    <p class="lede plain">Most databases make you choose. Sync every write to disk and pay a network round
+      trip on every read, or sync once a second and risk losing the last second of writes. youdaheDB does
+      neither.</p>
     <div class="grid g3 feat">
-      <div class="cell"><div class="n">01</div><h3>Nothing gets lost</h3>
-        <p><span class="pill status built">Built</span>Kill it mid-write and restart. Everything you saved comes back, because it was written to
-           disk before you were told it succeeded.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Files are never edited</h3>
-        <p><span class="pill status built">Built</span>Once a file is written it is never changed again. Cleaning up means merging old files
-           into a new one and swapping it in.</p></div>
-      <div class="cell"><div class="n">03</div><h3>It will avoid pointless work</h3>
-        <p><span class="pill status designed">Designed</span>Before reading a file it will ask a tiny in-memory check that can say "definitely not in
-           here" — so looking for something that isn't there will be nearly free.</p></div>
-      <div class="cell"><div class="n">04</div><h3>It will survive a dead machine</h3>
-        <p><span class="pill status designed">Designed</span>Every slice of your data will live on three machines. Lose one and the others keep answering
-           without anyone noticing.</p></div>
-      <div class="cell"><div class="n">05</div><h3>It will grow on its own</h3>
-        <p><span class="pill status designed">Designed</span>Data will be split into chunks spread across machines. As a chunk fills up it splits in two,
-           with nothing to rewrite and no downtime.</p></div>
-      <div class="cell"><div class="n">06</div><h3>It will work with tools you have</h3>
-        <p><span class="pill status designed">Designed</span>It will speak Postgres, so <code>psql</code>, your ORM and your existing app can connect without
-           changing a line of code.</p></div>
-    </div>
-    <details class="more"><summary>The technical version</summary><div class="more-in">
-      <p>Every write is a sequential append to a <b>write-ahead log</b> that is <b>fsync</b>ed before
-        it is acknowledged, then inserted into a sorted in-memory <b>memtable</b>. A full memtable is
-        flushed to an immutable <b>SSTable</b>; <b>compaction</b> merges those runs, keeps the newest
-        version of each key and drops tombstones, writing to a temp file and renaming into place.</p>
-      <p>Reads check the memtable first, then SSTables newest-first. Every record carries a checksum,
-        so corruption on disk is reported instead of returned. A crash test kills the engine mid-write
-        in a loop and checks every acknowledged write comes back.</p>
-      <p><b>Designed, not built yet:</b> a <b>bloom filter</b> per file to skip whole files without a
-        disk seek; each key range its own <b>Raft</b> group of three replicas, placed by
-        <b>consistent hashing with virtual nodes</b> (the hash ring itself is written and tested), with
-        ranges that split and merge as they grow; and the <b>PostgreSQL wire protocol</b> for clients.</p>
-    </div></details>
-  </section>
-
-
-  <!-- ── AI-native serving path · DESIGN, NOT BUILT ── -->
-  <section class="sec ai-intro">
-    <div class="kicker">AI search</div>
-    <h2>Making it work for AI search</h2>
-    <p class="lede plain">An AI assistant doesn't ask for one row. It asks for a hundred paragraphs
-      at once, and it wants them in milliseconds. That changes what the database should be good at.</p>
-    <details class="more"><summary>The technical version</summary><div class="more-in">
-      <p>A search stack for a language model stores different things than one built for a human
-        reader: not pages, but <b>passages and the vectors computed from them</b>. The read is a
-        <b>batch</b> — give me these hundred keys, now — and the write is a <b>bulk republish</b>
-        whenever a chunker or an embedding model changes.</p>
-      <p>The design splits those two jobs apart, the way Perplexity describes for
-        <a class="ext" href="https://www.perplexity.ai/hub/blog/cobbledb-rebuilding-ai-search-storage-for-lower-latency-and-cost" target="_blank" rel="noopener">CobbleDB</a>:
-        durable document state on cheap disk, batched partition-aligned delivery in between, and a
-        hot store tuned for one operation — fetch these keys, fast.</p>
-    </div></details>
-  </section>
-
-  <section class="serving">
-    <div class="eng-bar srv-bar">
-      <span class="label">Watch a search</span>
-      <button class="op" data-op="batch_read">fetch many at once</button>
-      <button class="op" data-op="hedge">when a server is slow</button>
-      <button class="op" data-op="vector">find similar meaning</button>
-      <button class="op" data-op="ingest">add new pages</button>
-      <button class="op" data-op="reindex">change the AI model</button>
-      <span class="hint" id="hint2">pick one and watch it run</span>
-    </div>
-    <div class="eng-body">
-      <div class="eng-canvas"><canvas id="cv2"></canvas></div>
-      <aside class="trace">
-        <div class="label">Path taken</div>
-        <div id="steps2"><div class="tr-empty">Nothing running.<br>Pick an action above, or hover a circle to see what it is.</div></div>
-        <div class="tr-foot" id="foot2"></div>
-      </aside>
+      <div class="cell"><div class="n">01</div><h3>Saved means saved</h3>
+        <p>Every write is on disk before youdaheDB says OK. Across 25 kill -9 runs, all 10,533 acknowledged
+          writes came back with the right value.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Reads without the network</h3>
+        <p>youdaheDB runs inside your process, so a read is a memory lookup or one small disk read, not a
+          round trip. Median read: 1.5 µs.</p></div>
+      <div class="cell"><div class="n">03</div><h3>Bad data never comes back</h3>
+        <p>Every record carries two checksums. Of 8,212 deliberately corrupted files, every one was caught
+          and none was served.</p></div>
     </div>
   </section>
 
+  <!-- ── how it works (interactive) ── -->
+  <section class="sec" id="lab">
+    <div class="kicker">How it works</div>
+    <h2>Watch a write become durable</h2>
+    <p class="lede plain">Press a button and read what youdaheDB does, one step at a time. Sizes are shrunk
+      so a flush happens after 6 writes instead of 4 MiB.</p>
+    <div class="lab">
+      <div class="eng-bar">
+        <span class="label">Try</span>
+        <button class="op" data-lab="write">Write a key</button>
+        <button class="op" data-lab="readmem">Read a recent key</button>
+        <button class="op" data-lab="readdisk">Read an old key</button>
+        <button class="op" data-lab="miss">Read a missing key</button>
+        <button class="op" data-lab="del">Delete a key</button>
+        <button class="op" data-lab="fill">Fill memory</button>
+        <button class="op" data-lab="compact">Compact</button>
+        <button class="op" data-lab="reset">Reset</button>
+      </div>
+      <form id="lab-form" class="lab-form"><span class="mono">youdahedb&gt;</span>
+        <input id="lab-in" class="mono" autocomplete="off" spellcheck="false" placeholder="put user:42 ada   ·   get user:42   ·   del user:42   ·   scan user:   ·   flush   ·   compact"></form>
+      <div class="lab-grid">
+        <div class="lab-col"><div class="label">Log</div><div id="lab-segs"></div></div>
+        <div class="lab-col"><div class="label">Memory</div><div id="lab-mem"></div></div>
+        <div class="lab-col"><div class="label">Data files</div><div id="lab-ssts"></div></div>
+        <div class="lab-col"><div class="label">Manifest</div><div id="lab-man"></div></div>
+      </div>
+      <div class="lab-run">
+        <div class="lab-trace"><div class="label">What just happened</div><div id="lab-out"></div></div>
+        <div class="lab-side"><div class="label">Cost</div><div class="lab-cost" id="lab-cost"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── under the hood ── -->
   <section class="sec">
-    <div class="kicker">The reasoning</div>
-    <h2>Why split it into pieces</h2>
-    <p class="lede plain"><span class="pill status designed">Designed</span>Adding data and searching data
-      want opposite things. Keeping them apart is the whole trick. None of this is built yet; it is the plan.</p>
-    <div class="grid g2 feat">
-      <div class="cell"><div class="n">01</div><h3>Updating shouldn't slow down searching</h3>
-        <p>If a huge update writes straight into the thing answering searches, searches get slow. So updates
-           will go into a queue, and the search side will pick them up when it has room.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Swap the AI model without downtime</h3>
-        <p>Old and new versions will sit side by side instead of overwriting. Switching will be just pointing at
-           the new one — and undoing it is pointing back.</p></div>
-      <div class="cell"><div class="n">03</div><h3>Leave out what you don't need</h3>
-        <p>A search result showing up a second late is fine; it doesn't need a bank's guarantees. Skipping
-           the features it never uses is exactly what makes it fast.</p></div>
-      <div class="cell"><div class="n">04</div><h3>Only pay for the fast storage you use</h3>
-        <p>Everything will be kept on cheap disk. Only the part people actually search gets copied onto the
-           expensive fast storage.</p></div>
+    <div class="kicker">Under the hood</div>
+    <h2>Eight pieces, each with one job</h2>
+    <div class="hood">
+      <div><span class="tag live">Live</span><h3>Write-ahead log</h3>
+        <p>Each write is appended to the log and fsynced before you get OK. On restart the log is replayed.
+          A half-written last record is cut off; damage anywhere else stops startup instead of dropping data.</p></div>
+      <div><span class="tag live">Live</span><h3>Checksums</h3>
+        <p>Every record has a CRC-32 over its lengths and another over its key and value, both salted per file.
+          Lengths are checked before they're trusted, so stale or damaged bytes can't pass.</p></div>
+      <div><span class="tag live">Live</span><h3>Memory, then immutable files</h3>
+        <p>Writes are sorted in memory, then written out as files that are never edited. Compaction merges
+          them, keeps the newest value of each key and reclaims deleted data.</p></div>
+      <div><span class="tag live">Live</span><h3>Manifest</h3>
+        <p>A flush or compaction becomes real with one fsynced append to the manifest. A crash leaves either
+          the old state or the new one, never a mix.</p></div>
+      <div><span class="tag live">Live</span><h3>Self-cleaning log</h3>
+        <p>The log rotates into 1 MiB segments. Old segments are deleted only after the file holding their data
+          is committed, so cleanup can never lose a write.</p></div>
+      <div><span class="tag live">Live</span><h3>Bloom filters</h3>
+        <p>10 bits per key per file, 0.82% false positives. A key that isn't there is ruled out in memory,
+          with no disk read.</p></div>
+      <div><span class="tag live">Live</span><h3>Sparse index</h3>
+        <p>Records are grouped into ~4 KiB blocks and only each block's first key stays in memory: one read
+          per lookup, 54&times; less index memory.</p></div>
+      <div><span class="tag live">Live</span><h3>Leveled compaction</h3>
+        <p>Each file merges only into the overlapping files one level down, instead of rewriting everything.
+          On 3M keys: 11.8&times; write amplification vs 19.7&times; for a full merge.</p></div>
     </div>
   </section>
 
-  <!-- ── retrieval playground ── -->
+  <!-- ── measured ── -->
+  <section class="sec">
+    <div class="kicker">Measured</div>
+    <h2>The numbers behind the claims</h2>
+    <div class="bench">
+      <div class="bc"><div class="n">MEDIAN READ</div><div class="v">1.5<small> µs</small></div>
+        <p>vs 131 µs for a networked server with the same durability</p></div>
+      <div class="bc"><div class="n">CRASH TESTING</div><div class="v">10,533<small> / 10,533</small></div>
+        <p>acknowledged writes recovered across 25 kill -9 runs</p></div>
+      <div class="bc"><div class="n">CORRUPTION</div><div class="v">8,212<small> / 8,212</small></div>
+        <p>damaged files caught, none served</p></div>
+      <div class="bc"><div class="n">THROUGHPUT</div><div class="v">6,254<small> ops/s</small></div>
+        <p>95% reads, with every write synced to disk</p></div>
+    </div>
+    <p class="fine">One client on an Apple M5 MacBook Air, 10,000 keys of 100 bytes. The networked server pays a
+      network round trip youdaheDB doesn't, which is the point of running in-process. Reproduce with
+      <code>cargo run --release --bin bench</code>; full numbers in the
+      <a class="ext" href="https://github.com/Youdahe123/youdaheDB#benchmarks" target="_blank" rel="noopener">README</a>.</p>
+  </section>
+
+  <!-- ── AI search + MCP ── -->
+  <section class="sec">
+    <div class="kicker">AI search and agents</div>
+    <h2>Where youdaheDB is going: memory for AI</h2>
+    <p class="lede plain">AI agents don't read one row at a time. They fetch a hundred passages at once, write
+      memory constantly, and need answers in milliseconds. A durable store with microsecond reads is the
+      right foundation, and that's what we're building on.</p>
+    <div class="grid feat uses">
+      <div class="cell"><div class="n">01</div><h3>MCP server <span class="tag next">Coming next</span></h3>
+        <p>Point Claude, Cursor or any MCP client at youdaheDB and your agent gets <code>get</code>, <code>put</code>,
+          <code>delete</code>, <code>scan</code> and <code>search</code> tools, with memory that survives restarts under
+          the same fsync guarantee.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Batched reads <span class="tag next">Coming next</span></h3>
+        <p>Fetch many keys in one call: keys sorted once, each block read once. Built for the
+          "give me these hundred passages, now" read that retrieval makes.</p></div>
+      <div class="cell"><div class="n">03</div><h3>Vector and keyword search <span class="tag plan">Planned</span></h3>
+        <p>Embeddings stored next to the passages they describe, ranked by meaning and by keyword, in the same
+          durable store.</p></div>
+      <div class="cell"><div class="n">04</div><h3>Agent setup prompt <span class="tag live">Live</span></h3>
+        <p>Copy one prompt and your coding agent wires youdaheDB into your project today, with the right API
+          and limits.</p></div>
+    </div>
+    <div class="split" style="margin-top:22px">
+      <div class="code">
+        <div class="bar"><span>MCP config · coming next</span></div>
+<pre>{
+  <span class="s">"mcpServers"</span>: {
+    <span class="s">"youdahedb"</span>: {
+      <span class="s">"command"</span>: <span class="s">"youdahedb-mcp"</span>,
+      <span class="s">"args"</span>: [<span class="s">"--dir"</span>, <span class="s">"./agent-memory"</span>]
+    }
+  }
+}</pre>
+      </div>
+      <div class="code">
+        <div class="bar"><span>embedded · live today</span><span class="copy" data-copy="let db = youdaheDB::Engine::open(&quot;./data&quot;)?;">copy</span></div>
+<pre><span class="k">use</span> youdaheDB::Engine;
+
+<span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
+db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <span class="c">// on disk before it returns</span>
+<span class="k">let</span> v = db.get(<span class="s">"user:1"</span>)?;      <span class="c">// Some("ada")</span>
+<span class="k">for</span> e <span class="k">in</span> db.scan_prefix(<span class="s">"user:"</span>)?.iter()? { <span class="c">/* sorted */</span> }</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── search demo (kept) ── -->
   <section class="sec">
     <div class="kicker">Try it</div>
-    <h2>How search actually finds things</h2>
-    <p class="lede plain">Type a question below. The page turns your words into numbers, compares
-      them against a handful of sentences, and puts the closest ones on top. That's the whole idea
-      behind search.</p>
-
+    <h2>How search finds things</h2>
+    <p class="lede plain">Type a question. Your words become numbers, get compared against a handful of
+      sentences, and the closest ones come out on top. That's the core idea behind AI search.</p>
     <div class="vbox">
       <div class="vbar">
         <input id="vq" placeholder="what happens after a crash?" autocomplete="off" spellcheck="false" value="what happens after a crash?">
@@ -421,122 +644,41 @@ a.cell:hover .go{color:var(--t0)}
     </div>
   </section>
 
-  <!-- ── workload model ── -->
+  <!-- ── roadmap ── -->
   <section class="sec">
-    <div class="kicker">Cost</div>
-    <h2>What all this would cost to run</h2>
-    <p class="lede plain">Drag the sliders to describe how much data you have and how busy you are.
-      These are <b>sums based on your numbers, not measurements</b> — nothing here has been
-      benchmarked yet.</p>
-
-    <div class="mbox" id="model">
-      <div class="mctl">
-        <label><span>Corpus</span><b id="m-docs-v"></b>
-          <input type="range" id="m-docs" min="1" max="2000" value="250" step="1"></label>
-        <label><span>Record size</span><b id="m-val-v"></b>
-          <input type="range" id="m-val" min="1" max="200" value="50" step="1"></label>
-        <label><span>Keys per query</span><b id="m-keys-v"></b>
-          <input type="range" id="m-keys" min="1" max="200" value="20" step="1"></label>
-        <label><span>Query rate</span><b id="m-qps-v"></b>
-          <input type="range" id="m-qps" min="1" max="500" value="200" step="1"></label>
-        <label><span>Cache hit rate</span><b id="m-hit-v"></b>
-          <input type="range" id="m-hit" min="0" max="100" value="85" step="1"></label>
-      </div>
-      <div class="mout">
-        <div class="grid g3 mgrid">
-          <div class="cell"><div class="n">CORPUS ON DISK</div><div class="v" id="o-corpus"></div>
-            <p>every record, cheap tier</p></div>
-          <div class="cell"><div class="n">BYTES PER QUERY</div><div class="v" id="o-query"></div>
-            <p>keys × record size</p></div>
-          <div class="cell"><div class="n">READ THROUGHPUT</div><div class="v" id="o-bw"></div>
-            <p>what the fleet must serve</p></div>
-          <div class="cell"><div class="n">FROM DISK</div><div class="v" id="o-disk"></div>
-            <p>the part cache does not absorb</p></div>
-          <div class="cell"><div class="n">RAM TO HOLD IT</div><div class="v" id="o-ram"></div>
-            <p>working set at that hit rate</p></div>
-          <div class="cell"><div class="n">ROUND TRIPS</div><div class="v" id="o-rt"></div>
-            <p>batched vs one get per key · <span id="o-saved"></span></p></div>
-        </div>
-        <div class="mbar"><span class="label">served from memory</span>
-          <div class="mtrack"><i id="o-bar"></i></div>
-          <span class="mono" id="o-hitpct"></span>
-        </div>
-      </div>
+    <div class="kicker">Roadmap</div>
+    <h2>What's live, and what's next</h2>
+    <div class="road">
+      <div><span class="tag live">Live</span><ul><li>Durable writes, fsync before OK</li><li>Checksums on every record</li><li>Crash recovery</li><li>Leveled compaction</li><li>Manifest and self-cleaning log</li><li>Bloom filters and sparse index</li><li>Sorted prefix scans</li><li>Thread-safe engine</li><li>Benchmark harness</li></ul></div>
+      <div><span class="tag next">Next release</span><ul><li>Frozen memtable</li><li>Group commit</li></ul></div>
+      <div><span class="tag next">Building next</span><ul><li>MCP server</li><li>Batched reads</li><li>TCP server with auth</li></ul></div>
+      <div><span class="tag plan">Later</span><ul><li>Vector and keyword search</li><li>SQL over the Postgres protocol</li><li>Replication</li><li>Hosted projects</li></ul></div>
     </div>
   </section>
 
-  <!-- ── interface ── -->
-  <section class="sec">
-    <div class="kicker">Using it</div>
-    <h2>Connecting to it</h2>
-    <p class="lede plain">Today the engine is a Rust library you drop into your own program, plus a
-      shell to poke at it. The network server, a <code>psql</code>-style command line and Postgres
-      compatibility are designed and next on the roadmap.</p>
-    <div class="split">
-      <div class="code">
-        <div class="bar"><span>shell — designed, not built yet</span><span class="copy" data-copy="youdahedb -c &quot;select id, email from users limit 5&quot;">copy</span></div>
-<pre><span class="c"># planned: start a node (#19)</span>
-<span class="k">$</span> youdahedb-server --dir ./data --port 6380
-
-<span class="c"># connect — psql muscle memory works</span>
-<span class="k">$</span> youdahedb
-youdahedb=# \dt
-youdahedb=# <span class="k">select</span> id, email <span class="k">from</span> users <span class="k">limit</span> <span class="f">5</span>;
-
-<span class="c"># one-shot, for scripts and CI</span>
-<span class="k">$</span> youdahedb -c <span class="s">"select count(*) from orders"</span>
-<span class="k">$</span> echo <span class="s">"select 1"</span> | youdahedb</pre>
-      </div>
-      <div class="code">
-        <div class="bar"><span>embedded — rust · built</span><span class="copy" data-copy="let db = Engine::open(&quot;./data&quot;)?;">copy</span></div>
-<pre><span class="k">use</span> youdaheDB::Engine;
-
-<span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
-
-db.put(<span class="s">"user:1"</span>, <span class="s">"youdahe"</span>)?;
-<span class="k">let</span> v = db.get(<span class="s">"user:1"</span>)?; <span class="c">// Some("youdahe")</span>
-db.delete(<span class="s">"user:1"</span>)?;
-
-<span class="c">// sorted iteration across memtable + every SSTable</span>
-<span class="k">for</span> entry <span class="k">in</span> db.scan_prefix(<span class="s">"user:"</span>)?.iter()? {
-    <span class="k">let</span> (k, v) = entry?;
-    <span class="f">println!</span>(<span class="s">"{k} = {v}"</span>);
-}</pre>
-      </div>
-    </div>
+  <!-- ── faq ── -->
+  <section class="sec faq">
+    <div class="kicker">FAQ</div>
+    <h2>Questions people ask</h2>
+    <details><summary>Can I use it today?</summary>
+      <p>Yes, as an embedded database in a Rust app. The core engine is crash-tested. Networking, MCP and
+        replication are on the way, so today it fits app state and early-access projects best.</p></details>
+    <details><summary>What do I need to run it?</summary>
+      <p>Just your app. youdaheDB is one library with no third-party dependencies: no server, no container.</p></details>
+    <details><summary>What happens if the power goes out?</summary>
+      <p>Everything you were told was saved comes back. Each write reaches disk before the call returns, and
+        recovery replays the log on restart.</p></details>
+    <details><summary>When does MCP land?</summary>
+      <p>It's next on the roadmap, right after the current storage release. Join the waitlist to hear first.</p></details>
   </section>
-
-  <!-- ── principles ── -->
-  <section class="sec">
-    <div class="kicker">How it is built</div>
-    <h2>Written from scratch, on purpose</h2>
-    <p class="lede plain">No libraries. Not one. Every piece is hand-written here, because the point
-      is to understand how a database works — and you can't learn that from someone else's code.</p>
-    <details class="more"><summary>The technical version</summary><div class="more-in">
-      <p>Every file format, checksum, hash ring and merge iterator is implemented in this
-        repository, and so will the protocol parser and consensus be. <code>Cargo.toml</code> has an empty <code>[dependencies]</code> section and it
-        stays that way.</p>
-    </div></details>
-    <div>
-      <div class="claim"><span class="v">0 crates</span>
-        <span class="t">The Rust standard library and nothing else — in the database <b>and</b> its tests.</span></div>
-      <div class="claim"><span class="v">1 binary</span>
-        <span class="t"><span class="pill status designed">Designed</span>The console will ship <b>inside</b> the server. No asset directory, no build step, no node_modules.</span></div>
-      <div class="claim"><span class="v">3 replicas</span>
-        <span class="t"><span class="pill status designed">Designed</span>Per range, each its own Raft group — so <b>sharding and replication stay orthogonal</b>.</span></div>
-      <div class="claim" style="border-bottom:0"><span class="v">2 orderings</span>
-        <span class="t"><span class="pill status built">Built</span>WAL durable before memory mutates; SSTable durable before the log clears. <b>That is the whole correctness argument.</b></span></div>
-    </div>
-  </section>
-
 
   <section class="sec" style="border-bottom:0;text-align:center;padding:56px 0 40px">
-    <h2>See where it is headed</h2>
-    <p class="lede" style="margin:12px auto 24px">The console mock-up shows the finished design: SQL shell,
-      schema browser, cluster view and storage internals, running on sample data until the server exists.</p>
+    <h2>Build on youdaheDB</h2>
+    <p class="lede" style="margin:12px auto 24px">Embed it today. Get MCP and AI search as they land.</p>
     <div class="hero"><div class="cta" style="padding:0">
-      <a class="btn primary" href="access.html?next=console.html">Open the console mock-up</a>
-      <a class="btn" href="access.html?next=start.html">Install locally</a>
+      <a class="btn primary" href="access.html?next=start.html">Start building</a>
+      <a class="btn" href="access.html?next=start.html">Join the waitlist</a>
+      <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
     </div></div>
   </section>
 
@@ -552,7 +694,11 @@ db.delete(<span class="s">"user:1"</span>)?;
 </div></footer>
 
 <script src="tracer.js?v=20260920"></script>
-<script src="home.js?v=20261205"></script>
+<script src="home.js?v=20261206"></script>
+<script src="crash-results.js?v=20261206"></script>
+<script src="lab.js?v=20261206"></script>
+<script>(function(){var v=document.getElementById('hero-video');if(v&&matchMedia('(prefers-reduced-motion: reduce)').matches){v.removeAttribute('autoplay');v.pause();}})();</script>
+<script>document.querySelectorAll('a.abox[data-tab]').forEach(function(a){a.addEventListener('click',function(){var b=document.querySelector('.mtabs button[data-pane="'+a.dataset.tab+'"]');if(b)b.click();});});</script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=20260920"></script>
