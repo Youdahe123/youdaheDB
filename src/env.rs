@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+pub mod mem;
+pub use mem::MemEnv;
+
 /// An open file.
 #[allow(clippy::len_without_is_empty)]
 pub trait EnvFile: Read + Write + Seek + Send + Sync {
