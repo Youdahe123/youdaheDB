@@ -14,8 +14,13 @@
 //!
 //! The RNG is deterministic per seed only for single-threaded runs: with
 //! threads, the order of draws follows the scheduler.
+//!
+//! A crash always takes the pessimistic outcome: every unsynced byte and entry
+//! is lost, and no write tears. Choosing which unsynced state survives (a torn
+//! tail, an unsynced rename that sticks) is left to #29.
+#![warn(clippy::disallowed_methods, clippy::disallowed_types)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -42,7 +47,10 @@ struct Dir {
 #[derive(Default)]
 struct State {
     dirs: BTreeMap<PathBuf, Dir>,
-    locks: BTreeSet<PathBuf>,
+    // path -> the crash epoch the lock was taken in
+    locks: BTreeMap<PathBuf, u64>,
+    // bumped by every crash; handles and locks from an older epoch are dead
+    epoch: u64,
 }
 
 pub struct MemEnv {
@@ -121,13 +129,27 @@ impl MemEnv {
     /// released. Handles opened before the crash must not be used again.
     pub fn crash(&self) {
         let mut state = lock(&self.state);
+        state.epoch += 1;
         state.locks.clear();
+        // Fresh inodes for everything that survives: handles opened before the
+        // crash keep pointing at the old ones, so a process that "died" can't
+        // write into the recovered files.
+        let mut fresh: BTreeMap<usize, InodeRef> = BTreeMap::new();
         for dir in state.dirs.values_mut() {
-            dir.entries = dir.durable.clone();
-            for inode in dir.entries.values() {
-                let mut inode = lock(inode);
-                inode.data = inode.durable.clone();
+            for inode in dir.durable.values_mut() {
+                let new = fresh
+                    .entry(Arc::as_ptr(inode) as usize)
+                    .or_insert_with(|| {
+                        let bytes = lock(inode).durable.clone();
+                        Arc::new(Mutex::new(Inode {
+                            data: bytes.clone(),
+                            durable: bytes,
+                        }))
+                    })
+                    .clone();
+                *inode = new;
             }
+            dir.entries = dir.durable.clone();
         }
     }
 
@@ -198,7 +220,7 @@ struct MemFile {
 
 impl Read for MemFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if let Mode::Append = self.mode {
+        if let Mode::Append | Mode::Truncate = self.mode {
             return Err(io::Error::other("file not opened for reading"));
         }
         let inode = lock(&self.inode);
@@ -276,13 +298,19 @@ impl EnvFile for MemFile {
 struct MemLock {
     state: Arc<Mutex<State>>,
     path: PathBuf,
+    epoch: u64,
 }
 
 impl EnvLock for MemLock {}
 
 impl Drop for MemLock {
     fn drop(&mut self) {
-        lock(&self.state).locks.remove(&self.path);
+        // a lock from before a crash was already released by it; dropping it
+        // now must not release whoever took the lock since
+        let mut state = lock(&self.state);
+        if state.locks.get(&self.path) == Some(&self.epoch) {
+            state.locks.remove(&self.path);
+        }
     }
 }
 
@@ -330,7 +358,14 @@ impl Env for MemEnv {
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
         let mut state = lock(&self.state);
         let dir = state.dirs.get_mut(path).ok_or_else(|| not_found(path))?;
-        Ok(dir.entries.keys().map(|name| path.join(name)).collect())
+        let mut names: Vec<PathBuf> = dir.entries.keys().map(|name| path.join(name)).collect();
+        drop(state);
+        // real directories list in no particular order; shuffle (seeded) so
+        // code that depends on the order fails here too
+        for i in (1..names.len()).rev() {
+            names.swap(i, (self.next_u64() % (i as u64 + 1)) as usize);
+        }
+        Ok(names)
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
@@ -359,15 +394,18 @@ impl Env for MemEnv {
     fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>> {
         let mut state = lock(&self.state);
         state.lookup_or_create(path)?;
-        if !state.locks.insert(path.to_path_buf()) {
+        let epoch = state.epoch;
+        if state.locks.contains_key(path) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 format!("{} is locked", path.display()),
             ));
         }
+        state.locks.insert(path.to_path_buf(), epoch);
         Ok(Box::new(MemLock {
             state: Arc::clone(&self.state),
             path: path.to_path_buf(),
+            epoch,
         }))
     }
 
@@ -406,9 +444,13 @@ mod tests {
     #[test]
     fn handles_survive_rename_and_unlink() {
         let env = env(1);
-        let mut f = env.create_truncate(Path::new("db/a")).unwrap();
-        f.write_all(b"hello").unwrap();
+        env.create_truncate(Path::new("db/a"))
+            .unwrap()
+            .write_all(b"hello")
+            .unwrap();
+        let mut f = env.open_rw(Path::new("db/a")).unwrap();
         env.rename(Path::new("db/a"), Path::new("db/b")).unwrap();
+        f.seek(SeekFrom::End(0)).unwrap();
         f.write_all(b" world").unwrap();
         assert_eq!(env.read_all(Path::new("db/b")).unwrap(), b"hello world");
         env.remove_file(Path::new("db/b")).unwrap();
@@ -552,5 +594,769 @@ mod tests {
     fn same_seed_same_bytes() {
         assert_eq!(run(42), run(42));
         assert_ne!(run(42), run(43), "salts should come from the seed");
+    }
+
+    // ---------------------------------------------------------------------
+    // QA (#71): adversarial tests against MemEnv and the engine on MemEnv
+    // ---------------------------------------------------------------------
+
+    use std::sync::atomic::AtomicBool;
+
+    fn qa_rng(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Wraps a MemEnv and "pulls the plug" right before the `budget`-th
+    /// mutating operation: MemEnv::crash() runs and every later call, through
+    /// the env or any handle it gave out, fails without touching state.
+    struct Dying {
+        mem: Arc<MemEnv>,
+        budget: Mutex<u64>,
+        dead: AtomicBool,
+        ticks: AtomicU64,
+    }
+
+    fn dead_err() -> io::Error {
+        io::Error::other("qa: process is dead")
+    }
+
+    impl Dying {
+        fn new(mem: &Arc<MemEnv>, budget: u64) -> Arc<Dying> {
+            Arc::new(Dying {
+                mem: mem.clone(),
+                budget: Mutex::new(budget),
+                dead: AtomicBool::new(false),
+                ticks: AtomicU64::new(0),
+            })
+        }
+        fn check(&self) -> io::Result<()> {
+            if self.dead.load(Ordering::SeqCst) {
+                Err(dead_err())
+            } else {
+                Ok(())
+            }
+        }
+        fn tick(&self) -> io::Result<()> {
+            self.check()?;
+            let mut b = lock(&self.budget);
+            if *b == 0 {
+                self.dead.store(true, Ordering::SeqCst);
+                self.mem.crash();
+                return Err(dead_err());
+            }
+            *b -= 1;
+            self.ticks.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn wrap(self: &Arc<Self>, f: Box<dyn EnvFile>) -> Box<dyn EnvFile> {
+            Box::new(DyingFile {
+                inner: f,
+                env: self.clone(),
+            })
+        }
+    }
+
+    struct DyingFile {
+        inner: Box<dyn EnvFile>,
+        env: Arc<Dying>,
+    }
+
+    impl Read for DyingFile {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.env.check()?;
+            self.inner.read(buf)
+        }
+    }
+    impl Write for DyingFile {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.env.tick()?;
+            self.inner.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.env.check()?;
+            self.inner.flush()
+        }
+    }
+    impl Seek for DyingFile {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.env.check()?;
+            self.inner.seek(pos)
+        }
+    }
+    impl EnvFile for DyingFile {
+        fn sync_all(&self) -> io::Result<()> {
+            self.env.tick()?;
+            self.inner.sync_all()
+        }
+        fn set_len(&self, len: u64) -> io::Result<()> {
+            self.env.tick()?;
+            self.inner.set_len(len)
+        }
+        fn len(&self) -> io::Result<u64> {
+            self.env.check()?;
+            self.inner.len()
+        }
+    }
+
+    // newtype so we can implement Env on Arc<Dying> and keep `wrap`
+    struct DyingEnv(Arc<Dying>);
+
+    impl Env for DyingEnv {
+        fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+            self.0.check()?;
+            Ok(self.0.wrap(self.0.mem.open_read(path)?))
+        }
+        fn open_rw(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+            self.0.check()?;
+            Ok(self.0.wrap(self.0.mem.open_rw(path)?))
+        }
+        fn open_append(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+            self.0.tick()?;
+            Ok(self.0.wrap(self.0.mem.open_append(path)?))
+        }
+        fn create_truncate(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+            self.0.tick()?;
+            Ok(self.0.wrap(self.0.mem.create_truncate(path)?))
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.0.tick()?;
+            self.0.mem.rename(from, to)
+        }
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            self.0.tick()?;
+            self.0.mem.remove_file(path)
+        }
+        fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+            self.0.check()?;
+            self.0.mem.read_dir(path)
+        }
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            self.0.tick()?;
+            self.0.mem.create_dir_all(path)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.0.mem.exists(path)
+        }
+        fn sync_dir(&self, path: &Path) -> io::Result<()> {
+            self.0.tick()?;
+            self.0.mem.sync_dir(path)
+        }
+        fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>> {
+            self.0.tick()?;
+            self.0.mem.lock_file(path)
+        }
+        fn now(&self) -> Duration {
+            self.0.mem.now()
+        }
+        fn next_u64(&self) -> u64 {
+            self.0.mem.next_u64()
+        }
+    }
+
+    const QA_KEYS: u64 = 40;
+
+    /// Acked state of every key, plus the one op that was in flight when the
+    /// process died (its outcome is allowed to go either way).
+    #[derive(Default, Clone)]
+    struct Model {
+        acked: BTreeMap<String, Option<String>>,
+        inflight: Option<(String, Option<String>)>,
+    }
+
+    /// Runs `steps` seeded operations; stops at the first error (= death).
+    /// Returns true if it ran to completion.
+    fn qa_workload(db: &Engine, rng: &mut u64, steps: u64, tag: &str, model: &mut Model) -> bool {
+        for step in 0..steps {
+            let r = qa_rng(rng);
+            let key = format!("k{:03}", r % QA_KEYS);
+            let res = match (r >> 32) % 100 {
+                0..=59 => {
+                    let v = format!("{tag}-{step}-{}", r >> 48);
+                    model.inflight = Some((key.clone(), Some(v.clone())));
+                    db.put(&key, &v)
+                }
+                60..=84 => {
+                    model.inflight = Some((key.clone(), None));
+                    db.delete(&key)
+                }
+                85..=95 => {
+                    model.inflight = None;
+                    db.flush()
+                }
+                _ => {
+                    model.inflight = None;
+                    db.compact()
+                }
+            };
+            if res.is_err() {
+                return false;
+            }
+            if let Some((k, v)) = model.inflight.take() {
+                model.acked.insert(k, v);
+            }
+        }
+        true
+    }
+
+    /// Reopens on the plain MemEnv and checks every acked write. Resolves the
+    /// in-flight op into the model from what actually survived.
+    fn qa_verify(env: &Arc<MemEnv>, model: &mut Model, ctx: &str) -> Engine {
+        let db = Engine::open_with_env(&as_ref(env), "db")
+            .unwrap_or_else(|e| panic!("{ctx}: reopen failed: {e}"));
+        for i in 0..QA_KEYS {
+            let key = format!("k{i:03}");
+            let got = db.get(&key).unwrap();
+            let want = model.acked.get(&key).cloned().flatten();
+            match &model.inflight {
+                Some((k, v)) if *k == key => {
+                    assert!(
+                        got == want || got == *v,
+                        "{ctx}: {key} = {got:?}, want acked {want:?} or in-flight {v:?}"
+                    );
+                    model.acked.insert(key.clone(), got.clone());
+                }
+                _ => assert_eq!(got, want, "{ctx}: acked write to {key} lost"),
+            }
+        }
+        model.inflight = None;
+        // the scan must agree with point reads: no resurrected keys
+        let scan = db.scan().unwrap();
+        let live: Vec<(String, String)> = scan.iter().unwrap().map(|e| e.unwrap()).collect();
+        drop(scan);
+        let want: Vec<(String, String)> = model
+            .acked
+            .iter()
+            .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
+            .collect();
+        assert_eq!(live, want, "{ctx}: scan disagrees with the acked model");
+        db
+    }
+
+    fn qa_count_ticks(seed: u64, steps: u64) -> u64 {
+        let mem = env(seed);
+        let dying = Dying::new(&mem, u64::MAX);
+        let envref: crate::env::EnvRef = Arc::new(DyingEnv(dying.clone()));
+        let db = Engine::open_with_env(&envref, "db").unwrap();
+        let mut rng = seed;
+        assert!(qa_workload(
+            &db,
+            &mut rng,
+            steps,
+            "w",
+            &mut Model::default()
+        ));
+        drop(db);
+        dying.ticks.load(Ordering::SeqCst)
+    }
+
+    /// Kills the process before every single mutating env op of a workload
+    /// with puts, deletes, flushes (WAL rotation, sst write+rename, manifest
+    /// append) and compactions, then reopens and checks every acked write.
+    #[test]
+    fn qa_crash_at_every_op_keeps_every_acked_write() {
+        let seed = 0xC0FFEE;
+        let steps = 160;
+        let total = qa_count_ticks(seed, steps);
+        assert!(total > 100, "workload too small: {total} ops");
+        for budget in 0..=total {
+            let mem = env(seed);
+            let dying = Dying::new(&mem, budget);
+            let envref: crate::env::EnvRef = Arc::new(DyingEnv(dying.clone()));
+            let mut model = Model::default();
+            let mut rng = seed;
+            match Engine::open_with_env(&envref, "db") {
+                Ok(db) => {
+                    qa_workload(&db, &mut rng, steps, "w", &mut model);
+                    drop(db);
+                }
+                Err(_) => assert!(dying.dead.load(Ordering::SeqCst)),
+            }
+            if !dying.dead.load(Ordering::SeqCst) {
+                mem.crash();
+            }
+            let ctx = format!("crash before op {budget}/{total}");
+            let db = qa_verify(&mem, &mut model, &ctx);
+            // and the reopened database keeps working and survives another crash
+            assert!(qa_workload(&db, &mut rng, 30, "after", &mut model), "{ctx}");
+            drop(db);
+            mem.crash();
+            drop(qa_verify(&mem, &mut model, &format!("{ctx}, second crash")));
+        }
+    }
+
+    /// Crash during the open itself (manifest rewrite, garbage removal, wal
+    /// creation) of a directory that already has state.
+    #[test]
+    fn qa_crash_at_every_op_of_reopen() {
+        let seed = 99;
+        let mem = env(seed);
+        let mut model = Model::default();
+        let mut rng = seed;
+        {
+            let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+            assert!(qa_workload(&db, &mut rng, 200, "pre", &mut model));
+        }
+        mem.crash();
+        let base: BTreeMap<PathBuf, Vec<u8>> = mem.image();
+        for budget in 0..200 {
+            let mem2 = env(seed);
+            for (p, bytes) in &base {
+                mem2.write_all(p, bytes).unwrap();
+            }
+            let dying = Dying::new(&mem2, budget);
+            let envref: crate::env::EnvRef = Arc::new(DyingEnv(dying.clone()));
+            let opened = Engine::open_with_env(&envref, "db");
+            let finished = !dying.dead.load(Ordering::SeqCst);
+            drop(opened);
+            mem2.crash();
+            let mut m = model.clone();
+            drop(qa_verify(
+                &mem2,
+                &mut m,
+                &format!("crash before open op {budget}"),
+            ));
+            if finished {
+                break;
+            }
+        }
+    }
+
+    /// Repeated crash/reopen cycles on one directory with a seeded workload
+    /// and a random crash point each cycle.
+    #[test]
+    fn qa_repeated_crash_cycles_keep_acked_writes() {
+        for seed in [1u64, 2, 3, 0xDEAD_BEEF] {
+            let mem = env(seed);
+            let mut model = Model::default();
+            let mut rng = seed;
+            let mut picker = seed ^ 0x5555;
+            for cycle in 0..40 {
+                let budget = qa_rng(&mut picker) % 400;
+                let dying = Dying::new(&mem, budget);
+                let envref: crate::env::EnvRef = Arc::new(DyingEnv(dying.clone()));
+                if let Ok(db) = Engine::open_with_env(&envref, "db") {
+                    qa_workload(&db, &mut rng, 120, &format!("c{cycle}"), &mut model);
+                }
+                if !dying.dead.load(Ordering::SeqCst) {
+                    mem.crash();
+                }
+                let ctx = format!("seed {seed} cycle {cycle} budget {budget}");
+                drop(qa_verify(&mem, &mut model, &ctx));
+                mem.crash();
+            }
+        }
+    }
+
+    /// Crash right after a manual compaction (no dir sync of the removals),
+    /// reopen: data intact, garbage gone, no tmp files left.
+    #[test]
+    fn qa_crash_after_compaction_reopens_clean() {
+        let mem = env(5);
+        let mut model = Model::default();
+        let mut rng = 5;
+        let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+        for _ in 0..6 {
+            assert!(qa_workload(&db, &mut rng, 50, "x", &mut model));
+            db.flush().unwrap();
+        }
+        assert!(db.sstable_count().unwrap() >= 2);
+        db.compact().unwrap();
+        assert_eq!(db.sstable_count().unwrap(), 1);
+        drop(db);
+        mem.crash();
+        let db = qa_verify(&mem, &mut model, "after compaction");
+        assert_eq!(db.sstable_count().unwrap(), 1);
+        drop(db);
+        let names: Vec<String> = mem
+            .image()
+            .keys()
+            .map(|p| p.display().to_string())
+            .collect();
+        let ssts = names.iter().filter(|n| n.ends_with(".sst")).count();
+        assert_eq!(ssts, 1, "compaction inputs left behind: {names:?}");
+        assert!(
+            !names.iter().any(|n| n.ends_with(".tmp")),
+            "tmp left: {names:?}"
+        );
+    }
+
+    fn newest_wal(mem: &MemEnv) -> PathBuf {
+        mem.image()
+            .keys()
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("wal-") && n.ends_with(".log"))
+            })
+            .max()
+            .cloned()
+            .expect("a wal segment")
+    }
+
+    /// A torn last record (half written, then power loss) planted with
+    /// MemEnv::write_all: reopen drops just that record, keeps the rest, and
+    /// writes after the reopen survive the next crash.
+    #[test]
+    fn qa_torn_wal_tail_is_cut_and_later_writes_survive() {
+        for cut in [1usize, 2, 5, 9, 13, 20] {
+            let mem = env(11);
+            let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+            for i in 0..10 {
+                db.put(&format!("a{i}"), "v").unwrap();
+            }
+            drop(db);
+            let wal = newest_wal(&mem);
+            let before = mem.read_all(&wal).unwrap().len();
+            let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+            db.put("torn", "half-a-record-value").unwrap();
+            drop(db);
+            assert_eq!(newest_wal(&mem), wal, "test assumes no rotation");
+            let full = mem.read_all(&wal).unwrap();
+            assert!(full.len() > before + cut);
+            mem.write_all(&wal, &full[..before + cut]).unwrap();
+            mem.crash();
+
+            let db = Engine::open_with_env(&as_ref(&mem), "db")
+                .unwrap_or_else(|e| panic!("cut {cut}: torn tail refused: {e}"));
+            for i in 0..10 {
+                assert_eq!(db.get(&format!("a{i}")).unwrap().as_deref(), Some("v"));
+            }
+            assert_eq!(db.get("torn").unwrap(), None, "cut {cut}");
+            db.put("after", "1").unwrap();
+            drop(db);
+            mem.crash();
+            let db = Engine::open_with_env(&as_ref(&mem), "db")
+                .unwrap_or_else(|e| panic!("cut {cut}: second reopen failed: {e}"));
+            assert_eq!(db.get("after").unwrap().as_deref(), Some("1"), "cut {cut}");
+            assert_eq!(db.get("a9").unwrap().as_deref(), Some("v"));
+        }
+    }
+
+    /// Garbage (not a prefix of a record) appended to the newest segment is
+    /// also a torn tail as far as replay can tell: acked data must survive.
+    #[test]
+    fn qa_garbage_wal_tail_does_not_lose_acked_writes() {
+        for junk in [
+            vec![0u8; 7],
+            vec![0xFF; 64],
+            b"not a record at all".to_vec(),
+        ] {
+            let mem = env(12);
+            let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+            for i in 0..10 {
+                db.put(&format!("a{i}"), "v").unwrap();
+            }
+            drop(db);
+            let wal = newest_wal(&mem);
+            let mut bytes = mem.read_all(&wal).unwrap();
+            bytes.extend_from_slice(&junk);
+            mem.write_all(&wal, &bytes).unwrap();
+            let db = Engine::open_with_env(&as_ref(&mem), "db")
+                .unwrap_or_else(|e| panic!("junk {junk:?}: refused: {e}"));
+            for i in 0..10 {
+                assert_eq!(db.get(&format!("a{i}")).unwrap().as_deref(), Some("v"));
+            }
+        }
+    }
+
+    /// Damage in the middle of the newest segment with intact records after
+    /// it is corruption, not a torn tail: open must refuse, not drop acked
+    /// writes, and must leave the file untouched.
+    #[test]
+    fn qa_mid_wal_damage_is_refused_and_file_untouched() {
+        let mem = env(13);
+        let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+        for i in 0..10 {
+            db.put(&format!("a{i}"), "value-value-value").unwrap();
+        }
+        drop(db);
+        let wal = newest_wal(&mem);
+        let mut bytes = mem.read_all(&wal).unwrap();
+        let mid = bytes.len() / 3;
+        bytes[mid] ^= 0x40;
+        mem.write_all(&wal, &bytes).unwrap();
+        let res = Engine::open_with_env(&as_ref(&mem), "db").map(drop);
+        assert!(res.is_err(), "mid-log corruption was silently accepted");
+        assert_eq!(
+            mem.read_all(&wal).unwrap(),
+            bytes,
+            "refused open changed the wal"
+        );
+    }
+
+    /// Leftover sst-N.sst.tmp files (flush that died before the rename),
+    /// including one at the id the next flush will use: reopen deletes them,
+    /// and flushing afterwards works and survives a crash.
+    #[test]
+    fn qa_leftover_sst_tmp_is_removed_and_next_flush_works() {
+        let mem = env(21);
+        let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+        for i in 0..50 {
+            db.put(&format!("k{i:03}"), "one").unwrap();
+        }
+        db.flush().unwrap();
+        for i in 0..50 {
+            db.put(&format!("k{i:03}"), "two").unwrap();
+        }
+        drop(db);
+        let real: Vec<PathBuf> = mem
+            .image()
+            .keys()
+            .filter(|p| p.extension().is_some_and(|e| e == "sst"))
+            .cloned()
+            .collect();
+        assert_eq!(real.len(), 1);
+        let copy = mem.read_all(&real[0]).unwrap();
+        for id in 0..4 {
+            let tmp = PathBuf::from(format!("db/sst-{id:06}.sst.tmp"));
+            let bytes = if id % 2 == 0 {
+                copy.clone()
+            } else {
+                b"garbage".to_vec()
+            };
+            mem.write_all(&tmp, &bytes).unwrap();
+        }
+        mem.write_all(Path::new("db/sst-.tmp"), b"x").unwrap();
+        mem.crash();
+        let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+        for i in 0..50 {
+            assert_eq!(db.get(&format!("k{i:03}")).unwrap().as_deref(), Some("two"));
+        }
+        db.flush().unwrap();
+        db.put("k000", "three").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        mem.crash();
+        let leftovers: Vec<PathBuf> = mem
+            .image()
+            .keys()
+            .filter(|p| p.to_string_lossy().ends_with(".tmp"))
+            .cloned()
+            .collect();
+        let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+        assert_eq!(db.get("k000").unwrap().as_deref(), Some("three"));
+        assert_eq!(db.get("k049").unwrap().as_deref(), Some("two"));
+        drop(db);
+        let after: Vec<PathBuf> = mem
+            .image()
+            .keys()
+            .filter(|p| p.to_string_lossy().ends_with(".tmp"))
+            .cloned()
+            .collect();
+        assert!(
+            after.is_empty(),
+            "tmp files survive reopen: {after:?} (before: {leftovers:?})"
+        );
+    }
+
+    type QaImage = BTreeMap<PathBuf, Vec<u8>>;
+
+    fn qa_seeded_run(seed: u64) -> (QaImage, Vec<(String, String)>) {
+        let mem = env(seed);
+        let mut model = Model::default();
+        let mut rng = seed;
+        let mut picker = seed ^ 0xAAAA;
+        for cycle in 0..8 {
+            let budget = qa_rng(&mut picker) % 300;
+            let dying = Dying::new(&mem, budget);
+            let envref: crate::env::EnvRef = Arc::new(DyingEnv(dying.clone()));
+            if let Ok(db) = Engine::open_with_env(&envref, "db") {
+                qa_workload(&db, &mut rng, 100, &format!("c{cycle}"), &mut model);
+            }
+            if !dying.dead.load(Ordering::SeqCst) {
+                mem.crash();
+            }
+            drop(qa_verify(&mem, &mut model, "determinism"));
+        }
+        let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+        let scan = db.scan().unwrap();
+        let rows = scan.iter().unwrap().map(|e| e.unwrap()).collect();
+        drop(scan);
+        drop(db);
+        (mem.image(), rows)
+    }
+
+    /// Same seed through crashes, flushes, compactions and reopens gives
+    /// byte-identical files; a different seed gives different bytes.
+    #[test]
+    fn qa_same_seed_same_image_through_crash_cycles() {
+        let a = qa_seeded_run(77);
+        let b = qa_seeded_run(77);
+        assert_eq!(
+            a.0.keys().collect::<Vec<_>>(),
+            b.0.keys().collect::<Vec<_>>()
+        );
+        assert!(a.0 == b.0, "same seed, different bytes");
+        assert_eq!(a.1, b.1);
+        let c = qa_seeded_run(78);
+        assert!(a.0 != c.0, "different seeds produced identical images");
+    }
+
+    /// The RNG is a real splitmix64 stream: no repeats in a long prefix, and
+    /// two MemEnvs with the same seed agree draw for draw.
+    #[test]
+    fn qa_rng_is_seeded_and_does_not_repeat_early() {
+        let a = MemEnv::new(0);
+        let b = MemEnv::new(0);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..10_000 {
+            let x = a.next_u64();
+            assert_eq!(x, b.next_u64());
+            assert!(seen.insert(x), "splitmix64 repeated within 10k draws");
+        }
+        // reference value for splitmix64(seed = 0), first output
+        assert_eq!(MemEnv::new(0).next_u64(), 0xE220_A839_7B1D_CDAF);
+    }
+
+    #[test]
+    fn qa_clock_is_virtual_and_monotonic() {
+        let e = MemEnv::new(1);
+        assert_eq!(e.now(), Duration::ZERO);
+        e.advance(Duration::from_millis(5));
+        e.advance(Duration::from_nanos(1));
+        assert_eq!(e.now(), Duration::from_nanos(5_000_001));
+        e.crash();
+        assert_eq!(
+            e.now(),
+            Duration::from_nanos(5_000_001),
+            "crash moved the clock"
+        );
+    }
+
+    /// A lock handle from before the crash, dropped after someone else has
+    /// re-taken the lock, must not release the new holder's lock. (Engines
+    /// alive at crash time get dropped by tests after a reopen.)
+    #[test]
+    fn qa_stale_lock_drop_after_crash_does_not_release_new_holder() {
+        let env = env(1);
+        let stale = env.lock_file(Path::new("db/LOCK")).unwrap();
+        env.crash();
+        let _fresh = env.lock_file(Path::new("db/LOCK")).unwrap();
+        drop(stale);
+        let third = env.lock_file(Path::new("db/LOCK")).map(drop);
+        assert_eq!(
+            third.map_err(|e| e.kind()),
+            Err(io::ErrorKind::WouldBlock),
+            "dropping a pre-crash lock released the post-crash holder's lock"
+        );
+    }
+
+    /// Same thing at engine level: an Engine alive across crash() is dropped
+    /// after the reopen; a third open must still be refused.
+    #[test]
+    fn qa_stale_engine_drop_after_crash_keeps_new_engine_exclusive() {
+        let env = env(1);
+        let old = Engine::open_with_env(&as_ref(&env), "db").unwrap();
+        old.put("a", "1").unwrap();
+        env.crash();
+        let new = Engine::open_with_env(&as_ref(&env), "db").unwrap();
+        drop(old);
+        let third = Engine::open_with_env(&as_ref(&env), "db").map(drop);
+        assert_eq!(
+            third.map_err(|e| e.kind()),
+            Err(io::ErrorKind::WouldBlock),
+            "two live engines on one directory"
+        );
+        drop(new);
+    }
+
+    #[test]
+    fn qa_unsynced_create_truncate_rolls_back_to_old_bytes() {
+        let env = env(1);
+        let mut f = env.create_truncate(Path::new("db/f")).unwrap();
+        f.write_all(b"durable").unwrap();
+        f.sync_all().unwrap();
+        env.sync_dir(Path::new("db/f")).unwrap();
+        drop(f);
+        let mut g = env.create_truncate(Path::new("db/f")).unwrap();
+        g.write_all(b"new").unwrap();
+        env.crash();
+        assert_eq!(env.read_all(Path::new("db/f")).unwrap(), b"durable");
+    }
+
+    #[test]
+    fn qa_unsynced_remove_and_rename_over_come_back_after_crash() {
+        let env = env(1);
+        for (name, body) in [("db/a", b"A"), ("db/b", b"B")] {
+            let f = env.create_truncate(Path::new(name)).unwrap();
+            drop(f);
+            env.write_all(Path::new(name), body).unwrap();
+        }
+        env.rename(Path::new("db/a"), Path::new("db/b")).unwrap();
+        assert_eq!(env.read_all(Path::new("db/b")).unwrap(), b"A");
+        env.crash();
+        assert_eq!(env.read_all(Path::new("db/a")).unwrap(), b"A");
+        assert_eq!(env.read_all(Path::new("db/b")).unwrap(), b"B");
+        env.remove_file(Path::new("db/a")).unwrap();
+        env.crash();
+        assert_eq!(env.read_all(Path::new("db/a")).unwrap(), b"A");
+        env.remove_file(Path::new("db/a")).unwrap();
+        env.sync_dir(Path::new("db/a")).unwrap();
+        env.crash();
+        assert!(!env.exists(Path::new("db/a")));
+    }
+
+    #[test]
+    fn qa_paths_in_missing_dirs_and_odd_paths_error_not_panic() {
+        let env = env(1);
+        let nf = |r: io::Result<()>| r.unwrap_err().kind();
+        assert_eq!(
+            nf(env.create_truncate(Path::new("nope/x")).map(drop)),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            nf(env.open_append(Path::new("nope/x")).map(drop)),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            nf(env.write_all(Path::new("nope/x"), b"1")),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            nf(env.sync_dir(Path::new("nope/x"))),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            nf(env.rename(Path::new("db/missing"), Path::new("db/y"))),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            nf(env.remove_file(Path::new("db/missing"))),
+            io::ErrorKind::NotFound
+        );
+        assert!(env.read_dir(Path::new("nope")).is_err());
+        // no file name at all
+        assert!(env.create_truncate(Path::new("/")).is_err());
+        assert!(env.create_truncate(Path::new("")).is_err());
+        assert!(env.open_read(Path::new("db/..")).is_err());
+        // a failed rename into a missing directory must not lose the source
+        env.write_all(Path::new("db/src"), b"keep").unwrap();
+        assert!(env
+            .rename(Path::new("db/src"), Path::new("nope/dst"))
+            .is_err());
+        assert_eq!(env.read_all(Path::new("db/src")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn qa_seek_past_end_then_write_zero_fills_and_negative_seek_errors() {
+        let env = env(1);
+        let mut f = env.create_truncate(Path::new("db/s")).unwrap();
+        f.write_all(b"ab").unwrap();
+        f.seek(SeekFrom::Start(5)).unwrap();
+        f.write_all(b"z").unwrap();
+        assert_eq!(env.read_all(Path::new("db/s")).unwrap(), b"ab\0\0\0z");
+        assert!(f.seek(SeekFrom::Current(-100)).is_err());
+        assert_eq!(f.seek(SeekFrom::End(0)).unwrap(), 6);
+        let mut buf = [0u8; 4];
+        // reading at EOF yields 0, not a panic
+        let mut r = env.open_read(Path::new("db/s")).unwrap();
+        r.seek(SeekFrom::Start(1000)).unwrap();
+        assert_eq!(r.read(&mut buf).unwrap(), 0);
+        assert!(r.write(b"x").is_err());
+        assert!(r.set_len(0).is_err());
     }
 }
