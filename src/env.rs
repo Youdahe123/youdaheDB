@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// An open file.
-pub trait EnvFile: Read + Write + Seek + Send {
+pub trait EnvFile: Read + Write + Seek + Send + Sync {
     /// Force the file's data to stable storage.
     fn sync_all(&self) -> io::Result<()>;
     /// Truncate or extend the file.

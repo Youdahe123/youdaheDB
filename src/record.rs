@@ -2,6 +2,8 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use crate::env::Env;
+
 // One key/value record, shared by the WAL and the SSTable data section:
 // [head_crc][key_len: u32][val_len: u32 or TOMBSTONE][body_crc][key][value]
 // head_crc covers the two lengths and body_crc, and is checked before any
@@ -35,11 +37,8 @@ pub const HEADER_LEN: u64 = 16;
 pub const MAX_KEY_LEN: usize = 64 * 1024;
 pub const MAX_VALUE_LEN: usize = 4 * 1024 * 1024;
 
-pub fn new_salt() -> u32 {
-    use std::hash::{BuildHasher, Hasher};
-    let salt = std::collections::hash_map::RandomState::new()
-        .build_hasher()
-        .finish() as u32;
+pub fn new_salt(env: &dyn Env) -> u32 {
+    let salt = env.next_u64() as u32;
     salt.max(1) // keep 0 out, so tests that encode with salt 0 never collide
 }
 
@@ -255,16 +254,15 @@ pub fn read(
 /// acked data behind it, and is an error. Accepted risk: bit rot in the last
 /// acked record looks exactly like a torn tail. Postgres makes the same call.
 pub fn read_log(
-    file: &std::fs::File,
+    file: &mut (impl Read + io::Seek),
     path: &Path,
     salt: u32,
     start: u64,
     len: u64,
 ) -> io::Result<(Vec<Entry>, Option<u64>)> {
     use std::io::{BufReader, Seek, SeekFrom};
-    let mut f = file;
-    f.seek(SeekFrom::Start(start))?;
-    let mut reader = BufReader::new(f);
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::new(file);
     let mut entries = Vec::new();
     let mut pos = start;
     while pos < len {
@@ -275,7 +273,8 @@ pub fn read_log(
             }
             Err(e) if is_torn_damage(&e) => {
                 let mut rest = Vec::new();
-                let mut f = file;
+                // past the buffer: re-seek the file itself
+                let f = reader.get_mut();
                 f.seek(SeekFrom::Start(pos))?;
                 f.read_to_end(&mut rest)?;
                 if intact_record_after(&rest, salt).is_some() {

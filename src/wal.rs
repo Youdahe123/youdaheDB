@@ -1,9 +1,8 @@
-use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
+use crate::env::{EnvFile, EnvRef};
 use crate::record::{self, Corruption, Damage, HEADER_LEN, WAL_MAGIC};
-use crate::sstable::sync_parent_dir;
 
 // single operation in the log, None value means the key was deleted
 pub struct WalEntry {
@@ -15,7 +14,8 @@ pub struct WalEntry {
 pub struct Wal {
     // unbuffered: every record is one write_all then fsync, and after a
     // failure there must be no half-record left in a buffer to flush later
-    file: File,
+    file: Box<dyn EnvFile>,
+    env: EnvRef,
     salt: u32,
     // file length when this handle opened it
     base: u64,
@@ -28,12 +28,13 @@ pub struct Wal {
 }
 
 impl Wal {
-    pub fn open(path: &str) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        let base = file.metadata()?.len();
+    pub fn open(env: &EnvRef, path: &str) -> io::Result<Self> {
+        let file = env.open_append(Path::new(path))?;
+        let base = file.len()?;
         let fresh = base == 0;
         let mut wal = Wal {
             file,
+            env: env.clone(),
             salt: 0,
             base,
             written: 0,
@@ -44,10 +45,10 @@ impl Wal {
             // brand-new file is only durable once its directory entry is:
             // without this, power loss can drop the whole log after an ack
             wal.write_header()?;
-            sync_parent_dir(Path::new(path))?;
+            env.sync_dir(Path::new(path))?;
         } else {
             let mut header = [0u8; HEADER_LEN as usize];
-            File::open(path)?
+            env.open_read(Path::new(path))?
                 .read_exact(&mut header)
                 .map_err(|_| unknown(path))?;
             wal.salt = record::parse_header(Path::new(path), &header, WAL_MAGIC)?;
@@ -58,7 +59,7 @@ impl Wal {
     // every header gets a fresh salt, so records from an older file can't
     // be mistaken for records of the new log
     fn write_header(&mut self) -> io::Result<()> {
-        self.salt = record::new_salt();
+        self.salt = record::new_salt(&*self.env);
         self.write_durably(&record::header(WAL_MAGIC, self.salt))
     }
 
@@ -138,24 +139,23 @@ impl Wal {
     //   Refuse to open and leave the file untouched, so nothing is lost.
     #[cfg(test)]
     pub fn replay(path: &str) -> io::Result<Vec<WalEntry>> {
-        Self::replay_segment(path, true)
+        Self::replay_segment(&crate::env::std_env(), path, true)
     }
 
     /// Replays one log file. Only the newest segment can have been torn by a
     /// crash: in an older one a torn tail or header means data written after
     /// it, in later segments, sits behind damage, so it is an error.
-    pub fn replay_segment(path: &str, newest: bool) -> io::Result<Vec<WalEntry>> {
-        let file = match OpenOptions::new().read(true).write(true).open(path) {
+    pub fn replay_segment(env: &EnvRef, path: &str, newest: bool) -> io::Result<Vec<WalEntry>> {
+        let mut file = match env.open_rw(Path::new(path)) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(e),
         };
         let file_path = Path::new(path);
-        let len = file.metadata()?.len();
-        let mut reader = BufReader::new(&file);
+        let len = file.len()?;
 
         let mut header = vec![0u8; len.min(HEADER_LEN) as usize];
-        reader.read_exact(&mut header)?;
+        BufReader::new(&mut file).read_exact(&mut header)?;
         let magic_len = header.len().min(8);
         // all zeros: some filesystems (XFS) grow the file before the header's
         // fsync lands, so power loss there leaves zeros instead of a prefix
@@ -174,7 +174,7 @@ impl Wal {
 
         // a full header that fails its crc is corruption, never a torn tail
         let salt = record::parse_header(file_path, &header, WAL_MAGIC)?;
-        let (records, torn_at) = record::read_log(&file, file_path, salt, HEADER_LEN, len)?;
+        let (records, torn_at) = record::read_log(&mut file, file_path, salt, HEADER_LEN, len)?;
         if let (Some(pos), false) = (torn_at, newest) {
             return Err(Corruption::error(file_path, pos, Damage::Truncated));
         }
@@ -204,12 +204,14 @@ fn unknown(path: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use std::fs::{self, File, OpenOptions};
 
     #[test]
     fn test_put_and_replay() {
         let path = "test_wal_put.wal";
 
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("key1", "value1").unwrap();
         wal.put("key2", "value2").unwrap();
         drop(wal);
@@ -229,7 +231,7 @@ mod tests {
         let path = "test_wal_creates.wal";
         std::fs::remove_file(path).ok();
 
-        assert!(Wal::open(path).is_ok());
+        assert!(Wal::open(&crate::env::std_env(), path).is_ok());
         assert!(std::path::Path::new(path).exists());
 
         std::fs::remove_file(path).unwrap();
@@ -242,7 +244,7 @@ mod tests {
         let path = "test_wal_empty.wal";
         std::fs::remove_file(path).ok();
 
-        Wal::open(path).unwrap();
+        Wal::open(&crate::env::std_env(), path).unwrap();
         assert_eq!(Wal::replay(path).unwrap().len(), 0);
 
         std::fs::remove_file(path).unwrap();
@@ -255,7 +257,7 @@ mod tests {
         let path = "test_wal_order.wal";
         std::fs::remove_file(path).ok();
 
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("a", "1").unwrap();
         wal.put("b", "2").unwrap();
         wal.put("a", "2").unwrap();
@@ -275,7 +277,7 @@ mod tests {
     fn test_delete_and_replay() {
         let path = "test_wal_del.wal";
 
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("key1", "value1").unwrap();
         wal.delete("key1").unwrap();
         drop(wal);
@@ -294,7 +296,7 @@ mod tests {
         let path = "test_wal_torn.wal";
         std::fs::remove_file(path).ok();
 
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("a", "1").unwrap();
         wal.put("b", "2").unwrap();
         drop(wal);
@@ -307,7 +309,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(Wal::replay(path).unwrap().len(), 1);
-        Wal::open(path).unwrap().put("c", "3").unwrap();
+        Wal::open(&crate::env::std_env(), path)
+            .unwrap()
+            .put("c", "3")
+            .unwrap();
         let entries = Wal::replay(path).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].key, "c");
@@ -320,7 +325,7 @@ mod tests {
         let path = "test_wal_flip.wal";
         std::fs::remove_file(path).ok();
 
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("a", "1").unwrap();
         wal.put("b", "2").unwrap();
         drop(wal);
@@ -343,7 +348,7 @@ mod tests {
         let path = "test_wal_mid.wal";
         std::fs::remove_file(path).ok();
 
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("a", "1").unwrap();
         wal.put("b", "2").unwrap();
         wal.put("c", "3").unwrap();
@@ -389,7 +394,10 @@ mod tests {
         std::fs::write(path, &WAL_MAGIC[..3]).unwrap();
 
         assert_eq!(Wal::replay(path).unwrap().len(), 0);
-        Wal::open(path).unwrap().put("a", "1").unwrap();
+        Wal::open(&crate::env::std_env(), path)
+            .unwrap()
+            .put("a", "1")
+            .unwrap();
         assert_eq!(Wal::replay(path).unwrap().len(), 1);
 
         std::fs::remove_file(path).unwrap();
@@ -399,7 +407,7 @@ mod tests {
 
     fn qa_build(path: &str, n: usize) -> (Vec<(String, Option<String>)>, Vec<u64>) {
         std::fs::remove_file(path).ok();
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         let mut recs = Vec::new();
         let mut starts = Vec::new();
         let mut pos = HEADER_LEN;
@@ -554,7 +562,10 @@ mod tests {
             let entries = r.unwrap();
             assert_eq!(entries.len(), recs.len());
             assert_eq!(len_after, starts[3]);
-            Wal::open(path).unwrap().put("after", "zeros").unwrap();
+            Wal::open(&crate::env::std_env(), path)
+                .unwrap()
+                .put("after", "zeros")
+                .unwrap();
             assert_eq!(Wal::replay(path).unwrap().len(), 4);
         }
         std::fs::remove_file(path).unwrap();
@@ -567,7 +578,7 @@ mod tests {
         std::fs::write(path, header).unwrap();
         assert_eq!(Wal::replay(path).unwrap().len(), 0);
         assert_eq!(std::fs::read(path).unwrap(), header);
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("k", "v").unwrap();
         drop(wal);
         let bytes = std::fs::read(path).unwrap();
@@ -599,7 +610,7 @@ mod tests {
             .find(|rec| rec.iter().all(|&b| b < 0x80))
             .unwrap();
         let value = format!("{}zz", String::from_utf8(embedded).unwrap());
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("a", "1").unwrap();
         wal.put("x", &value).unwrap();
         drop(wal);
@@ -623,7 +634,7 @@ mod tests {
     fn test_torn_huge_value_replays_quickly() {
         let path = "test_wal_huge.wal";
         std::fs::remove_file(path).ok();
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("a", "1").unwrap();
         // 0x22 0 0 0 decodes as small, under-the-cap lengths at every aligned
         // offset; without the per-record head crc this scan was quadratic
@@ -653,7 +664,7 @@ mod tests {
     fn test_oversized_writes_are_refused() {
         let path = "test_wal_oversized.wal";
         std::fs::remove_file(path).ok();
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         let big_key = "k".repeat(record::MAX_KEY_LEN + 1);
         assert_eq!(
             wal.put(&big_key, "v").unwrap_err().kind(),
@@ -701,7 +712,7 @@ mod tests {
                 }
                 assert_eq!(std::fs::read(path).unwrap(), bad, "byte {i}: file modified");
                 assert!(
-                    Wal::open(path).is_err(),
+                    Wal::open(&crate::env::std_env(), path).is_err(),
                     "byte {i}: open accepted bad header"
                 );
             }
@@ -715,7 +726,10 @@ mod tests {
         std::fs::write(path, [0u8; HEADER_LEN as usize]).unwrap();
 
         assert_eq!(Wal::replay(path).unwrap().len(), 0);
-        Wal::open(path).unwrap().put("a", "1").unwrap();
+        Wal::open(&crate::env::std_env(), path)
+            .unwrap()
+            .put("a", "1")
+            .unwrap();
         assert_eq!(Wal::replay(path).unwrap().len(), 1);
 
         std::fs::remove_file(path).unwrap();
@@ -728,7 +742,12 @@ mod tests {
         let path = "test_wal_headerless_segment.wal";
         for bytes in [&[][..], &WAL_MAGIC[..3], &[0u8; HEADER_LEN as usize][..]] {
             std::fs::write(path, bytes).unwrap();
-            assert_eq!(Wal::replay_segment(path, false).unwrap().len(), 0);
+            assert_eq!(
+                Wal::replay_segment(&crate::env::std_env(), path, false)
+                    .unwrap()
+                    .len(),
+                0
+            );
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -737,11 +756,11 @@ mod tests {
     fn reopened_log_reports_its_full_length() {
         let path = "test_wal_reopen_len.wal";
         let _ = std::fs::remove_file(path);
-        let mut wal = Wal::open(path).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
         wal.put("k", "v").unwrap();
         let len = wal.len();
         drop(wal);
-        let wal = Wal::open(path).unwrap();
+        let wal = Wal::open(&crate::env::std_env(), path).unwrap();
         assert_eq!(wal.len(), len);
         assert_eq!(wal.len(), std::fs::metadata(path).unwrap().len());
         assert_eq!(wal.bytes_written(), 0);
