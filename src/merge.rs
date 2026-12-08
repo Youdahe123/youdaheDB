@@ -209,7 +209,10 @@ mod tests {
             src(&[("dup", Some("middle"))]),
             src(&[("dup", Some("oldest"))]),
         ]);
-        assert_eq!(collect(m), vec![("dup".to_string(), Some("newest".to_string()))]);
+        assert_eq!(
+            collect(m),
+            vec![("dup".to_string(), Some("newest".to_string()))]
+        );
     }
 
     #[test]
@@ -324,11 +327,8 @@ mod tests {
 
     #[test]
     fn prefix_skips_keys_before_the_range() {
-        let m = MergeIter::new(vec![src(&[
-            ("aaa", Some("x")),
-            ("user:1", Some("a")),
-        ])])
-        .with_prefix("user:");
+        let m = MergeIter::new(vec![src(&[("aaa", Some("x")), ("user:1", Some("a"))])])
+            .with_prefix("user:");
         assert_eq!(keys(m), vec!["user:1"]);
     }
 

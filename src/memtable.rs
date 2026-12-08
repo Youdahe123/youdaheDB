@@ -23,7 +23,7 @@ impl MemTable {
     pub fn new() -> Self {
         Self::with_capacity(Self::MAXSIZE)
     }
-    pub fn with_capacity(n : usize) -> Self {
+    pub fn with_capacity(n: usize) -> Self {
         MemTable {
             entries: BTreeMap::new(),
             size_bytes: 0,
@@ -91,7 +91,7 @@ impl MemTable {
         self.entries.clear();
         self.size_bytes = 0;
     }
-    pub fn is_full(&self) -> bool{
+    pub fn is_full(&self) -> bool {
         self.size_bytes >= self.max_size
     }
 }
@@ -228,7 +228,10 @@ mod tests {
         }
 
         assert_eq!(mt.len(), 1, "overwrites must not add entries");
-        assert!(!mt.is_full(), "size must track current contents, not total writes");
+        assert!(
+            !mt.is_full(),
+            "size must track current contents, not total writes"
+        );
     }
 
     // tombstones are writes too - a delete-only workload still has to flush
