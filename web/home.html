@@ -450,22 +450,31 @@ a.cell:hover .go{color:var(--t0)}
 
   <!-- ── why different ── -->
   <section class="sec">
-    <div class="kicker">Why youdaheDB</div>
-    <h2>Durable and fast, without picking one</h2>
-    <p class="lede plain">Most databases make you choose. Sync every write to disk and pay a network round
-      trip on every read, or sync once a second and risk losing the last second of writes. youdaheDB does
-      neither.</p>
+    <div class="kicker">What makes youdaheDB different</div>
+    <h2>Other databases give you the answer. youdaheDB shows how it got there.</h2>
+    <p class="lede plain">In a graph database the hard question is rarely "what came back". It's "why did that
+      take 400 ms?" Today you piece that together from slow-query logs, EXPLAIN output and a separate tracing
+      stack. youdaheDB returns the trace with the result.</p>
     <div class="grid g3 feat">
-      <div class="cell"><div class="n">01</div><h3>Saved means saved</h3>
-        <p>Every write is on disk before youdaheDB says OK. Across 25 kill -9 runs, all 10,533 acknowledged
-          writes came back with the right value.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Reads without the network</h3>
-        <p>youdaheDB runs inside your process, so a read is a memory lookup or one small disk read, not a
-          round trip. Median read: 1.5 µs.</p></div>
-      <div class="cell"><div class="n">03</div><h3>Bad data never comes back</h3>
-        <p>Every record carries two checksums. Of 8,212 deliberately corrupted files, every one was caught
-          and none was served.</p></div>
+      <div class="cell"><div class="n">01</div><h3>Every query shows its path <span class="tag plan">Planned</span></h3>
+        <p>The nodes and edges a traversal actually walked, in order, with the fan-out at each hop. The path
+          taken, not just the plan.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Every hop is timed <span class="tag plan">Planned</span></h3>
+        <p>Which shard and which Raft leader served each step, and how long it took. Slow is never just
+          "somewhere".</p></div>
+      <div class="cell"><div class="n">03</div><h3>Built on evidence <span class="tag live">Live</span></h3>
+        <p>The storage engine underneath is crash-tested: across 25 kill -9 runs, all 10,533 acknowledged
+          writes came back. 1.5 µs median read. Zero dependencies.</p></div>
     </div>
+    <div class="cmp-wrap" style="margin-top:22px">
+      <table class="cmp">
+        <tr><th>The question</th><th>youdaheDB</th><th>A typical database</th></tr>
+        <tr><td>Why was this query slow?</td><td class="p">Timed trace comes back with the result</td><td class="n">Slow-query log, EXPLAIN, external tracing</td></tr>
+        <tr><td>What did this query touch?</td><td class="p">Every node and edge, in order</td><td class="n">The plan, not the path it took</td></tr>
+        <tr><td>Which server answered?</td><td class="p">Shard and Raft leader for each hop</td><td class="n">Dashboards, if someone set them up</td></tr>
+      </table>
+    </div>
+    <p style="margin-top:12px;font-size:12.5px;color:var(--t2)">◐ being built now. The storage engine and its numbers ship today; the graph and trace layers come next.</p>
   </section>
 
   <!-- ── how it works (interactive) ── -->
@@ -660,6 +669,10 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
   <section class="sec faq">
     <div class="kicker">FAQ</div>
     <h2>Questions people ask</h2>
+    <details open><summary>What makes youdaheDB different?</summary>
+      <p>It's a graph database that shows its work. Every query comes back with its trace: what it traversed,
+        which shards and Raft leaders served it, and how long each hop took. Other databases make you rebuild
+        that from logs and separate tracing tools.</p></details>
     <details><summary>Can I use it today?</summary>
       <p>Yes, as an embedded database in a Rust app. The core engine is crash-tested. Networking, MCP and
         replication are on the way, so today it fits app state and early-access projects best.</p></details>
