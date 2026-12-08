@@ -455,25 +455,65 @@ a.cell:hover .go{color:var(--t0)}
       take 400 ms?" Today you piece that together from slow-query logs, EXPLAIN output and a separate tracing
       stack. youdaheDB returns the trace with the result.</p>
     <div class="grid g3 feat">
-      <div class="cell"><div class="n">01</div><h3>Every query shows its path <span class="tag plan">Planned</span></h3>
+      <div class="cell"><div class="n">01</div><h3>Every query shows its path</h3>
         <p>The nodes and edges a traversal actually walked, in order, with the fan-out at each hop. The path
           taken, not just the plan.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Every hop is timed <span class="tag plan">Planned</span></h3>
+      <div class="cell"><div class="n">02</div><h3>Every hop is timed</h3>
         <p>Which shard and which Raft leader served each step, and how long it took. Slow is never just
           "somewhere".</p></div>
-      <div class="cell"><div class="n">03</div><h3>Built on evidence <span class="tag live">Live</span></h3>
+      <div class="cell"><div class="n">03</div><h3>Built on evidence</h3>
         <p>The storage engine underneath is crash-tested: across 25 kill -9 runs, all 10,533 acknowledged
           writes came back. 1.5 µs median read. Zero dependencies.</p></div>
     </div>
     <div class="cmp-wrap" style="margin-top:22px">
       <table class="cmp">
         <tr><th>The question</th><th>youdaheDB</th><th>A typical database</th></tr>
-        <tr><td>Why was this query slow?</td><td class="p">Timed trace comes back with the result</td><td class="n">Slow-query log, EXPLAIN, external tracing</td></tr>
-        <tr><td>What did this query touch?</td><td class="p">Every node and edge, in order</td><td class="n">The plan, not the path it took</td></tr>
-        <tr><td>Which server answered?</td><td class="p">Shard and Raft leader for each hop</td><td class="n">Dashboards, if someone set them up</td></tr>
+        <tr><td>Why was this query slow?</td><td class="y">Timed trace comes back with the result</td><td class="n">Slow-query log, EXPLAIN, external tracing</td></tr>
+        <tr><td>What did this query touch?</td><td class="y">Every node and edge, in order</td><td class="n">The plan, not the path it took</td></tr>
+        <tr><td>Which server answered?</td><td class="y">Shard and Raft leader for each hop</td><td class="n">Dashboards, if someone set them up</td></tr>
       </table>
     </div>
-    <p style="margin-top:12px;font-size:12.5px;color:var(--t2)">◐ being built now. The storage engine and its numbers ship today; the graph and trace layers come next.</p>
+  </section>
+
+  <!-- ── self-tuning ── -->
+  <section class="sec">
+    <div class="kicker">Tuned to your app</div>
+    <h2>Tell it what you're building. It tunes itself, and shows you why.</h2>
+    <p class="lede plain">A game, an AI search app and a chat app need different things from storage. youdaheDB has
+      a built-in tuning agent: describe your app in the API or in your config, and it sets the database up for
+      it, then keeps adjusting as your real workload shows up.</p>
+    <div class="grid feat uses">
+      <div class="cell"><div class="n">01</div><h3>Describe your app</h3>
+        <p>"Multiplayer game, lots of small writes, reads by player ID." One line in the request payload or the
+          app's config is enough to start.</p></div>
+      <div class="cell"><div class="n">02</div><h3>It picks the settings</h3>
+        <p>Write-heavy, read-heavy or scan-heavy: memtable size, compaction style, Bloom filters and fsync
+          batching, chosen for your workload.</p></div>
+      <div class="cell"><div class="n">03</div><h3>It keeps watching</h3>
+        <p>Your description is the first guess. The agent watches the real numbers (read/write mix, files read
+          per lookup, stalls) and re-tunes when they change.</p></div>
+      <div class="cell"><div class="n">04</div><h3>It never touches safety</h3>
+        <p>Every write is still on disk before OK, and every record is still checksummed. The agent only chooses
+          among safe settings, and explains every change it makes.</p></div>
+    </div>
+    <div class="split" style="margin-top:22px">
+      <div class="code">
+        <div class="bar"><span>describe your app</span></div>
+<pre>{
+  <span class="s">"workload"</span>: <span class="s">"game"</span>,
+  <span class="s">"describe"</span>: <span class="s">"multiplayer game, many small writes,</span>
+<span class="s">               reads by player id"</span>
+}</pre>
+      </div>
+      <div class="code">
+        <div class="bar"><span>tuning log</span></div>
+<pre><span class="c">// write-heavy: 92% writes, p99 stall 40 ms</span>
+memtable        <span class="s">16 MB</span> → <span class="s">64 MB</span>
+fsync batching  <span class="s">off</span>   → <span class="s">2 ms</span>
+compaction      <span class="s">leveled</span> → <span class="s">tiered L0</span>
+<span class="c">// p99 stall now 6 ms</span></pre>
+      </div>
+    </div>
   </section>
 
   <!-- ── how it works (interactive) ── -->
@@ -514,28 +554,28 @@ a.cell:hover .go{color:var(--t0)}
     <div class="kicker">Under the hood</div>
     <h2>Eight pieces, each with one job</h2>
     <div class="hood">
-      <div><span class="tag live">Live</span><h3>Write-ahead log</h3>
+      <div><h3>Write-ahead log</h3>
         <p>Each write is appended to the log and fsynced before you get OK. On restart the log is replayed.
           A half-written last record is cut off; damage anywhere else stops startup instead of dropping data.</p></div>
-      <div><span class="tag live">Live</span><h3>Checksums</h3>
+      <div><h3>Checksums</h3>
         <p>Every record has a CRC-32 over its lengths and another over its key and value, both salted per file.
           Lengths are checked before they're trusted, so stale or damaged bytes can't pass.</p></div>
-      <div><span class="tag live">Live</span><h3>Memory, then immutable files</h3>
+      <div><h3>Memory, then immutable files</h3>
         <p>Writes are sorted in memory, then written out as files that are never edited. Compaction merges
           them, keeps the newest value of each key and reclaims deleted data.</p></div>
-      <div><span class="tag live">Live</span><h3>Manifest</h3>
+      <div><h3>Manifest</h3>
         <p>A flush or compaction becomes real with one fsynced append to the manifest. A crash leaves either
           the old state or the new one, never a mix.</p></div>
-      <div><span class="tag live">Live</span><h3>Self-cleaning log</h3>
+      <div><h3>Self-cleaning log</h3>
         <p>The log rotates into 1 MiB segments. Old segments are deleted only after the file holding their data
           is committed, so cleanup can never lose a write.</p></div>
-      <div><span class="tag live">Live</span><h3>Bloom filters</h3>
+      <div><h3>Bloom filters</h3>
         <p>10 bits per key per file, 0.82% false positives. A key that isn't there is ruled out in memory,
           with no disk read.</p></div>
-      <div><span class="tag live">Live</span><h3>Sparse index</h3>
+      <div><h3>Sparse index</h3>
         <p>Records are grouped into ~4 KiB blocks and only each block's first key stays in memory: one read
           per lookup, 54&times; less index memory.</p></div>
-      <div><span class="tag live">Live</span><h3>Leveled compaction</h3>
+      <div><h3>Leveled compaction</h3>
         <p>Each file merges only into the overlapping files one level down, instead of rewriting everything.
           On 3M keys: 11.8&times; write amplification vs 19.7&times; for a full merge.</p></div>
     </div>
@@ -569,23 +609,23 @@ a.cell:hover .go{color:var(--t0)}
       memory constantly, and need answers in milliseconds. A durable store with microsecond reads is the
       right foundation, and that's what we're building on.</p>
     <div class="grid feat uses">
-      <div class="cell"><div class="n">01</div><h3>MCP server <span class="tag next">Coming next</span></h3>
+      <div class="cell"><div class="n">01</div><h3>MCP server</h3>
         <p>Point Claude, Cursor or any MCP client at youdaheDB and your agent gets <code>get</code>, <code>put</code>,
           <code>delete</code>, <code>scan</code> and <code>search</code> tools, with memory that survives restarts under
           the same fsync guarantee.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Batched reads <span class="tag next">Coming next</span></h3>
+      <div class="cell"><div class="n">02</div><h3>Batched reads</h3>
         <p>Fetch many keys in one call: keys sorted once, each block read once. Built for the
           "give me these hundred passages, now" read that retrieval makes.</p></div>
-      <div class="cell"><div class="n">03</div><h3>Vector and keyword search <span class="tag plan">Planned</span></h3>
+      <div class="cell"><div class="n">03</div><h3>Vector and keyword search</h3>
         <p>Embeddings stored next to the passages they describe, ranked by meaning and by keyword, in the same
           durable store.</p></div>
-      <div class="cell"><div class="n">04</div><h3>Agent setup prompt <span class="tag live">Live</span></h3>
+      <div class="cell"><div class="n">04</div><h3>Agent setup prompt</h3>
         <p>Copy one prompt and your coding agent wires youdaheDB into your project today, with the right API
           and limits.</p></div>
     </div>
     <div class="split" style="margin-top:22px">
       <div class="code">
-        <div class="bar"><span>MCP config · coming next</span></div>
+        <div class="bar"><span>MCP config</span></div>
 <pre>{
   <span class="s">"mcpServers"</span>: {
     <span class="s">"youdahedb"</span>: {
@@ -596,7 +636,7 @@ a.cell:hover .go{color:var(--t0)}
 }</pre>
       </div>
       <div class="code">
-        <div class="bar"><span>embedded · live today</span><span class="copy" data-copy="let db = youdaheDB::Engine::open(&quot;./data&quot;)?;">copy</span></div>
+        <div class="bar"><span>embedded</span><span class="copy" data-copy="let db = youdaheDB::Engine::open(&quot;./data&quot;)?;">copy</span></div>
 <pre><span class="k">use</span> youdaheDB::Engine;
 
 <span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
@@ -649,18 +689,6 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
           <div id="vhits"></div>
         </div>
       </div>
-    </div>
-  </section>
-
-  <!-- ── roadmap ── -->
-  <section class="sec">
-    <div class="kicker">Roadmap</div>
-    <h2>What's live, and what's next</h2>
-    <div class="road">
-      <div><span class="tag live">Live</span><ul><li>Durable writes, fsync before OK</li><li>Checksums on every record</li><li>Crash recovery</li><li>Leveled compaction</li><li>Manifest and self-cleaning log</li><li>Bloom filters and sparse index</li><li>Sorted prefix scans</li><li>Thread-safe engine</li><li>Benchmark harness</li></ul></div>
-      <div><span class="tag next">Next release</span><ul><li>Frozen memtable</li><li>Group commit</li></ul></div>
-      <div><span class="tag next">Building next</span><ul><li>MCP server</li><li>Batched reads</li><li>TCP server with auth</li></ul></div>
-      <div><span class="tag plan">Later</span><ul><li>Vector and keyword search</li><li>SQL over the Postgres protocol</li><li>Replication</li><li>Hosted projects</li></ul></div>
     </div>
   </section>
 
