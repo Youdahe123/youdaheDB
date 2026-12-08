@@ -25,7 +25,8 @@
 </script>
 <link rel="stylesheet" href="app.css?v=20261205">
 <style>
-.hero{padding:70px 0 34px;text-align:center;max-width:840px;margin:0 auto}
+.hero{padding:70px 0 34px;text-align:center;margin:0 auto}
+.hero > h1,.hero > .lede,.hero > .eyebrow{max-width:840px;margin-left:auto;margin-right:auto}
 .hero h1{font-size:52px;line-height:1.06;margin-bottom:22px}
 .hero h1 em{font-style:normal;color:var(--t3)}
 .hero .lede{font-size:16px;margin:0 auto 30px;max-width:60ch;color:var(--t2)}
@@ -477,6 +478,15 @@ a.cell:hover .go{color:var(--t0)}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(max-width:900px){.agent{display:none}}
 @media(prefers-reduced-motion:reduce){.msg,.act{animation:none}.agent-h .dot,.agent-in .caret,.act.run .st::before{animation:none}}
+
+/* ── embedded live console ── */
+.embed{max-width:var(--maxw);margin:44px auto 0;border:1px solid var(--line);text-align:left}
+.embed-bar{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:12px;color:var(--t1)}
+.embed-bar .dot{width:7px;height:7px;background:var(--st-good)}
+.embed-bar .hint{font-family:var(--mono);font-size:11px;color:var(--t3)}
+.embed-bar a{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--t2)}
+.embed iframe{display:block;width:100%;height:700px;border:0;background:#0a0a0b}
+@media(max-width:800px){.embed{display:none}}
 </style>
 </head>
 <body>
@@ -532,37 +542,10 @@ a.cell:hover .go{color:var(--t0)}
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
       <a class="btn" href="docs.html">Docs</a>
     </div>
-    <div class="mock" aria-label="youdaheDB console: a traced query, latency over time, and tuning suggestions">
-      <div class="mock-bar"><i></i><i></i><i></i><span>youdaheDB console · social-graph · us-east</span><span class="sp">trace on</span></div>
-      <div class="mock-body">
-        <nav class="mock-nav"><a class="on">Overview</a><a>Queries</a><a>Traces</a><a>Tuning</a><a>Storage</a><a>Cluster</a></nav>
-        <div class="mock-main">
-          <div class="kpis">
-            <div class="kpi"><b id="k-read">1.5 µs</b><span>median read</span></div>
-            <div class="kpi"><b id="k-p99">21.0 ms</b><span>p99 write</span><em id="k-delta"></em></div>
-            <div class="kpi"><b id="k-bloom">98.9%</b><span>misses skipped by Bloom</span></div>
-            <div class="kpi"><b id="k-ops">0</b><span>ops/s · 0 acked writes lost</span></div>
-          </div>
-          <div class="panel">
-            <div class="panel-h"><b id="t-q">MATCH (u:User {id: 42})-[:FOLLOWS]->(f) RETURN f</b><span id="t-meta">2.1 ms · 412 edges</span></div>
-            <div class="wf" id="t-wf"></div>
-          </div>
-          <div class="panel">
-            <div class="panel-h"><b>p99 write latency · live</b><span id="c-note">profile: balanced</span></div>
-            <svg class="chart" id="c-svg" viewBox="0 0 600 120" role="img" aria-label="Live p99 write latency, falling each time the tuning agent applies a change">
-              <g stroke="var(--grid)"><line x1="34" y1="20" x2="600" y2="20"/><line x1="34" y1="55" x2="600" y2="55"/><line x1="34" y1="90" x2="600" y2="90"/></g>
-              <text x="0" y="23">30ms</text><text x="0" y="58">15ms</text><text x="10" y="93">0</text>
-              <g id="c-marks"></g>
-              <polyline id="c-line" fill="none" stroke="var(--cat-2)" stroke-width="1.6" stroke-linejoin="round"/>
-            </svg>
-          </div>
-        </div>
-        <aside class="agent">
-          <div class="agent-h"><span class="dot"></span>Tuning agent<span class="sp">watching</span></div>
-          <div class="agent-log" id="a-log" aria-live="polite"></div>
-          <div class="agent-in"><span id="a-typing"></span><i class="caret"></i></div>
-        </aside>
-      </div>
+    <div class="embed">
+      <div class="embed-bar"><span class="dot"></span>Live console<span class="hint">click a node, ask the agent, fail the leader</span><a href="dashboard.html" target="_blank" rel="noopener">Open full screen ↗</a></div>
+      <iframe src="dashboard.html" title="youdaheDB console: network map, tuning agent, queries and traces" loading="lazy"></iframe>
+    </div>
     </div>
   </section>
 
@@ -587,11 +570,11 @@ a.cell:hover .go{color:var(--t0)}
       <div class="dark"><div class="k">04</div><b>Answer + trace</b><span>the result, and how it got there</span></div>
     </div>
     <figure class="hero-video" style="margin-top:34px">
-      <video id="hero-video" autoplay muted playsinline controls preload="auto" poster="media/youdahedb-demo.png"
-        aria-label="youdaheDB trailer: five layers, crash testing, and a comparison with Redis and Supabase">
-        <source src="media/youdahedb-demo.webm" type="video/webm">
+      <video id="hero-video" autoplay muted playsinline controls preload="auto" poster="media/youdahedb-console.png"
+        aria-label="youdaheDB console walkthrough: network map, the tuning agent, a traced query and a leader failover">
+        <source src="media/youdahedb-console.webm" type="video/webm">
       </video>
-      <figcaption>The five layers behind every write, 25 crash runs with 0 acknowledged writes lost, and how youdaheDB compares with Redis and Supabase.</figcaption>
+      <figcaption>A walkthrough of the console: the live network map, the agent tuning the database for a game, a traced query, and a leader failover with no acknowledged writes lost.</figcaption>
     </figure>
   </section>
 
@@ -902,85 +885,5 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=20260920"></script>
-<script>
-/* live console: chart, stats, trace replay, and the tuning agent loop */
-(function(){
-  var svg=document.getElementById('c-svg'); if(!svg) return;
-  var reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var $=function(id){return document.getElementById(id)};
-  var line=$('c-line'), marks=$('c-marks'), log=$('a-log'), typing=$('a-typing');
-  var N=60, X0=34, W=600-X0, Y=function(ms){return 90-Math.min(ms,32)/30*70};
-  var target=21, bloom=98.9, ops=5900, pts=[], events=[], tick=0;
-  for(var i=0;i<N;i++) pts.push(target+(Math.random()-.5)*5);
-  function draw(){
-    line.setAttribute('points',pts.map(function(v,i){return (X0+i*W/(N-1)).toFixed(1)+','+Y(v).toFixed(1)}).join(' '));
-    marks.innerHTML=events.filter(function(e){return tick-e.t<N}).map(function(e){
-      var x=(X0+(N-1-(tick-e.t))*W/(N-1)).toFixed(1);
-      return '<line x1="'+x+'" y1="12" x2="'+x+'" y2="98" stroke="var(--axis)" stroke-dasharray="3 3"/><text x="'+(+x+4)+'" y="110">'+e.label+'</text>';
-    }).join('');
-  }
-  function step(){
-    tick++;
-    var last=pts[pts.length-1], next=last+(target-last)*.25+(Math.random()-.5)*target*.22;
-    if(Math.random()<.04) next+=target*.6; // the odd stall
-    pts.shift(); pts.push(Math.max(.8,next)); draw();
-    var p99=pts[pts.length-1];
-    $('k-p99').textContent=p99.toFixed(1)+' ms';
-    var d=Math.round((1-target/21)*100); $('k-delta').textContent=d>0?'−'+d+'%':'';
-    $('k-read').textContent=(1.4+Math.random()*.2).toFixed(1)+' µs';
-    $('k-bloom').textContent=(bloom+(Math.random()-.5)*.1).toFixed(1)+'%';
-    $('k-ops').textContent=Math.round(ops*(.95+Math.random()*.1)).toLocaleString();
-  }
-
-  // trace replay
-  var queries=[
-    {q:'MATCH (u:User {id: 42})-[:FOLLOWS]->(f) RETURN f',edges:412,hops:[['plan',.06],['route → shard 3 · n2',.25],['scan edges · L0, L1',1.22,'c2'],['fan-out · 3 shards',.97,'c3'],['gather',.57]]},
-    {q:'MATCH (p:Player {id: 9001})-[:IN]->(m:Match) RETURN m',edges:38,hops:[['plan',.04],['route → shard 1 · n1',.18],['scan edges · memtable',.31,'c2'],['gather',.12]]},
-    {q:'MATCH (a)-[:FRIEND*2]->(b) WHERE a.id = 7 RETURN count(b)',edges:2894,hops:[['plan',.09],['route → shard 2 · n3',.21],['hop 1 · scan L1',1.9,'c2'],['hop 2 · fan-out · 4 shards',2.6,'c3'],['dedupe + count',.44]]}
-  ], qi=0;
-  function trace(){
-    var t=queries[qi++%queries.length], scale=Math.max(.45,target/21), total=0;
-    var hops=t.hops.map(function(h){var ms=h[1]*(h[2]?scale:1)*(.9+Math.random()*.2); total+=ms; return [h[0],ms,h[2]||'']});
-    $('t-q').textContent=t.q; $('t-meta').textContent=total.toFixed(1)+' ms · '+t.edges.toLocaleString()+' edges';
-    var wf=$('t-wf'), at=0, html='';
-    hops.forEach(function(h,i){html+='<span class="n">'+h[0]+'</span><span class="track"><span class="bar '+h[2]+'" data-l="'+(at/total*100).toFixed(1)+'" data-w="'+Math.max(1.5,h[1]/total*100).toFixed(1)+'" style="left:'+(at/total*100).toFixed(1)+'%;width:0"></span></span><span class="t">'+h[1].toFixed(2)+' ms</span>'; at+=h[1]*.82});
-    wf.innerHTML=html;
-    [].forEach.call(wf.querySelectorAll('.bar'),function(b,i){setTimeout(function(){b.style.width=b.dataset.w+'%'},reduce?0:120+i*260)});
-  }
-
-  // agent script
-  function el(cls,html){var d=document.createElement('div');d.className=cls;d.innerHTML=html;log.appendChild(d);while(log.children.length>7)log.removeChild(log.firstChild);return d}
-  function say(t){el('msg bot','<span class="who">agent</span>'+t)}
-  function act(name,why,apply,label){
-    var a=el('act run','<b>'+name+'</b><span>'+why+'</span><span class="st">applying…</span>');
-    return function(){a.className='act done';a.querySelector('.st').textContent='applied · measured';apply();events.push({t:tick,label:label})};
-  }
-  function type(text,done){
-    if(reduce){typing.textContent='';el('msg you',text);return done()}
-    var i=0;(function k(){typing.textContent=text.slice(0,++i);if(i<text.length)setTimeout(k,28);else setTimeout(function(){typing.textContent='';el('msg you',text);done()},400)})();
-  }
-  var timers=[];
-  function at(ms,f){timers.push(setTimeout(f,ms))}
-  function run(){
-    timers.forEach(clearTimeout);timers=[];log.innerHTML='';
-    target=21;bloom=98.9;ops=5900;events=[];$('c-note').textContent='profile: balanced';
-    at(600,function(){type("We're building a multiplayer game. Lots of small writes, reads by player id.",function(){
-      at(900,function(){say('Watching your traffic. 92% writes, flushing every 4 s, p99 write at 21 ms.')});
-      var a1;at(3200,function(){a1=act('memtable 16 MB → 64 MB','fewer, bigger flushes for a write-heavy load',function(){target=11;ops=8200;$('c-note').textContent='profile: write-heavy'},'memtable')});
-      at(5600,function(){a1()});
-      var a2;at(8400,function(){a2=act('fsync batching · 2 ms','1,200 writers were each paying their own fsync',function(){target=4.2;ops=14600},'batching')});
-      at(10800,function(){a2()});
-      var a3;at(13600,function(){a3=act('bloom 10 → 14 bits a key','31% of reads look up players that don’t exist',function(){bloom=99.6},'bloom')});
-      at(16000,function(){a3()});
-      at(18200,function(){say('p99 write 21 ms → 4 ms. Durability unchanged: every write still on disk before OK.')});
-      at(30000,run);
-    })});
-  }
-  draw();trace();
-  setInterval(step,reduce?2000:500);
-  setInterval(trace,reduce?8000:3600);
-  run();
-})();
-</script>
 </body>
 </html>
