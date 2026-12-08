@@ -47,11 +47,9 @@ jobs:
       - name: Test
         run: cargo +${{ matrix.rust }} test --verbose
 
-      # advisory for now - these fail on style, not correctness
+      # blocking: clippy.toml bans direct OS calls in engine code (#71)
       - name: Clippy
-        run: cargo +${{ matrix.rust }} clippy -- -W clippy::all
-        continue-on-error: true
+        run: cargo +${{ matrix.rust }} clippy --all-targets -- -D warnings
 
       - name: Format check
         run: cargo +${{ matrix.rust }} fmt --check
-        continue-on-error: true

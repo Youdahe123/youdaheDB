@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 //! Kills the writer mid-write and inspects what survived.
 
 use std::fs;

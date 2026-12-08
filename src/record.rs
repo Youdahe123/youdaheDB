@@ -306,6 +306,7 @@ pub fn intact_record_after(bytes: &[u8], salt: u32) -> Option<usize> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
 

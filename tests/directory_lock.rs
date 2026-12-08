@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;

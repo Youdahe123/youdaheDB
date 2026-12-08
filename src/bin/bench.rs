@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 //! Benchmark harness (#14): throughput, latency percentiles, and write / space
 //! amplification for a configurable, deterministic workload.
 //!

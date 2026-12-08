@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 //! QA for #5: bloom filters per SSTable. Every check goes through the public
 //! Engine API: each key is written exactly once into one table, so a filter
 //! false negative shows up as `get` returning None.

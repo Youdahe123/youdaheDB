@@ -416,6 +416,7 @@ pub fn remove_tmp(env: &EnvRef, dir: &Path) -> io::Result<bool> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
     #[allow(unused_imports)]

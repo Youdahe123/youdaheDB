@@ -164,6 +164,7 @@ pub fn memtable_source(memtable: &MemTable) -> EntryIter<'_> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
 

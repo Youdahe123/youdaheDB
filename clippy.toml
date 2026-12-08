@@ -1,0 +1,23 @@
+# Engine code reaches the OS only through crate::env (#71), so a simulated
+# environment can replace it. src/env.rs is the one place allowed to use these;
+# tests, benches and binaries opt out with #[allow].
+disallowed-types = [
+    { path = "std::fs::File", reason = "open files through crate::env::Env" },
+    { path = "std::fs::OpenOptions", reason = "open files through crate::env::Env" },
+    { path = "std::collections::hash_map::RandomState", reason = "randomness comes from Env::next_u64" },
+]
+disallowed-methods = [
+    { path = "std::fs::read_dir", reason = "use Env::read_dir" },
+    { path = "std::fs::remove_file", reason = "use Env::remove_file" },
+    { path = "std::fs::rename", reason = "use Env::rename" },
+    { path = "std::fs::create_dir_all", reason = "use Env::create_dir_all" },
+    { path = "std::fs::create_dir", reason = "use Env::create_dir_all" },
+    { path = "std::fs::metadata", reason = "use EnvFile::len or Env::exists" },
+    { path = "std::fs::read", reason = "read through Env" },
+    { path = "std::fs::write", reason = "write through Env" },
+    { path = "std::fs::remove_dir_all", reason = "go through Env" },
+    { path = "std::path::Path::exists", reason = "use Env::exists" },
+    { path = "std::time::Instant::now", reason = "use Env::now" },
+    { path = "std::time::SystemTime::now", reason = "use Env::now" },
+    { path = "std::thread::spawn", reason = "threads will go through Env (#16, #17)" },
+]
