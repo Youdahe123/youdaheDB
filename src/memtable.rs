@@ -65,10 +65,12 @@ impl MemTable {
         }
     }
 
+    #[cfg(test)]
     pub fn size(&self) -> usize {
         self.size_bytes
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }

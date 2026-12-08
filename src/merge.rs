@@ -98,7 +98,7 @@ impl<'a> MergeIter<'a> {
         let mut min: Option<String> = None;
         for s in self.sources.iter_mut() {
             if let Some(Ok((k, _))) = s.peek() {
-                if min.as_deref().map_or(true, |m| k.as_str() < m) {
+                if min.as_deref().is_none_or(|m| k.as_str() < m) {
                     min = Some(k.clone());
                 }
             }
