@@ -7,7 +7,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Writing — youdaheDB</title>
+<title>Blog — youdaheDB</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -24,6 +24,19 @@
 </script>
 <link rel="stylesheet" href="app.css?v=20261205">
 
+<style>
+.mfilter{gap:0;border:1px solid var(--line);width:fit-content;padding:0;margin:30px 0 18px}
+.mf{padding:7px 13px;border-right:1px solid var(--line);color:var(--t2)}
+.mf:last-child{border-right:0}
+.mf span{color:var(--t4);margin-left:4px}
+.mf.on{background:var(--fill-2)}
+.post{padding:22px;border:1px solid var(--line);border-top:0}
+.mlist .post:first-child{border-top:1px solid var(--line)}
+.post .meta .cat{color:var(--t2);margin-right:12px}
+.post.featured{padding:32px 26px;background:var(--fill)}
+.post.featured h2{font-size:30px}
+.post .more{display:inline-block;margin-top:14px;font-family:var(--mono);font-size:12px;color:var(--t1);border:1px solid var(--line);padding:6px 12px}
+</style>
 </head>
 <body>
 
@@ -33,7 +46,8 @@
     <a href="home.html">Overview</a>
     <a href="access.html?next=start.html">Get started</a>
     <a href="docs.html">Docs</a>
-    <a href="media.html" class="on">Media</a>
+    <a href="agent.html">Agents</a>
+    <a href="media.html" class="on">Blog</a>
     <a href="access.html?next=console.html">Console</a>
   </nav>
   <div class="right">
@@ -68,63 +82,65 @@
 <main class="wrap">
 
   <header class="mhead">
-    <h1>Writing</h1>
-    <p class="lede">Notes from building a database from scratch — one layer at a time, including
-      the parts that were wrong the first time.</p>
+    <div class="label" style="margin-bottom:12px">Blog</div>
+    <h1>Building a database in the open</h1>
+    <p class="lede">How youdaheDB works, what broke on the way, and how each claim gets tested.
+      Newest first.</p>
   </header>
 
   <div class="mcols">
 
     <div class="mmain">
       <div class="mfilter">
-        <button class="mf on" data-k="all">All</button>
-        <button class="mf" data-k="report">Engineering</button>
-        <button class="mf" data-k="note">Notes</button>
-        <button class="mf" data-k="linkedin">LinkedIn</button>
+        <button class="mf on" data-k="all">All <span>9</span></button>
+        <button class="mf" data-k="report">Engineering <span>6</span></button>
+        <button class="mf" data-k="note">Notes <span>1</span></button>
+        <button class="mf" data-k="linkedin">LinkedIn <span>2</span></button>
       </div>
       <div class="mlist" id="mlist">
+      <article class="post featured" data-k="report">
+        <div class="meta"><span class="cat">Featured · Engineering</span>Sep 8, 2026 · 2 min read</div>
+        <h2><a href="post-kill-9-in-a-loop.html">kill -9, in a loop</a></h2>
+        <p>A durability claim you have not tried to break is a hypothesis. Here's the harness that tries.</p>
+        <a class="more" href="post-kill-9-in-a-loop.html">Read the post →</a>
+      </article>
       <article class="post" data-k="linkedin">
-        <div class="meta">Sep 17, 2026 · <span class="src">LinkedIn</span></div>
+        <div class="meta"><span class="cat">LinkedIn</span>Sep 17, 2026 · post</div>
         <h2><a href="https://www.linkedin.com/posts/youdaheasfaw_six-months-ago-i-posted-about-the-design-activity-7506431914040246273-SEcL" target="_blank" rel="noopener">Evolving embeddings without slowing down search<span class="arr">↗</span></a></h2>
         <p>Re-embedding treated as a latency problem: durable state publishes updates to a queue, the hot store ingests at its own pace, and versioned embeddings turn a model change into a cutover rather than a migration.</p>
       </article>
       <article class="post" data-k="report">
-        <div class="meta">Sep 8, 2026 · engineering</div>
-        <h2><a href="post-kill-9-in-a-loop.html">kill -9, in a loop</a></h2>
-        <p>A durability claim you have not tried to break is a hypothesis. Here's the harness that tries.</p>
-      </article>
-      <article class="post" data-k="report">
-        <div class="meta">Sep 6, 2026 · engineering</div>
+        <div class="meta"><span class="cat">Engineering</span>Sep 6, 2026 · 3 min read</div>
         <h2><a href="post-one-database.html">Making the layers behave like one database</a></h2>
         <p>A log, a memtable and a stack of files are three things. A read has to make them look like one.</p>
       </article>
       <article class="post" data-k="report">
-        <div class="meta">Sep 3, 2026 · engineering</div>
+        <div class="meta"><span class="cat">Engineering</span>Sep 3, 2026 · 3 min read</div>
         <h2><a href="post-writing-an-sstable.html">Writing an SSTable</a></h2>
         <p>Entries, then an index, then eight bytes at the very end that tell you where the index starts.</p>
       </article>
       <article class="post" data-k="report">
-        <div class="meta">Aug 31, 2026 · engineering</div>
+        <div class="meta"><span class="cat">Engineering</span>Aug 31, 2026 · 2 min read</div>
         <h2><a href="post-flush-is-not-fsync.html">flush() is not fsync()</a></h2>
         <p>The log was appending correctly, replaying correctly, and passing its tests — and would still have lost data on power loss.</p>
       </article>
       <article class="post" data-k="report">
-        <div class="meta">Mar 3, 2026 · engineering</div>
+        <div class="meta"><span class="cat">Engineering</span>Mar 3, 2026 · 2 min read</div>
         <h2><a href="post-memtable-sorted-map.html">A memtable is a sorted map, plus one problem</a></h2>
         <p>BTreeMap gets you 90% of a memtable. The last 10% is a three-state answer that Option can't express.</p>
       </article>
       <article class="post" data-k="linkedin">
-        <div class="meta">Mar 3, 2026 · <span class="src">LinkedIn</span></div>
+        <div class="meta"><span class="cat">LinkedIn</span>Mar 3, 2026 · post</div>
         <h2><a href="https://www.linkedin.com/posts/youdaheasfaw_im-19-and-im-building-a-distributed-database-activity-7434693835907088384-KUW_" target="_blank" rel="noopener">I'm 19 and I'm building a distributed database engine from scratch in Rust<span class="arr">↗</span></a></h2>
         <p>The design post that started it — LSM-trees, write-ahead logs, Raft consensus and multi-region sharding. 500,000 impressions, and conversations with engineers at Netflix, Airbnb, Google and Amazon.</p>
       </article>
       <article class="post" data-k="report">
-        <div class="meta">Feb 22, 2026 · engineering</div>
+        <div class="meta"><span class="cat">Engineering</span>Feb 22, 2026 · 2 min read</div>
         <h2><a href="post-write-ahead-log.html">The write-ahead log, byte by byte</a></h2>
         <p>Four bytes of length, then the key, then four bytes of length, then the value. And one number that means "this was a delete".</p>
       </article>
       <article class="post" data-k="note">
-        <div class="meta">Feb 14, 2026 · note</div>
+        <div class="meta"><span class="cat">Note</span>Feb 14, 2026 · 2 min read</div>
         <h2><a href="post-empty-cargo-toml.html">Starting with an empty Cargo.toml</a></h2>
         <p>One rule for the whole project: no crates, in the database or its tests. Here is what that rule is for.</p>
       </article>
