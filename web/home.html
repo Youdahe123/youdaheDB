@@ -376,6 +376,83 @@ a.cell:hover .go{color:var(--t0)}
   .serving .eng-canvas{height:340px}
   .serving .trace{height:220px}
 }
+
+/* ── product mock (hero visual) ── */
+.mock{max-width:1080px;margin:44px auto 0;border:1px solid var(--line);background:var(--fill);text-align:left;font-size:12.5px}
+.mock-bar{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--t3)}
+.mock-bar i{width:8px;height:8px;border:1px solid var(--t4);display:inline-block}
+.mock-bar .sp{margin-left:auto}
+.mock-body{display:grid;grid-template-columns:150px 1fr 230px;min-height:380px}
+.mock-nav{border-right:1px solid var(--line);padding:12px 0;font-size:12.5px}
+.mock-nav a{display:block;padding:6px 14px;color:var(--t2)}
+.mock-nav a.on{color:var(--t0);background:var(--fill-2);box-shadow:inset 2px 0 0 var(--t0)}
+.mock-main{padding:16px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line)}
+.kpi{padding:10px 12px;border-right:1px solid var(--line)}.kpi:last-child{border-right:0}
+.kpi b{display:block;font-size:19px;font-weight:500;color:var(--t0);font-family:var(--mono)}
+.kpi span{font-size:11px;color:var(--t2)}
+.kpi em{font-style:normal;font-family:var(--mono);font-size:10.5px;color:var(--st-good);margin-left:6px}
+.panel{border:1px solid var(--line)}
+.panel-h{display:flex;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--t2)}
+.panel-h b{color:var(--t1);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf{padding:8px 12px;display:grid;grid-template-columns:150px 1fr 64px;gap:6px 10px;align-items:center;font-size:11.5px}
+.wf .n{color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf .t{font-family:var(--mono);color:var(--t2);text-align:right}
+.wf .track{position:relative;height:10px}
+.wf .bar{position:absolute;top:0;height:10px;background:var(--cat-1)}
+.wf .bar.c2{background:var(--cat-2)}.wf .bar.c3{background:var(--cat-3)}
+.chart{display:block;width:100%;height:auto}
+.chart text{font-family:var(--mono);font-size:9px;fill:var(--t3)}
+.pulse{border-left:1px solid var(--line);padding:12px}
+.pulse .label{margin-bottom:10px}
+.pulse a{display:block;padding:9px 0;border-bottom:1px solid var(--line-soft);color:var(--t1);font-size:12px;line-height:1.45}
+.pulse a span{display:block;color:var(--t2);font-size:11px;margin-top:2px}
+@media(max-width:900px){.mock-body{grid-template-columns:1fr}.mock-nav,.pulse{display:none}.kpis{grid-template-columns:repeat(2,1fr)}.kpi:nth-child(2){border-right:0}.kpi:nth-child(-n+2){border-bottom:1px solid var(--line)}}
+
+/* ── problem flow ── */
+.flow{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);margin-top:26px}
+.flow>div{padding:16px;border-right:1px solid var(--line);position:relative}
+.flow>div:last-child{border-right:0}
+.flow .k{font-family:var(--mono);font-size:10.5px;color:var(--t3);letter-spacing:.12em}
+.flow b{display:block;color:var(--t0);font-weight:500;margin:4px 0 2px}
+.flow span{font-size:12.5px;color:var(--t2)}
+.flow .dark{background:var(--fill-2)}
+@media(max-width:760px){.flow{grid-template-columns:1fr 1fr}.flow>div:nth-child(2){border-right:0}.flow>div:nth-child(-n+2){border-bottom:1px solid var(--line)}}
+.step{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--t3);margin-bottom:6px}
+
+/* ── tuning action table ── */
+.chips{display:flex;flex-wrap:wrap;gap:0;border:1px solid var(--line);width:fit-content;margin:22px 0 12px}
+.chips span{padding:6px 12px;font-size:12px;color:var(--t2);border-right:1px solid var(--line)}
+.chips span:last-child{border-right:0}.chips span.on{color:var(--t0);background:var(--fill-2)}
+.acts{width:100%;border-collapse:collapse;font-size:13px;border:1px solid var(--line)}
+.acts th{text-align:left;font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3);font-weight:400;padding:9px 12px;border-bottom:1px solid var(--line)}
+.acts td{padding:11px 12px;border-bottom:1px solid var(--line-soft);vertical-align:top}
+.acts td:first-child{color:var(--t0)}
+.acts td.why{color:var(--t2);font-size:12.5px}
+.acts .go{font-size:12px;border:1px solid var(--line);padding:4px 10px;white-space:nowrap;color:var(--t1)}
+.pill{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;color:var(--t1);white-space:nowrap}
+.pill::before{content:"";width:7px;height:7px;background:var(--t3)}
+.pill.good::before{background:var(--st-good)}.pill.warn::before{background:var(--st-warn)}.pill.info::before{background:var(--cat-1)}
+.acts-wrap{overflow-x:auto}
+.subs{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-top:0}
+.subs>div{padding:14px;border-right:1px solid var(--line)}.subs>div:last-child{border-right:0}
+.subs b{display:block;color:var(--t0);font-weight:500;font-size:13px;margin-bottom:3px}
+.subs span{font-size:12.5px;color:var(--t2)}
+@media(max-width:760px){.subs{grid-template-columns:1fr 1fr}}
+
+/* ── word chips ── */
+.words{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px;font-family:var(--mono);font-size:13px;color:var(--t2)}
+.words b{color:var(--t0);font-weight:500}
+
+/* ── blog cards ── */
+.posts{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line)}
+.posts a{padding:18px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:6px;transition:background .13s}
+.posts a:last-child{border-right:0}.posts a:hover{background:var(--fill)}
+.posts .cat{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--t3)}
+.posts h3{margin:0;font-size:15px;font-weight:500;color:var(--t0);line-height:1.35}
+.posts p{margin:0;font-size:12.5px;color:var(--t2);flex:1}
+.posts .when{font-family:var(--mono);font-size:11px;color:var(--t3)}
+@media(max-width:760px){.posts{grid-template-columns:1fr}.posts a{border-right:0;border-bottom:1px solid var(--line)}}
 </style>
 </head>
 <body>
@@ -386,7 +463,8 @@ a.cell:hover .go{color:var(--t0)}
     <a href="home.html" class="on">Overview</a>
     <a href="access.html?next=start.html">Get started</a>
     <a href="docs.html">Docs</a>
-    <a href="media.html">Media</a>
+    <a href="agent.html">Agents</a>
+    <a href="media.html">Blog</a>
     <a href="access.html?next=console.html">Console</a>
   </nav>
   <div class="right">
@@ -430,13 +508,47 @@ a.cell:hover .go{color:var(--t0)}
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
       <a class="btn" href="docs.html">Docs</a>
     </div>
-    <figure class="hero-video">
-      <video id="hero-video" autoplay muted playsinline controls preload="auto" poster="media/youdahedb-demo.png"
-        aria-label="youdaheDB trailer: five layers, crash testing, and a comparison with Redis and Supabase">
-        <source src="media/youdahedb-demo.webm" type="video/webm">
-      </video>
-      <figcaption>The five layers behind every write, 25 crash runs with 0 acknowledged writes lost, and how youdaheDB compares with Redis and Supabase.</figcaption>
-    </figure>
+    <div class="mock" aria-label="youdaheDB console: a traced query, latency over time, and tuning suggestions">
+      <div class="mock-bar"><i></i><i></i><i></i><span>youdaheDB console · social-graph · us-east</span><span class="sp">trace on</span></div>
+      <div class="mock-body">
+        <nav class="mock-nav"><a class="on">Overview</a><a>Queries</a><a>Traces</a><a>Tuning</a><a>Storage</a><a>Cluster</a></nav>
+        <div class="mock-main">
+          <div class="kpis">
+            <div class="kpi"><b>1.5 µs</b><span>median read</span></div>
+            <div class="kpi"><b>3.1 ms</b><span>p99 write</span><em>−84%</em></div>
+            <div class="kpi"><b>98.9%</b><span>misses skipped by Bloom</span></div>
+            <div class="kpi"><b>0</b><span>acked writes lost</span></div>
+          </div>
+          <div class="panel">
+            <div class="panel-h"><b>MATCH (u:User {id: 42})-[:FOLLOWS]->(f) RETURN f</b><span>2.1 ms · 412 edges</span></div>
+            <div class="wf">
+              <span class="n">plan</span><span class="track"><span class="bar" style="left:0;width:3%"></span></span><span class="t">0.06 ms</span>
+              <span class="n">route → shard 3 · n2</span><span class="track"><span class="bar" style="left:3%;width:12%"></span></span><span class="t">0.25 ms</span>
+              <span class="n">scan edges · L0, L1</span><span class="track"><span class="bar c2" style="left:15%;width:58%"></span></span><span class="t">1.22 ms</span>
+              <span class="n">fan-out · 3 shards</span><span class="track"><span class="bar c3" style="left:20%;width:46%"></span></span><span class="t">0.97 ms</span>
+              <span class="n">gather</span><span class="track"><span class="bar" style="left:73%;width:27%"></span></span><span class="t">0.57 ms</span>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-h"><b>p99 write latency, last 24 h</b><span>write-heavy profile applied 14:02</span></div>
+            <svg class="chart" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="p99 write latency falls from about 20 ms to about 3 ms after the tuning change">
+              <g stroke="var(--grid)"><line x1="30" y1="20" x2="600" y2="20"/><line x1="30" y1="55" x2="600" y2="55"/><line x1="30" y1="90" x2="600" y2="90"/></g>
+              <text x="0" y="23">20ms</text><text x="0" y="58">10ms</text><text x="6" y="93">0</text>
+              <line x1="360" y1="10" x2="360" y2="100" stroke="var(--axis)" stroke-dasharray="3 3"/>
+              <polyline fill="none" stroke="var(--cat-2)" stroke-width="1.6" points="30,34 60,28 90,38 120,22 150,30 180,26 210,40 240,24 270,31 300,20 330,29 360,27 390,70 420,79 450,80 480,78 510,81 540,79 570,80 600,79"/>
+              <text x="366" y="112">tuner</text>
+            </svg>
+          </div>
+        </div>
+        <aside class="pulse">
+          <div class="label">Pulse</div>
+          <a>Shard 3 is your slowest hop<span>58% of this query's time is its edge scan</span></a>
+          <a>Bloom filters skipped 4,812 reads today<span>misses answered without touching disk</span></a>
+          <a>Switched to write-heavy compaction<span>92% writes · p99 down from 20 ms to 3 ms</span></a>
+          <a>Raft leader moved n1 → n2<span>no writes lost, 1.2 s of retries</span></a>
+        </aside>
+      </div>
+    </div>
   </section>
 
   <section class="proof">
@@ -447,8 +559,30 @@ a.cell:hover .go{color:var(--t0)}
     <div class="pf"><b>0</b><span>third-party dependencies</span></div>
   </section>
 
+  <!-- ── problem ── -->
+  <section class="sec">
+    <div class="kicker">The problem</div>
+    <h2>Your database is a black box. You find out it was slow after your users do.</h2>
+    <p class="lede plain">A query goes in, an answer comes out, and everything in between is a guess you rebuild later
+      from logs. youdaheDB keeps the record as it goes.</p>
+    <div class="flow">
+      <div><div class="k">01</div><b>Query arrives</b><span>a traversal, a lookup, a write</span></div>
+      <div><div class="k">02</div><b>It gets planned</b><span>which shards, which leaders</span></div>
+      <div><div class="k">03</div><b>Every hop runs</b><span>timed, counted, attributed</span></div>
+      <div class="dark"><div class="k">04</div><b>Answer + trace</b><span>the result, and how it got there</span></div>
+    </div>
+    <figure class="hero-video" style="margin-top:34px">
+      <video id="hero-video" autoplay muted playsinline controls preload="auto" poster="media/youdahedb-demo.png"
+        aria-label="youdaheDB trailer: five layers, crash testing, and a comparison with Redis and Supabase">
+        <source src="media/youdahedb-demo.webm" type="video/webm">
+      </video>
+      <figcaption>The five layers behind every write, 25 crash runs with 0 acknowledged writes lost, and how youdaheDB compares with Redis and Supabase.</figcaption>
+    </figure>
+  </section>
+
   <!-- ── why different ── -->
   <section class="sec">
+    <div class="step">STEP 01 · SEE IT</div>
     <div class="kicker">What makes youdaheDB different</div>
     <h2>Other databases give you the answer. youdaheDB shows how it got there.</h2>
     <p class="lede plain">In a graph database the hard question is rarely "what came back". It's "why did that
@@ -477,6 +611,7 @@ a.cell:hover .go{color:var(--t0)}
 
   <!-- ── self-tuning ── -->
   <section class="sec">
+    <div class="step">STEP 02 · TUNE IT</div>
     <div class="kicker">Tuned to your app</div>
     <h2>Tell it what you're building. It tunes itself, and shows you why.</h2>
     <p class="lede plain">A game, an AI search app and a chat app need different things from storage. youdaheDB has
@@ -496,23 +631,19 @@ a.cell:hover .go{color:var(--t0)}
         <p>Every write is still on disk before OK, and every record is still checksummed. The agent only chooses
           among safe settings, and explains every change it makes.</p></div>
     </div>
-    <div class="split" style="margin-top:22px">
-      <div class="code">
-        <div class="bar"><span>describe your app</span></div>
-<pre>{
-  <span class="s">"workload"</span>: <span class="s">"game"</span>,
-  <span class="s">"describe"</span>: <span class="s">"multiplayer game, many small writes,</span>
-<span class="s">               reads by player id"</span>
-}</pre>
-      </div>
-      <div class="code">
-        <div class="bar"><span>tuning log</span></div>
-<pre><span class="c">// write-heavy: 92% writes, p99 stall 40 ms</span>
-memtable        <span class="s">16 MB</span> → <span class="s">64 MB</span>
-fsync batching  <span class="s">off</span>   → <span class="s">2 ms</span>
-compaction      <span class="s">leveled</span> → <span class="s">tiered L0</span>
-<span class="c">// p99 stall now 6 ms</span></pre>
-      </div>
+    <div class="chips"><span class="on">All</span><span>Memory</span><span>Compaction</span><span>Indexes</span><span>Commit</span></div>
+    <div class="acts-wrap"><table class="acts">
+      <tr><th>Change</th><th>Why</th><th>Status</th><th></th></tr>
+      <tr><td>Memtable 16 MB → 64 MB</td><td class="why">92% of operations are writes; flushing every 4 s</td><td><span class="pill good">Applied</span></td><td><a class="go">View trace</a></td></tr>
+      <tr><td>Tiered compaction in L0</td><td class="why">p99 write stalls hit 40 ms during compaction</td><td><span class="pill warn">Measuring</span></td><td><a class="go">See chart</a></td></tr>
+      <tr><td>Bloom filter 10 → 14 bits a key</td><td class="why">31% of reads are for keys that don't exist</td><td><span class="pill info">Proposed</span></td><td><a class="go">Apply</a></td></tr>
+      <tr><td>Batch fsyncs every 2 ms</td><td class="why">1,200 concurrent writers each paying their own fsync</td><td><span class="pill info">Proposed</span></td><td><a class="go">Apply</a></td></tr>
+    </table></div>
+    <div class="subs">
+      <div><b>Describe, then tune</b><span>One line about your app is the first guess.</span></div>
+      <div><b>Measured, not assumed</b><span>Real traffic overrides the description.</span></div>
+      <div><b>Every change explained</b><span>The numbers behind it, in the trace.</span></div>
+      <div><b>Safety is fixed</b><span>fsync and checksums are never a setting.</span></div>
     </div>
   </section>
 
@@ -603,8 +734,9 @@ compaction      <span class="s">leveled</span> → <span class="s">tiered L0</sp
 
   <!-- ── AI search + MCP ── -->
   <section class="sec">
-    <div class="kicker">AI search and agents</div>
-    <h2>Where youdaheDB is going: memory for AI</h2>
+    <div class="step">STEP 03 · RUN IT FROM YOUR AGENT</div>
+    <div class="kicker">MCP and API</div>
+    <h2>Run youdaheDB from Claude, ChatGPT or Cursor</h2>
     <p class="lede plain">AI agents don't read one row at a time. They fetch a hundred passages at once, write
       memory constantly, and need answers in milliseconds. A durable store with microsecond reads is the
       right foundation, and that's what we're building on.</p>
@@ -692,6 +824,19 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
     </div>
   </section>
 
+  <!-- ── blog ── -->
+  <section class="sec">
+    <div class="kicker">Blog</div>
+    <h2>How a database earns trust</h2>
+    <p class="lede plain">Notes from building youdaheDB in the open, including the parts that were wrong the first time.</p>
+    <div class="posts">
+      <a href="post-kill-9-in-a-loop.html"><span class="cat">Durability</span><h3>kill -9, in a loop</h3><p>A durability claim you have not tried to break is a hypothesis. Here's the harness that tries.</p><span class="when">Sep 8, 2026 · 2 min read</span></a>
+      <a href="post-flush-is-not-fsync.html"><span class="cat">Storage</span><h3>flush() is not fsync()</h3><p>The log appended and replayed correctly, passed its tests, and would still have lost data on power loss.</p><span class="when">Aug 31, 2026 · 2 min read</span></a>
+      <a href="post-writing-an-sstable.html"><span class="cat">Storage</span><h3>Writing an SSTable</h3><p>Entries, then an index, then eight bytes at the very end that tell you where the index starts.</p><span class="when">Sep 3, 2026 · 3 min read</span></a>
+    </div>
+    <p style="margin-top:14px"><a href="media.html" class="mono" style="font-size:12.5px;color:var(--t2)">All posts →</a></p>
+  </section>
+
   <!-- ── faq ── -->
   <section class="sec faq">
     <div class="kicker">FAQ</div>
@@ -713,8 +858,8 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
   </section>
 
   <section class="sec" style="border-bottom:0;text-align:center;padding:56px 0 40px">
-    <h2>Build on youdaheDB</h2>
-    <p class="lede" style="margin:12px auto 24px">Embed it today. Get MCP and AI search as they land.</p>
+    <h2>See what your database is doing.</h2>
+    <p class="lede" style="margin:12px auto 24px">Every query traced, every setting tuned to your app, every write on disk before OK.</p>
     <div class="hero"><div class="cta" style="padding:0">
       <a class="btn primary" href="access.html?next=start.html">Start building</a>
       <a class="btn" href="access.html?next=start.html">Join the waitlist</a>

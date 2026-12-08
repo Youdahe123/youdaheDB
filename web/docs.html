@@ -53,6 +53,19 @@ h1.big{font-size:36px;margin-bottom:12px}
 .ep .ms{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--t4)}
 @media (max-width:880px){ .page{grid-template-columns:minmax(0,1fr);gap:0} .toc{display:none} }
 </style>
+<style>
+.dsteps{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line)}
+.dsteps div{padding:14px;border-right:1px solid var(--line)}.dsteps div:last-child{border-right:0}
+.dsteps span{font-family:var(--mono);font-size:10.5px;color:var(--t3);letter-spacing:.12em}
+.dsteps b{display:block;color:var(--t0);font-weight:500;margin:3px 0}
+.dsteps p{margin:0;font-size:12.5px;color:var(--t2)}
+.dcards{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-top:0;margin-bottom:40px}
+.dcards a{padding:16px;border-right:1px solid var(--line);transition:background .13s}
+.dcards a:last-child{border-right:0}.dcards a:hover{background:var(--fill)}
+.dcards b{display:block;color:var(--t0);font-weight:500;margin-bottom:3px}
+.dcards span{font-size:12.5px;color:var(--t2)}
+@media(max-width:760px){.dsteps,.dcards{grid-template-columns:1fr}.dsteps div,.dcards a{border-right:0;border-bottom:1px solid var(--line)}}
+</style>
 </head>
 <body>
 
@@ -62,7 +75,8 @@ h1.big{font-size:36px;margin-bottom:12px}
     <a href="home.html">Overview</a>
     <a href="access.html?next=start.html">Get started</a>
     <a href="docs.html" class="on">Docs</a>
-    <a href="media.html">Media</a>
+    <a href="agent.html">Agents</a>
+    <a href="media.html">Blog</a>
     <a href="access.html?next=console.html">Console</a>
   </nav>
   <div class="right">
@@ -121,9 +135,22 @@ h1.big{font-size:36px;margin-bottom:12px}
   </aside>
 
   <div class="doc">
-    <h1 class="big">Documentation</h1>
+    <div class="label" style="margin-bottom:10px">Docs</div>
+    <h1 class="big">youdaheDB docs</h1>
     <p class="sub">How youdaheDB is put together, why each layer is ordered the way it is, and the
       interfaces it exposes.</p>
+
+    <h3 style="margin:28px 0 10px;font-weight:500;color:var(--t0)">How youdaheDB works</h3>
+    <div class="dsteps">
+      <div><span>01</span><b>Store</b><p>Every write is fsynced and checksummed before OK.</p></div>
+      <div><span>02</span><b>Trace</b><p>Every query returns the path it took and the time each hop cost.</p></div>
+      <div><span>03</span><b>Tune</b><p>Describe your app; the tuner picks settings and explains why.</p></div>
+      <div><span>04</span><b>Connect</b><p>Embed it in Rust, or drive it from your agent over MCP and HTTP.</p></div>
+    </div>
+    <div class="dcards">
+      <a href="access.html?next=start.html"><b>Quickstart →</b><span>Open a database and write your first key in two minutes.</span></a>
+      <a href="agent.html"><b>Onboard with your agent →</b><span>Copy one prompt and your coding agent wires youdaheDB in.</span></a>
+    </div>
 
     <section id="architecture">
       <h2>Architecture</h2>
