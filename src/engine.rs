@@ -287,13 +287,15 @@ impl Engine {
                 group.extend(q.pending.pop_front());
             }
             drop(q);
-            debug_assert!(g_body <= crate::record::MAX_BATCH_BODY);
 
             let leader = Leader {
                 commit: &self.commit,
                 tickets: group.iter().map(|r| r.ticket).collect(),
                 result: None,
             };
+            // after the guard exists, so a trip fails the group instead of
+            // leaving `leading` set and every writer waiting forever
+            debug_assert!(g_body <= crate::record::MAX_BATCH_BODY);
             let entries: Vec<(&str, Option<&str>)> = group
                 .iter()
                 .flat_map(|r| r.entries.iter())
@@ -411,7 +413,9 @@ impl Engine {
     /// one fsync (#70). Per engine, a batch is atomic:
     /// - **Crash**: once this returns Ok every entry is durable; a crash before
     ///   that leaves all of them or none of them after reopen, never some.
-    /// - **Readers**: a concurrent `get` or scan sees the whole batch or none of it.
+    /// - **Readers**: a scan sees the whole batch or none of it. Separate `get`
+    ///   calls can straddle a batch (there are no snapshots yet): read `a`,
+    ///   the batch commits, read `b`.
     /// - A key written twice in one batch ends with its last entry.
     ///
     /// It is not a transaction: there are no reads or conditions inside a

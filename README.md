@@ -318,7 +318,7 @@ Measured with `cargo test --release --test group_commit -- --ignored --nocapture
 
 The 64-writer p99 before was writers starving behind the write lock, each holding it for its own fsync. The median write gets slower with 8 or more writers, because a write that arrives mid-fsync waits for that one and then its own. The fsync still runs under the write lock, so readers wait behind it as before; taking it off the read path is a separate change.
 
-**Batch writes** ([#70](https://github.com/Youdahe123/youdaheDB/issues/70)). `db.write(batch)` takes a `WriteBatch` of puts and deletes; `put_batch` and `delete_batch` are shorthands. A batch rides the group-commit queue as one request that is never split, so it is one frame and one fsync. Per engine it is atomic: after a crash a batch is all there or all gone, and a concurrent `get` or scan sees all of it or none of it. It is not a transaction (no reads or conditions inside it). `InvalidInput` means nothing was written; any other error means the batch is entirely present or entirely absent after reopen, so retries should be idempotent. A batch's log frame is capped at 16 MiB, and the memtable takes a batch whole, so it can run past its 4 MiB limit by one batch before the flush.
+**Batch writes** ([#70](https://github.com/Youdahe123/youdaheDB/issues/70)). `db.write(batch)` takes a `WriteBatch` of puts and deletes; `put_batch` and `delete_batch` are shorthands. A batch rides the group-commit queue as one request that is never split, so it is one frame and one fsync. Per engine it is atomic: after a crash a batch is all there or all gone, and a scan sees all of it or none of it. Separate `get` calls can straddle a batch, since there are no snapshots yet. It is not a transaction (no reads or conditions inside it). `InvalidInput` means nothing was written; any other error means the batch is entirely present or entirely absent after reopen, so retries should be idempotent. A batch's log frame is capped at 16 MiB, and the memtable takes a batch whole, so it can run past its 4 MiB limit by one batch before the flush.
 
 One writer, 1 KiB values, real fsync, median of 3 runs (`cargo test --release --test batch_write -- --ignored --nocapture`):
 
@@ -329,7 +329,7 @@ One writer, 1 KiB values, real fsync, median of 3 runs (`cargo test --release --
 | 100 | 12,506 | 0.011 |
 | 1000 | 24,508 | 0.0016 |
 
-Past about 100 the fsync stops being the cost: the bitwise CRC-32 and the flushes that 20 MB of writes trigger take over.
+Past about 100 the fsync stops being the cost: the bitwise CRC-32 and the flushes that 20 MB of writes trigger take over. At batch 1000 each frame is about 1 MiB, the size of a log segment, so nearly every batch also starts a new segment (one more fsync, 0.0016 per write instead of 0.001).
 
 A delete writes `u32::MAX` in the value-length slot as a tombstone sentinel, so replay can tell a deletion from a zero-length string.
 
