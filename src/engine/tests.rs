@@ -160,7 +160,7 @@ fn poisoned_writer_returns_errors_from_every_operation() {
     let db = dir.open();
     let other = db.clone();
     assert!(thread::spawn(move || {
-        let _guard = other.write().unwrap();
+        let _guard = other.write_lock().unwrap();
         panic!("simulate a panic during mutation");
     })
     .join()
@@ -701,7 +701,7 @@ fn concurrent_writers_flush_full_tables_and_readers_never_miss_an_acked_write() 
     let dir = TestDir::new();
     let db = dir.open();
     let capacity = 16 * 1024;
-    db.write().unwrap().set_memtable_capacity(capacity);
+    db.write_lock().unwrap().set_memtable_capacity(capacity);
     let threads = 8;
     let per_thread = 300;
     let acked: Arc<Vec<AtomicU64>> = Arc::new((0..threads).map(|_| AtomicU64::new(0)).collect());
@@ -814,7 +814,7 @@ fn qa12_mixed_ops_with_flush_and_compact_match_a_model_and_survive_reopen() {
     use std::collections::BTreeMap;
     let dir = TestDir::new();
     let db = dir.open();
-    db.write().unwrap().set_memtable_capacity(2048);
+    db.write_lock().unwrap().set_memtable_capacity(2048);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let writers = 6;
     let ops = 600;
@@ -910,7 +910,7 @@ fn qa12_mixed_ops_with_flush_and_compact_match_a_model_and_survive_reopen() {
 fn qa12_scan_held_while_puts_fill_the_memtable_blocks_then_proceeds() {
     let dir = TestDir::new();
     let db = dir.open();
-    db.write().unwrap().set_memtable_capacity(1024);
+    db.write_lock().unwrap().set_memtable_capacity(1024);
     for i in 0..30 {
         db.put(&format!("pre{i:02}"), &"p".repeat(30)).unwrap();
     }
@@ -948,7 +948,7 @@ fn qa12_scan_held_while_puts_fill_the_memtable_blocks_then_proceeds() {
 fn qa12_flush_compact_and_writes_concurrently_do_not_deadlock() {
     let dir = TestDir::new();
     let db = dir.open();
-    db.write().unwrap().set_memtable_capacity(1024);
+    db.write_lock().unwrap().set_memtable_capacity(1024);
     let db2 = db.clone();
     qa12_within(120, "flush/compact/write storm", move || {
         let db = db2;
@@ -999,7 +999,7 @@ fn qa12_delete_only_workload_fills_flushes_and_stays_hidden() {
         db.put(&format!("k{i:04}"), "old").unwrap();
     }
     db.flush().unwrap();
-    db.write().unwrap().set_memtable_capacity(512);
+    db.write_lock().unwrap().set_memtable_capacity(512);
     let flushes = db.stats().unwrap().flushes;
     let hs: Vec<_> = (0..4)
         .map(|t| {
@@ -1036,7 +1036,7 @@ fn qa12_delete_only_workload_fills_flushes_and_stays_hidden() {
 fn flush_returns_under_steady_writes() {
     let dir = TestDir::new();
     let db = dir.open();
-    db.write().unwrap().set_memtable_capacity(1 << 30);
+    db.write_lock().unwrap().set_memtable_capacity(1 << 30);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let writers: Vec<_> = (0..4)
         .map(|t| {

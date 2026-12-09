@@ -23,9 +23,12 @@ pub struct Engine {
 }
 
 /// A group is everything queued when its leader starts, up to these caps
-/// (always at least one write). There is no wait window: a group is what
+/// (always at least one request; a batch is never split). There is no wait window: a group is what
 /// piled up while the previous fsync was running, so a lone writer pays
 /// exactly what it did before.
+/// Caps on the frame body (8 bytes of lengths plus key and value per entry)
+/// and on entries. The first request is always taken, so one big batch can
+/// exceed them alone; `WriteBatch` validation bounds that by MAX_BATCH_BODY.
 const GROUP_MAX_BYTES: usize = 1024 * 1024;
 const GROUP_MAX_WRITES: usize = 512;
 
@@ -39,17 +42,18 @@ struct Queue {
     leading: bool,
 }
 
+// One caller's write: a single put or delete, or a whole WriteBatch (#70).
+// Committed in one frame with whatever else is in its group, never split.
 struct Req {
     ticket: u64,
-    key: String,
     // None is a delete
-    value: Option<String>,
+    entries: Vec<(String, Option<String>)>,
+    // frame body bytes these entries take
+    body: usize,
 }
 
-impl Req {
-    fn bytes(&self) -> usize {
-        self.key.len() + self.value.as_ref().map_or(0, String::len)
-    }
+fn body_len(key: &str, value: Option<&str>) -> usize {
+    8 + key.len() + value.map_or(0, str::len)
 }
 
 struct Done {
@@ -157,6 +161,59 @@ impl Scan<'_> {
     }
 }
 
+/// Puts and deletes to apply together with [`Engine::write`] (#70).
+#[derive(Clone, Debug, Default)]
+pub struct WriteBatch {
+    // None is a delete
+    entries: Vec<(String, Option<String>)>,
+    // log frame body bytes, checked against MAX_BATCH_BODY on write
+    body: usize,
+}
+
+impl WriteBatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn put(&mut self, key: &str, value: &str) -> &mut Self {
+        self.body += body_len(key, Some(value));
+        self.entries
+            .push((key.to_string(), Some(value.to_string())));
+        self
+    }
+
+    pub fn delete(&mut self, key: &str) -> &mut Self {
+        self.body += body_len(key, None);
+        self.entries.push((key.to_string(), None));
+        self
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        for (k, v) in &self.entries {
+            crate::record::check_size(k, v.as_deref())?;
+        }
+        if self.body > crate::record::MAX_BATCH_BODY {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "batch is {} bytes in the log, max {}",
+                    self.body,
+                    crate::record::MAX_BATCH_BODY
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Engine {
     /// Exclusively opens a directory and replays its write-ahead log.
     /// The directory becomes available again when the last clone is dropped.
@@ -175,23 +232,30 @@ impl Engine {
         })
     }
 
-    // Queues one write and returns once it is durable, or failed (#18).
+    // Queues one request and returns once it is durable, or failed (#18).
     // Whichever writer finds no leader running becomes the leader: it takes
     // the front of the queue as a group, commits it under the write lock with
-    // one fsync, posts every result, and keeps going until its own write is
-    // done. Writers in the same group are applied in queue order, the same
-    // order replay sees them in the log.
-    fn commit_write(&self, key: &str, value: Option<&str>) -> io::Result<()> {
-        // an oversized write fails alone instead of failing its whole group
-        crate::record::check_size(key, value)?;
+    // one fsync, posts every result, and keeps going until its own request is
+    // done. Requests in a group are applied in queue order, entries within a
+    // request in their own order: the same order replay sees in the log.
+    // The caller has validated the entries (an invalid request must fail
+    // alone, not its whole group).
+    fn commit_entries(
+        &self,
+        entries: Vec<(String, Option<String>)>,
+        body: usize,
+    ) -> io::Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
         let (lock, cv) = &*self.commit;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         let ticket = q.next_ticket;
         q.next_ticket += 1;
         q.pending.push_back(Req {
             ticket,
-            key: key.to_string(),
-            value: value.map(str::to_string),
+            entries,
+            body,
         });
         loop {
             if let Some(done) = q.done.remove(&ticket) {
@@ -208,17 +272,22 @@ impl Engine {
             }
             q.leading = true;
             let mut group = Vec::new();
-            let mut bytes = 0;
+            let (mut g_entries, mut g_body) = (0, 0);
             while let Some(req) = q.pending.front() {
+                // count what the request adds, so a group that fits the caps
+                // always fits a frame, and nobody fails for a neighbour's size
                 if !group.is_empty()
-                    && (group.len() >= GROUP_MAX_WRITES || bytes + req.bytes() > GROUP_MAX_BYTES)
+                    && (g_entries + req.entries.len() > GROUP_MAX_WRITES
+                        || g_body + req.body > GROUP_MAX_BYTES)
                 {
                     break;
                 }
-                bytes += req.bytes();
+                g_entries += req.entries.len();
+                g_body += req.body;
                 group.extend(q.pending.pop_front());
             }
             drop(q);
+            debug_assert!(g_body <= crate::record::MAX_BATCH_BODY);
 
             let leader = Leader {
                 commit: &self.commit,
@@ -227,9 +296,10 @@ impl Engine {
             };
             let entries: Vec<(&str, Option<&str>)> = group
                 .iter()
-                .map(|r| (r.key.as_str(), r.value.as_deref()))
+                .flat_map(|r| r.entries.iter())
+                .map(|(k, v)| (k.as_str(), v.as_deref()))
                 .collect();
-            let committed = self.write().and_then(|mut db| {
+            let committed = self.write_lock().and_then(|mut db| {
                 db.commit_group(&entries)?;
                 Ok(db.memtable_full())
             });
@@ -239,6 +309,13 @@ impl Engine {
             }
             q = lock.lock().unwrap_or_else(|e| e.into_inner());
         }
+    }
+
+    fn commit_write(&self, key: &str, value: Option<&str>) -> io::Result<()> {
+        // an oversized write fails alone instead of failing its whole group
+        crate::record::check_size(key, value)?;
+        let body = body_len(key, value);
+        self.commit_entries(vec![(key.to_string(), value.map(str::to_string))], body)
     }
 
     // a panic mid-flush leaves nothing inconsistent behind the lock (the
@@ -259,12 +336,12 @@ impl Engine {
         // other threads keep writing.
         let passes = if force { 2 } else { 1 };
         for _ in 0..passes {
-            let Some(job) = self.write()?.begin_flush(force)? else {
+            let Some(job) = self.write_lock()?.begin_flush(force)? else {
                 return Ok(());
             };
             let retried_frozen = job.retry;
             let written = job.write();
-            let mut db = self.write()?;
+            let mut db = self.write_lock()?;
             db.finish_flush(job, written)?;
             db.auto_compact();
             if !retried_frozen {
@@ -299,7 +376,7 @@ impl Engine {
         result
     }
 
-    fn write(&self) -> io::Result<RwLockWriteGuard<'_, LsmTree>> {
+    fn write_lock(&self) -> io::Result<RwLockWriteGuard<'_, LsmTree>> {
         // wall-clock lock wait for the contention benchmark, not engine logic
         #[cfg(test)]
         #[allow(clippy::disallowed_methods)]
@@ -328,6 +405,59 @@ impl Engine {
     /// still returns only after its own write is on disk.
     pub fn put(&self, key: &str, value: &str) -> io::Result<()> {
         self.commit_write(key, Some(value))
+    }
+
+    /// Applies a batch of puts and deletes, in order, with one log write and
+    /// one fsync (#70). Per engine, a batch is atomic:
+    /// - **Crash**: once this returns Ok every entry is durable; a crash before
+    ///   that leaves all of them or none of them after reopen, never some.
+    /// - **Readers**: a concurrent `get` or scan sees the whole batch or none of it.
+    /// - A key written twice in one batch ends with its last entry.
+    ///
+    /// It is not a transaction: there are no reads or conditions inside a
+    /// batch, so read-modify-write between batches can still race. Atomicity
+    /// is per engine (one shard); a cross-shard batch is future work.
+    ///
+    /// Errors: `InvalidInput` (an entry over the key/value limits, or a batch
+    /// whose log frame would exceed 16 MiB) means nothing was written. Any
+    /// other error means the outcome is unknown until reopen, when the batch
+    /// is either entirely present or entirely absent, so a retry must be
+    /// idempotent. An empty batch is a no-op.
+    ///
+    /// The memtable takes the batch whole, so it can run past its size limit
+    /// by up to one batch before the flush that follows.
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// use youdaheDB::{Engine, WriteBatch};
+    /// let db = Engine::open("data")?;
+    /// let mut batch = WriteBatch::new();
+    /// batch.put("user:1", "ada").put("user:2", "grace").delete("user:3");
+    /// db.write(batch)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn write(&self, batch: WriteBatch) -> io::Result<()> {
+        batch.validate()?;
+        self.commit_entries(batch.entries, batch.body)
+    }
+
+    /// Writes every pair as one atomic, durable batch. See [`Engine::write`].
+    pub fn put_batch(&self, pairs: &[(&str, &str)]) -> io::Result<()> {
+        let mut batch = WriteBatch::new();
+        for &(k, v) in pairs {
+            batch.put(k, v);
+        }
+        self.write(batch)
+    }
+
+    /// Deletes every key as one atomic, durable batch. See [`Engine::write`].
+    pub fn delete_batch(&self, keys: &[&str]) -> io::Result<()> {
+        let mut batch = WriteBatch::new();
+        for &k in keys {
+            batch.delete(k);
+        }
+        self.write(batch)
     }
 
     /// Records a durable deletion, hiding any older value.
@@ -419,12 +549,13 @@ impl Engine {
     /// compaction is #17.
     pub fn compact(&self) -> io::Result<()> {
         let _flushing = self.flush_guard();
-        self.write()?.compact()
+        self.write_lock()?.compact()
     }
 
-    /// Writes queued for the next group commit (#18), not counting a group
-    /// whose fsync is running. A gauge for monitoring and tests.
-    pub fn queued_writes(&self) -> usize {
+    /// Requests (single writes or whole batches) queued for the next group
+    /// commit (#18), not counting a group whose fsync is running. A gauge for
+    /// monitoring and tests.
+    pub fn queued_requests(&self) -> usize {
         let (lock, _) = &*self.commit;
         lock.lock().unwrap_or_else(|e| e.into_inner()).pending.len()
     }

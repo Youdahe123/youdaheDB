@@ -1,7 +1,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use youdaheDB::Engine;
+use youdaheDB::{Engine, WriteBatch};
 
 // 16 KiB fills the 4 MiB memtable every 256 writes, so flushes happen about
 // once a second. Smaller values never reach a flush before the kill lands.
@@ -15,7 +15,7 @@ fn value_for(i: u64, size: usize) -> String {
 }
 
 fn usage(message: &str) -> ! {
-    eprintln!("{message}\nusage: crash_writer <data-dir> [value-bytes] [writers]");
+    eprintln!("{message}\nusage: crash_writer <data-dir> [value-bytes] [writers] [batch]");
     std::process::exit(2);
 }
 
@@ -42,6 +42,16 @@ fn main() -> io::Result<()> {
         },
     };
 
+    // batch > 1 writes that many consecutive keys per WriteBatch (#70) and
+    // announces them all after `write` returns
+    let batch: u64 = match args.next() {
+        None => 1,
+        Some(raw) => match raw.parse() {
+            Ok(n) if n > 0 => n,
+            _ => usage("batch must be a positive integer"),
+        },
+    };
+
     let db = Engine::open(&dir)?;
     let next = AtomicU64::new(0);
 
@@ -51,12 +61,24 @@ fn main() -> io::Result<()> {
             .map(|_| {
                 s.spawn(|| -> io::Result<()> {
                     loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        db.put(&format!("key:{i}"), &value_for(i, value_bytes))?;
-                        // Announce only after put returns. println! flushes on
-                        // the newline and holds the stdout lock for the line;
-                        // a BufWriter here would strand acks when SIGKILL lands.
-                        println!("key:{i}");
+                        let first = next.fetch_add(batch, Ordering::Relaxed);
+                        let keys = first..first + batch;
+                        if batch == 1 {
+                            db.put(&format!("key:{first}"), &value_for(first, value_bytes))?;
+                        } else {
+                            let mut b = WriteBatch::new();
+                            for i in keys.clone() {
+                                b.put(&format!("key:{i}"), &value_for(i, value_bytes));
+                            }
+                            db.write(b)?;
+                        }
+                        // Announce only after the write returns. println!
+                        // flushes on the newline and holds the stdout lock for
+                        // the line; a BufWriter here would strand acks when
+                        // SIGKILL lands. A batch is one line, so the harness
+                        // never sees half of one.
+                        let line: Vec<String> = keys.map(|i| format!("key:{i}")).collect();
+                        println!("{}", line.join(" "));
                     }
                 })
             })

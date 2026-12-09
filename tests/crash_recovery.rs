@@ -58,10 +58,17 @@ fn kill_mid_write(dir: &Path, run_for: Duration) -> Vec<String> {
 }
 
 fn kill_mid_write_with(dir: &Path, run_for: Duration, writers: usize) -> Vec<String> {
+    kill_mid_batches(dir, run_for, writers, 1)
+}
+
+// each returned line is one acked write: a key, or a whole batch's keys
+// separated by spaces
+fn kill_mid_batches(dir: &Path, run_for: Duration, writers: usize, batch: usize) -> Vec<String> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_crash_writer"))
         .arg(dir)
         .arg(VALUE_BYTES.to_string())
         .arg(writers.to_string())
+        .arg(batch.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -138,6 +145,50 @@ fn acked_writes_survive_a_kill_with_8_writers() {
     }
     println!(
         "8 writers: acked {} keys, {} sstable(s) on disk, all recovered",
+        acked.len(),
+        sstable_count(&dir.0)
+    );
+}
+
+// Batch writes (#70): every acked batch survives a kill, and every batch,
+// acked or not, is all there or all gone. Batches of 16 x 16 KiB.
+#[test]
+fn acked_batches_survive_a_kill_and_no_batch_is_half_there() {
+    let dir = TestDir::new("batch70");
+    let batch = 16;
+    let acked = kill_mid_batches(&dir.0, jitter(1500, 3500), 2, batch);
+    assert!(!acked.is_empty(), "no batch acked before the kill");
+    let db = Engine::open(dir.0.to_str().unwrap())
+        .unwrap_or_else(|e| panic!("reopen after kill failed: {e}"));
+    let index = |key: &str| -> usize { key.strip_prefix("key:").unwrap().parse().unwrap() };
+    let mut highest = 0;
+    for line in &acked {
+        let keys: Vec<&str> = line.split(' ').collect();
+        assert_eq!(keys.len(), batch);
+        for key in keys {
+            highest = highest.max(index(key));
+            match db.get(key).unwrap() {
+                Some(v) if v == value_for(index(key), VALUE_BYTES) => {}
+                Some(_) => panic!("{key} survived with the wrong value"),
+                None => panic!("{key} was acked but lost"),
+            }
+        }
+    }
+    // unacked batches too: a batch starts at a multiple of `batch`; check
+    // every one up to a few past the last acked, acked or not
+    let mut partial = 0;
+    for first in (0..highest + 8 * batch).step_by(batch) {
+        let present = (first..first + batch)
+            .filter(|&i| db.get(&format!("key:{i}")).unwrap().is_some())
+            .count();
+        if present != 0 && present != batch {
+            partial += 1;
+            eprintln!("batch at {first}: {present} of {batch} keys present");
+        }
+    }
+    assert_eq!(partial, 0, "half a batch survived the kill");
+    println!(
+        "batches: acked {} x {batch}, {} sstable(s), none partial",
         acked.len(),
         sstable_count(&dir.0)
     );
