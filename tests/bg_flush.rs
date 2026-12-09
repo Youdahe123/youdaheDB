@@ -225,3 +225,29 @@ fn many_writers_through_many_background_flushes_lose_nothing() {
         assert_eq!(db.get(&key(i)).unwrap(), Some(value(i)), "{}", key(i));
     }
 }
+
+// Shutdown drains only a frozen memtable. A full active one is left in the
+// WAL (replayed on open), so dropping the engine writes no table for it.
+#[test]
+fn drop_does_not_flush_a_full_active_memtable() {
+    let rig = Rig::new(1607);
+    let db = rig.open();
+    // a memtable just short of full: nothing is frozen, so a table fsync
+    // during drop could only be a flush of the active memtable
+    for i in 0..FILL - 2 {
+        db.put(&key(i), &value(i)).unwrap();
+    }
+    db.wait_for_background();
+    assert_eq!(rig.hooks.sst.started.load(SeqCst), 0);
+    within(10, "drop", move || drop(db));
+    assert_eq!(
+        rig.hooks.sst.started.load(SeqCst),
+        0,
+        "drop flushed the active memtable"
+    );
+    let db = rig.open();
+    assert_eq!(db.sstable_count().unwrap(), 0);
+    for i in 0..FILL - 2 {
+        assert_eq!(db.get(&key(i)).unwrap(), Some(value(i)), "{}", key(i));
+    }
+}

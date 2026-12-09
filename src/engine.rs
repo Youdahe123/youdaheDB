@@ -308,13 +308,22 @@ impl<'a> Parts<'a> {
     fn flush_unlocked(&self, force: bool) -> io::Result<()> {
         let _flushing = self.flush_guard();
         let passes = if force { 2 } else { 1 };
+        let mut result = Ok(());
         for _ in 0..passes {
-            match self.flush_once(force)? {
-                Some(true) => continue,
-                _ => return Ok(()),
+            match self.flush_once(force) {
+                Ok(Some(true)) => continue,
+                Ok(_) => break,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
             }
         }
-        Ok(())
+        // however it ended, room may have changed: waiting writers re-check
+        // (flush_once already bumps on its paths, but not when begin_flush
+        // fails)
+        self.bg.bump();
+        result
     }
 }
 
