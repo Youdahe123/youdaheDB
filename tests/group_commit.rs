@@ -192,6 +192,7 @@ fn concurrent_writers_lose_nothing_across_flushes_and_a_crash() {
     let writes = threads * (per * 2 + per / 10);
     let syncs = rig.syncs() - base;
     eprintln!("{writes} writes, {syncs} WAL fsyncs");
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(
         db.sstable_count().unwrap() > 0,
         "the test should cross a flush"

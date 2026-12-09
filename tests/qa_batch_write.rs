@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
-use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, MemEnv};
+use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, EnvThread, MemEnv, ThreadBody};
 use youdaheDB::{Engine, WriteBatch};
 
 const DIR: &str = "/db";
@@ -242,6 +242,9 @@ impl Env for QaEnv {
     }
     fn next_u64(&self) -> u64 {
         self.mem.next_u64()
+    }
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
+        self.mem.spawn(name, body)
     }
 }
 
@@ -601,6 +604,7 @@ fn qa_a_batch_that_fills_the_memtable_behind_a_mid_commit_group() {
             .unwrap()
             .unwrap_or_else(|e| panic!("request {i}: {e}"));
     }
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(
         db.sstable_count().unwrap() > 0,
         "the 5 MiB batch never flushed"
@@ -643,6 +647,7 @@ fn qa_batch_at_exactly_max_body_commits_and_replays() {
     db.write(batch_with_body(MAX_BATCH_BODY)).unwrap();
     // one fsync for the frame, plus one for the fresh segment's header: the
     // 16 MiB batch overfills the memtable and its flush rotates the log
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(
         db.sstable_count().unwrap() > 0,
         "the max batch should flush"
@@ -787,6 +792,7 @@ fn qa_batch_deletes_shadow_keys_in_deeper_levels() {
         db.flush().unwrap();
     }
     db.compact().unwrap();
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(db.sstable_count().unwrap() > 0);
     let mut b = WriteBatch::new();
     for i in 0..40 {
@@ -989,6 +995,7 @@ fn qa_stalled_engine_refuses_a_whole_batch() {
         b.put(&format!("first{i}"), &mib);
     }
     db.write(b).unwrap();
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert_eq!(
         db.sstable_count().unwrap(),
         0,

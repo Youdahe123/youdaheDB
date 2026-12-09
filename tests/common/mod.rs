@@ -5,12 +5,12 @@
 
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, MemEnv};
+use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, EnvThread, MemEnv, ThreadBody};
 use youdaheDB::Engine;
 
 pub const DIR: &str = "/db";
@@ -25,6 +25,97 @@ pub struct Hooks {
     pub cv: Condvar,
     // the fsync with this 1-based number (counting `started`) fails
     pub fail_at: AtomicUsize,
+    // table files (#16's background flush)
+    pub sst: SstHooks,
+}
+
+#[derive(Default)]
+pub struct SstHooks {
+    // table fsyncs started
+    pub started: AtomicUsize,
+    // while true, every table fsync waits inside sync_all
+    pub hold: Mutex<bool>,
+    pub cv: Condvar,
+    // every table fsync fails while set
+    pub fail: AtomicBool,
+    // the next table fsync panics
+    pub panic_once: AtomicBool,
+}
+
+impl SstHooks {
+    pub fn hold(&self, on: bool) {
+        *self.hold.lock().unwrap() = on;
+        self.cv.notify_all();
+    }
+
+    pub fn wait_started(&self, n: usize) {
+        let mut held = self.hold.lock().unwrap();
+        while self.started.load(SeqCst) < n {
+            held = self
+                .cv
+                .wait_timeout(held, Duration::from_millis(10))
+                .unwrap()
+                .0;
+        }
+    }
+}
+
+struct SstFile {
+    inner: Box<dyn EnvFile>,
+    hooks: Arc<Hooks>,
+}
+
+impl Read for SstFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for SstFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Seek for SstFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl EnvFile for SstFile {
+    fn sync_all(&self) -> io::Result<()> {
+        let h = &self.hooks.sst;
+        h.started.fetch_add(1, SeqCst);
+        h.cv.notify_all();
+        let mut held = h.hold.lock().unwrap();
+        while *held {
+            held = h.cv.wait(held).unwrap();
+        }
+        drop(held);
+        if h.panic_once.swap(false, SeqCst) {
+            panic!("injected panic in a table fsync");
+        }
+        if h.fail.load(SeqCst) {
+            return Err(io::Error::other("injected table fsync failure"));
+        }
+        self.inner.sync_all()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.inner.set_len(len)
+    }
+    fn len(&self) -> io::Result<u64> {
+        self.inner.len()
+    }
+}
+
+fn is_sst(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("sst-"))
 }
 
 impl Hooks {
@@ -125,7 +216,14 @@ impl Env for HookEnv {
         }))
     }
     fn create_truncate(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
-        self.inner.create_truncate(path)
+        let file = self.inner.create_truncate(path)?;
+        if !is_sst(path) {
+            return Ok(file);
+        }
+        Ok(Box::new(SstFile {
+            inner: file,
+            hooks: self.hooks.clone(),
+        }))
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.inner.rename(from, to)
@@ -153,6 +251,9 @@ impl Env for HookEnv {
     }
     fn next_u64(&self) -> u64 {
         self.inner.next_u64()
+    }
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
+        self.inner.spawn(name, body)
     }
 }
 
