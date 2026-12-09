@@ -428,8 +428,9 @@ fn qa_engine_open_refuses_mid_wal_corruption_and_leaves_dir_untouched() {
     }
     let wal = newest_wal(&dir.0);
     let mut bytes = fs::read(&wal).unwrap();
-    // header(16) + record "b"/"2" is 18 bytes; flip a byte inside "c"'s key length
-    bytes[16 + 18 + 5] ^= 0x01;
+    // header(16) + frame "b"/"2" is 26 bytes (16 head, 8 lengths, 2 body);
+    // flip a byte inside "c"'s frame head
+    bytes[16 + 26 + 5] ^= 0x01;
     fs::write(&wal, &bytes).unwrap();
     let before = qa_snapshot(&dir.0);
 
@@ -439,7 +440,7 @@ fn qa_engine_open_refuses_mid_wal_corruption_and_leaves_dir_untouched() {
             .expect("open must fail");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         let c = crate::Corruption::of(&err).expect("Corruption payload");
-        assert_eq!(c.offset, 16 + 18);
+        assert_eq!(c.offset, 16 + 26);
         assert_eq!(
             qa_snapshot(&dir.0),
             before,

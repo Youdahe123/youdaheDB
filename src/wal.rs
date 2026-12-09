@@ -2,7 +2,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
 use crate::env::{EnvFile, EnvRef};
-use crate::record::{self, Corruption, Damage, HEADER_LEN, WAL_MAGIC};
+use crate::record::{self, Corruption, Damage, HEADER_LEN, WAL_MAGIC, WAL_MAGIC_V1};
 
 // single operation in the log, None value means the key was deleted
 pub struct WalEntry {
@@ -21,6 +21,9 @@ pub struct Wal {
     base: u64,
     // bytes this handle appended
     written: u64,
+    // a v1 segment from before #18: replayed, never appended to (the engine
+    // starts a fresh segment instead), so one file never mixes formats
+    legacy: bool,
     // set when the file's contents can no longer be trusted (a failed fsync,
     // or a failed write that couldn't be cut back); every write then fails
     // until reopen, whose replay sorts the file out
@@ -38,6 +41,7 @@ impl Wal {
             salt: 0,
             base,
             written: 0,
+            legacy: false,
             poisoned: false,
         };
         if fresh {
@@ -51,7 +55,10 @@ impl Wal {
             env.open_read(Path::new(path))?
                 .read_exact(&mut header)
                 .map_err(|_| unknown(path))?;
-            wal.salt = record::parse_header(Path::new(path), &header, WAL_MAGIC)?;
+            let (magic, salt) =
+                record::parse_header_any(Path::new(path), &header, &[WAL_MAGIC, WAL_MAGIC_V1])?;
+            wal.salt = salt;
+            wal.legacy = magic == WAL_MAGIC_V1;
         }
         Ok(wal)
     }
@@ -63,20 +70,47 @@ impl Wal {
         self.write_durably(&record::header(WAL_MAGIC, self.salt))
     }
 
+    #[cfg(test)]
     pub fn put(&mut self, key: &str, value: &str) -> io::Result<()> {
-        self.append(key, Some(value))
+        self.append_batch(&[(key, Some(value))])
     }
 
+    #[cfg(test)]
     pub fn delete(&mut self, key: &str) -> io::Result<()> {
-        self.append(key, None)
+        self.append_batch(&[(key, None)])
     }
 
-    // one write_all per record, see record.rs for the format
-    fn append(&mut self, key: &str, value: Option<&str>) -> io::Result<()> {
-        record::check_size(key, value)?;
-        let mut rec = Vec::new();
-        record::encode(&mut rec, self.salt, key, value);
-        self.write_durably(&rec)
+    /// Appends every entry as one batch frame with one write_all and one
+    /// fsync (#18): on return all of them are durable, and a crash before
+    /// that leaves all or none of them on replay. None is a tombstone.
+    pub fn append_batch(&mut self, entries: &[(&str, Option<&str>)]) -> io::Result<()> {
+        if self.legacy {
+            return Err(io::Error::other(
+                "a v1 log segment is never appended to; rotate to a new one",
+            ));
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut body_len = 0usize;
+        for &(key, value) in entries {
+            record::check_size(key, value)?;
+            body_len += 8 + key.len() + value.map_or(0, str::len);
+        }
+        if body_len > record::MAX_BATCH_BODY {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("batch max {} bytes", record::MAX_BATCH_BODY),
+            ));
+        }
+        let mut frame = Vec::with_capacity(16 + body_len);
+        record::encode_batch(&mut frame, self.salt, entries);
+        self.write_durably(&frame)
+    }
+
+    /// True for a segment written before #18, which takes no appends.
+    pub fn is_legacy(&self) -> bool {
+        self.legacy
     }
 
     // A write that fails partway (ENOSPC, EIO) can leave a partial record.
@@ -160,7 +194,8 @@ impl Wal {
         // all zeros: some filesystems (XFS) grow the file before the header's
         // fsync lands, so power loss there leaves zeros instead of a prefix
         let zeroed = len <= HEADER_LEN && header.iter().all(|&b| b == 0);
-        if header[..magic_len] != WAL_MAGIC[..magic_len] && !zeroed {
+        let prefix_ok = |m: [u8; 8]| header[..magic_len] == m[..magic_len];
+        if !prefix_ok(WAL_MAGIC) && !prefix_ok(WAL_MAGIC_V1) && !zeroed {
             return Err(unknown(path));
         }
         if len < HEADER_LEN || zeroed {
@@ -173,8 +208,15 @@ impl Wal {
         }
 
         // a full header that fails its crc is corruption, never a torn tail
-        let salt = record::parse_header(file_path, &header, WAL_MAGIC)?;
-        let (records, torn_at) = record::read_log(&mut file, file_path, salt, HEADER_LEN, len)?;
+        let (magic, salt) =
+            record::parse_header_any(file_path, &header, &[WAL_MAGIC, WAL_MAGIC_V1])?;
+        let unit: record::ReadUnit = if magic == WAL_MAGIC {
+            record::read_batch
+        } else {
+            record::read_one
+        };
+        let (records, torn_at) =
+            record::read_log_with(&mut file, file_path, salt, HEADER_LEN, len, unit)?;
         if let (Some(pos), false) = (torn_at, newest) {
             return Err(Corruption::error(file_path, pos, Damage::Truncated));
         }
@@ -356,7 +398,7 @@ mod tests {
         drop(wal);
         let mut bytes = std::fs::read(path).unwrap();
         let mut rec = Vec::new();
-        record::encode(&mut rec, 0, "a", Some("1"));
+        record::encode_batch(&mut rec, 0, &[("a", Some("1"))]);
         let b_offset = HEADER_LEN as usize + rec.len();
         bytes[b_offset + rec.len() - 1] ^= 0xFF; // last byte of b's value
         std::fs::write(path, &bytes).unwrap();
@@ -424,7 +466,7 @@ mod tests {
                 None => wal.delete(&key).unwrap(),
             }
             let mut rec = Vec::new();
-            record::encode(&mut rec, 0, &key, val.as_deref());
+            record::encode_batch(&mut rec, 0, &[(&key, val.as_deref())]);
             starts.push(pos);
             pos += rec.len() as u64;
             recs.push((key, val));

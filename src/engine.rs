@@ -1,5 +1,6 @@
+use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::env::EnvRef;
 use crate::lsm::{LsmTree, Options, Stats};
@@ -15,6 +16,108 @@ pub struct Engine {
     // memtables froze, and a manual compaction can't reserve table ids past a
     // flush that is still writing. Always taken before `inner`, never after.
     flush_lock: Arc<Mutex<()>>,
+    // Group commit (#18): writers queue here, and one of them at a time (the
+    // leader) writes everything queued as one WAL frame with one fsync, then
+    // wakes the rest. Never held while taking `flush_lock` or `inner`.
+    commit: Arc<(Mutex<Queue>, Condvar)>,
+}
+
+/// A group is everything queued when its leader starts, up to these caps
+/// (always at least one write). There is no wait window: a group is what
+/// piled up while the previous fsync was running, so a lone writer pays
+/// exactly what it did before.
+const GROUP_MAX_BYTES: usize = 1024 * 1024;
+const GROUP_MAX_WRITES: usize = 512;
+
+#[derive(Default)]
+struct Queue {
+    pending: VecDeque<Req>,
+    // results for tickets whose group finished, collected by their writers
+    done: HashMap<u64, Done>,
+    next_ticket: u64,
+    // a leader is committing a group right now
+    leading: bool,
+}
+
+struct Req {
+    ticket: u64,
+    key: String,
+    // None is a delete
+    value: Option<String>,
+}
+
+impl Req {
+    fn bytes(&self) -> usize {
+        self.key.len() + self.value.as_ref().map_or(0, String::len)
+    }
+}
+
+struct Done {
+    result: Result<(), Failure>,
+    // the group left the memtable full: every writer in it then tries the
+    // flush, so all of them wait on it as before (#12's backpressure), not
+    // just the leader
+    full: bool,
+}
+
+// io::Error isn't Clone, and every writer in a failed group gets the error
+#[derive(Clone)]
+struct Failure {
+    kind: io::ErrorKind,
+    msg: String,
+}
+
+impl Failure {
+    fn of(e: &io::Error) -> Self {
+        Failure {
+            kind: e.kind(),
+            msg: e.to_string(),
+        }
+    }
+
+    fn into_error(self) -> io::Error {
+        io::Error::new(self.kind, self.msg)
+    }
+}
+
+// Hands a group's results back and steps down as leader. If the leader
+// panics mid-commit, drop still runs it, failing the whole group, so the
+// queue never stays stuck with `leading` set and followers waiting forever.
+struct Leader<'a> {
+    commit: &'a (Mutex<Queue>, Condvar),
+    tickets: Vec<u64>,
+    result: Option<(Result<(), Failure>, bool)>,
+}
+
+impl Leader<'_> {
+    fn finish(mut self, result: Result<(), Failure>, full: bool) {
+        self.result = Some((result, full));
+    }
+}
+
+impl Drop for Leader<'_> {
+    fn drop(&mut self) {
+        let (result, full) = self.result.take().unwrap_or_else(|| {
+            let panicked = Failure {
+                kind: io::ErrorKind::Other,
+                msg: "the write's group commit panicked".into(),
+            };
+            (Err(panicked), false)
+        });
+        let (lock, cv) = self.commit;
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        for &ticket in &self.tickets {
+            q.done.insert(
+                ticket,
+                Done {
+                    result: result.clone(),
+                    full,
+                },
+            );
+        }
+        q.leading = false;
+        cv.notify_all();
+    }
 }
 
 /// A consistent read view that streams entries without collecting the dataset.
@@ -68,7 +171,74 @@ impl Engine {
         Ok(Self {
             inner: Arc::new(RwLock::new(tree)),
             flush_lock: Arc::new(Mutex::new(())),
+            commit: Arc::default(),
         })
+    }
+
+    // Queues one write and returns once it is durable, or failed (#18).
+    // Whichever writer finds no leader running becomes the leader: it takes
+    // the front of the queue as a group, commits it under the write lock with
+    // one fsync, posts every result, and keeps going until its own write is
+    // done. Writers in the same group are applied in queue order, the same
+    // order replay sees them in the log.
+    fn commit_write(&self, key: &str, value: Option<&str>) -> io::Result<()> {
+        // an oversized write fails alone instead of failing its whole group
+        crate::record::check_size(key, value)?;
+        let (lock, cv) = &*self.commit;
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let ticket = q.next_ticket;
+        q.next_ticket += 1;
+        q.pending.push_back(Req {
+            ticket,
+            key: key.to_string(),
+            value: value.map(str::to_string),
+        });
+        loop {
+            if let Some(done) = q.done.remove(&ticket) {
+                drop(q);
+                // every writer whose group filled the memtable tries the flush,
+                // after releasing everything; one runs it and the rest wait on
+                // flush_lock. The write itself is already durable.
+                self.flush_if_full(done.full);
+                return done.result.map_err(Failure::into_error);
+            }
+            if q.leading {
+                q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            q.leading = true;
+            let mut group = Vec::new();
+            let mut bytes = 0;
+            while let Some(req) = q.pending.front() {
+                if !group.is_empty()
+                    && (group.len() >= GROUP_MAX_WRITES || bytes + req.bytes() > GROUP_MAX_BYTES)
+                {
+                    break;
+                }
+                bytes += req.bytes();
+                group.extend(q.pending.pop_front());
+            }
+            drop(q);
+
+            let leader = Leader {
+                commit: &self.commit,
+                tickets: group.iter().map(|r| r.ticket).collect(),
+                result: None,
+            };
+            let entries: Vec<(&str, Option<&str>)> = group
+                .iter()
+                .map(|r| (r.key.as_str(), r.value.as_deref()))
+                .collect();
+            let committed = self.write().and_then(|mut db| {
+                db.commit_group(&entries)?;
+                Ok(db.memtable_full())
+            });
+            match committed {
+                Ok(full) => leader.finish(Ok(()), full),
+                Err(e) => leader.finish(Err(Failure::of(&e)), false),
+            }
+            q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        }
     }
 
     // a panic mid-flush leaves nothing inconsistent behind the lock (the
@@ -152,25 +322,17 @@ impl Engine {
     /// call also flushes it, but without blocking other readers and writers
     /// while the table file is written (#12).
     /// An I/O error does not guarantee that the write was rolled back.
+    ///
+    /// Concurrent writers share fsyncs (#18): writes that arrive while one
+    /// fsync is running are written together and synced once, and each call
+    /// still returns only after its own write is on disk.
     pub fn put(&self, key: &str, value: &str) -> io::Result<()> {
-        let full = {
-            let mut db = self.write()?;
-            db.put_no_flush(key, value)?;
-            db.memtable_full()
-        };
-        self.flush_if_full(full);
-        Ok(())
+        self.commit_write(key, Some(value))
     }
 
     /// Records a durable deletion, hiding any older value.
     pub fn delete(&self, key: &str) -> io::Result<()> {
-        let full = {
-            let mut db = self.write()?;
-            db.delete_no_flush(key)?;
-            db.memtable_full()
-        };
-        self.flush_if_full(full);
-        Ok(())
+        self.commit_write(key, None)
     }
 
     /// Locks a consistent view of all live entries for streaming.
@@ -258,6 +420,13 @@ impl Engine {
     pub fn compact(&self) -> io::Result<()> {
         let _flushing = self.flush_guard();
         self.write()?.compact()
+    }
+
+    /// Writes queued for the next group commit (#18), not counting a group
+    /// whose fsync is running. A gauge for monitoring and tests.
+    pub fn queued_writes(&self) -> usize {
+        let (lock, _) = &*self.commit;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).pending.len()
     }
 
     /// Returns the current number of immutable disk tables.

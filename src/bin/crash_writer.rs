@@ -1,5 +1,6 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use youdaheDB::Engine;
 
 // 16 KiB fills the 4 MiB memtable every 256 writes, so flushes happen about
@@ -14,7 +15,7 @@ fn value_for(i: u64, size: usize) -> String {
 }
 
 fn usage(message: &str) -> ! {
-    eprintln!("{message}\nusage: crash_writer <data-dir> [value-bytes]");
+    eprintln!("{message}\nusage: crash_writer <data-dir> [value-bytes] [writers]");
     std::process::exit(2);
 }
 
@@ -31,15 +32,38 @@ fn main() -> io::Result<()> {
         },
     };
 
+    // more than one writer exercises group commit (#18): acks then arrive out
+    // of index order, each still printed only after its own put returned
+    let writers = match args.next() {
+        None => 1,
+        Some(raw) => match raw.parse() {
+            Ok(n) if n > 0 => n,
+            _ => usage("writers must be a positive integer"),
+        },
+    };
+
     let db = Engine::open(&dir)?;
+    let next = AtomicU64::new(0);
 
     // Exiting non-zero on error lets the parent tell a crash from a kill.
-    for i in 0u64.. {
-        db.put(&format!("key:{i}"), &value_for(i, value_bytes))?;
-        // Announce only after put returns. println! flushes on the newline;
-        // a BufWriter here would strand acks when SIGKILL lands.
-        println!("key:{i}");
-    }
-
-    Ok(())
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..writers)
+            .map(|_| {
+                s.spawn(|| -> io::Result<()> {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        db.put(&format!("key:{i}"), &value_for(i, value_bytes))?;
+                        // Announce only after put returns. println! flushes on
+                        // the newline and holds the stdout lock for the line;
+                        // a BufWriter here would strand acks when SIGKILL lands.
+                        println!("key:{i}");
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("writer thread panicked")?;
+        }
+        Ok(())
+    })
 }

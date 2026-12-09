@@ -214,8 +214,8 @@ If a writer panics while holding the thread lock, subsequent operations return
 an error identifying the poisoned lock. Ordinary I/O errors do not poison it
 and do not promise rollback: a failed write may already have reached the WAL
 or memory. Individual operations are synchronized; multiple calls are not a
-transaction. Background flushes, group commit, and crash-recovery hardening
-remain separate storage roadmap work.
+transaction. Background flushes and compaction remain separate storage
+roadmap work.
 
 ### Contention measurement
 
@@ -295,14 +295,28 @@ An append-only file where every operation is recorded before it is applied anywh
 
 Appending is `O(1)` and needs no seek, which is why a WAL is fast despite touching disk on every write — sequential disk writes are cheap, random ones are not.
 
-**On-disk format** — little-endian. The file starts with a 16-byte header, then one record per operation:
+**On-disk format** — little-endian. The file starts with a 16-byte header, then one batch frame per fsync:
 
 ```
-header: [ magic "YDBWAL01" ][ salt: u32 ][ header_crc: u32 ]
-record: [ head_crc: u32 ][ key_len: u32 ][ val_len: u32 ][ body_crc: u32 ][ key ][ value ]
+header: [ magic "YDBWAL02" ][ salt: u32 ][ header_crc: u32 ]
+frame:  [ head_crc: u32 ][ count: u32 ][ body_len: u32 ][ body_crc: u32 ][ body ]
+body:   count × [ key_len: u32 ][ val_len: u32 ][ key ][ value ]
+record: [ head_crc: u32 ][ key_len: u32 ][ val_len: u32 ][ body_crc: u32 ][ key ][ value ]   (SSTables, manifest, v1 logs)
 ```
 
-`head_crc` covers the lengths and `body_crc`, and is checked before any length is trusted. `body_crc` covers the key and value. Both are CRC-32 seeded with the file's random salt, so a record copied into a value, or left over from an older file, can't pass the check. Keys are capped at 64 KiB and values at 4 MiB. SSTables use the same records behind a `YDBSST02` header, followed by the index, the Bloom filter and a footer whose CRC covers both. Tables written before filters (`YDBSST01`) are still read, with every key treated as a maybe.
+`head_crc` covers the lengths and `body_crc`, and is checked before any length is trusted. `body_crc` covers the key and value (in a frame, the whole body). Both are CRC-32 seeded with the file's random salt, so a record copied into a value, or left over from an older file, can't pass the check. Keys are capped at 64 KiB and values at 4 MiB. SSTables use the same records behind a `YDBSST02` header, followed by the index, the Bloom filter and a footer whose CRC covers both. Tables written before filters (`YDBSST01`) are still read, with every key treated as a maybe.
+
+**Group commit** ([#18](https://github.com/Youdahe123/youdaheDB/issues/18)). Writers queue up, and whichever finds no commit running becomes the leader: it takes everything queued (up to 1 MiB or 512 writes), writes it as one frame, fsyncs once, and wakes the rest. There is no wait window, so a lone writer pays exactly one fsync per write, as before; a group is whatever piled up while the previous fsync ran. Each writer still returns only after its own frame is on disk. A group is one frame under one checksum on purpose: power loss mid-fsync can keep some of a write's pages and drop others, and with one record per write that would leave intact records behind a hole, which replay refuses as corruption. With frames, the torn group is the last frame and is dropped whole; none of it was acknowledged. If the write or fsync fails, every writer in the group gets the error and none of the group reaches the memtable. Segments written before #18 (`YDBWAL01`) are still replayed, and never appended to: the first write after open starts a new segment. Older builds refuse to open a `YDBWAL02` log, so a downgrade works only until the first write after upgrading; keep a backup if you might roll back. An older build reports this as `UnknownFormat` on a `wal-*.log`: the directory was written by a newer build, and the data is intact.
+
+Measured with `cargo test --release --test group_commit -- --ignored --nocapture` (100-byte values, real fsync, Apple M5 MacBook Air, median of 3 interleaved runs). "Before" is the same test file run on the commit before #18 (e87ae18), which has the same public API:
+
+| Writers | Before | After | fsyncs per write | p50 write, before → after | p99 write, before → after |
+|---|---|---|---|---|---|
+| 1 | 323 writes/s | 317 writes/s | 1.00 | 3.0 → 3.0 ms | 4.1 → 4.3 ms |
+| 8 | 303 writes/s | 1,362 writes/s | 0.24 | 3.0 → 6.0 ms | 8.8 → 7.0 ms |
+| 64 | 311 writes/s | 8,823 writes/s | 0.03 | 3.0 → 7.0 ms | 4.5 s → 8.1 ms |
+
+The 64-writer p99 before was writers starving behind the write lock, each holding it for its own fsync. The median write gets slower with 8 or more writers, because a write that arrives mid-fsync waits for that one and then its own. The fsync still runs under the write lock, so readers wait behind it as before; taking it off the read path is a separate change.
 
 A delete writes `u32::MAX` in the value-length slot as a tombstone sentinel, so replay can tell a deletion from a zero-length string.
 
@@ -438,7 +452,7 @@ Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One c
 
 **What these numbers mean, and don't:**
 
-- **One client, so no batching shows up.** Every durable write costs about 3–4 ms on this disk, which is its flush time. youdaheDB fsyncs inside its write lock on every put. Redis with `appendfsync always` fsyncs once per event-loop pass, covering every client's writes in that pass, so with many clients Redis would pull ahead on writes. youdaheDB gets the same trick in #18 (group commit) and #70 (batch writes). Until then a single writer loads at about 270 writes/s.
+- **One client, so no batching shows up.** Every durable write costs about 3–4 ms on this disk, which is its flush time. youdaheDB fsyncs inside its write lock on every put. Redis with `appendfsync always` fsyncs once per event-loop pass, covering every client's writes in that pass, so with many clients Redis would pull ahead on writes. Group commit (#18) now does the same across youdaheDB's concurrent writers (see the WAL section), but this benchmark has one client, so it can't show it. A single writer still loads at about 270 writes/s until batch writes (#70).
 - **The read gap has two parts.** The loopback round trip is about 63 µs: that's Redis's read latency with no writes in the mix (the 100%-reads row) or with `everysec`. The rest, up to 242 µs, shows up only when fsyncs are frequent. It grows with the write share, so it is tied to Redis waiting on its fsyncs, not to lookup speed. youdaheDB runs embedded in the benchmark process and pays neither cost. The `always` rows' throughput gap comes from that. So this compares an embedded library with a server; a like-for-like comparison waits for youdaheDB's own server (#19).
 - **Everything here fits in memory.** 10,000 keys of 100 bytes never fill the 4 MiB memtable, so reads are an in-memory map lookup. With 1 KB values (10 MB, two flushes), reads that go to SSTables measured **96 µs p50 / 373 µs p99**, because each lookup opens the file. Those numbers predate the sparse index and bloom filters (#5, #6), which change how many bytes a lookup reads but not the cost of opening the file; a block cache is what fixes that.
 - **Redis does things youdaheDB doesn't:** expiry, eviction, data types, replication, a network server. youdaheDB has none of those, and no compression.
@@ -487,6 +501,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Sparse block index — one entry per ~4 KiB block, one read per lookup | ✅ built | [#6](https://github.com/Youdahe123/youdaheDB/issues/6) |
 | Leveled compaction — L0–L3, crash-safe id reservation, trivial moves | ✅ built | [#10](https://github.com/Youdahe123/youdaheDB/issues/10) |
 | Frozen memtable — flush writes the file without blocking readers or other writers | ✅ built | [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
+| Group commit — concurrent writers share one WAL frame and one fsync | ✅ built | [#18](https://github.com/Youdahe123/youdaheDB/issues/18) |
 | Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
@@ -495,7 +510,7 @@ cargo test     # full suite
 ./test.sh      # layer-by-layer status
 ```
 
-Every WAL write is `fsync`'d before it is acknowledged — `flush()` alone only reaches the OS page cache, which survives a process crash but not power loss. That `sync_all()` is also the single slowest line in the engine; batching it across concurrent writers (group commit) is the standard way to buy it back.
+Every WAL write is `fsync`'d before it is acknowledged — `flush()` alone only reaches the OS page cache, which survives a process crash but not power loss. That `sync_all()` is also the single slowest line in the engine; group commit (#18) shares it across concurrent writers.
 
 ---
 

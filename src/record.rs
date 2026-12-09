@@ -25,7 +25,10 @@ const RECORD_HEAD: u64 = 16;
 /// says what the file is and which format version wrote it; a file without
 /// it was written by an older build (or is not ours), and gets refused
 /// untouched instead of misparsed.
-pub const WAL_MAGIC: [u8; 8] = *b"YDBWAL01";
+/// WAL v1 (one record per fsync): still replayed, never written (#18).
+pub const WAL_MAGIC_V1: [u8; 8] = *b"YDBWAL01";
+/// WAL v2: every append is one batch frame, see `encode_batch`.
+pub const WAL_MAGIC: [u8; 8] = *b"YDBWAL02";
 /// SSTables written before bloom filters (#5): still read, never written.
 pub const SST_MAGIC_V1: [u8; 8] = *b"YDBSST01";
 pub const SST_MAGIC: [u8; 8] = *b"YDBSST02";
@@ -36,6 +39,10 @@ pub const HEADER_LEN: u64 = 16;
 /// nothing and the torn-tail scan stays fast.
 pub const MAX_KEY_LEN: usize = 64 * 1024;
 pub const MAX_VALUE_LEN: usize = 4 * 1024 * 1024;
+/// Largest batch frame body accepted. Group commit caps a group at about
+/// 1 MiB plus one entry, so this is far above anything written, and still
+/// small enough that a garbage length costs nothing.
+pub const MAX_BATCH_BODY: usize = 16 * 1024 * 1024;
 
 pub fn new_salt(env: &dyn Env) -> u32 {
     let salt = env.next_u64() as u32;
@@ -105,6 +112,8 @@ pub enum Damage {
     UnknownFormat,
     /// sstable footer points outside the file
     BadFooter,
+    /// a batch frame passed its checksum but its entries don't add up
+    BadBatch,
 }
 
 /// On-disk corruption, carried inside an `io::Error` of kind `InvalidData`.
@@ -146,6 +155,7 @@ impl fmt::Display for Corruption {
                 "unknown file format (missing YDB header: written by an older youdaheDB?)"
             }
             Damage::BadFooter => "footer points outside the file",
+            Damage::BadBatch => "batch entries don't match the batch length",
         };
         write!(
             f,
@@ -260,15 +270,44 @@ pub fn read_log(
     start: u64,
     len: u64,
 ) -> io::Result<(Vec<Entry>, Option<u64>)> {
+    read_log_with(file, path, salt, start, len, read_one)
+}
+
+/// Reads one unit of a log (a record or a batch frame) starting at `offset`
+/// and ending by `end`: its entries and its encoded size.
+pub type ReadUnit = fn(&mut dyn Read, &Path, u32, u64, u64) -> io::Result<(Vec<Entry>, u64)>;
+
+/// `ReadUnit` for a log of plain records (v1 WAL, manifest).
+pub fn read_one(
+    r: &mut dyn Read,
+    file: &Path,
+    salt: u32,
+    offset: u64,
+    end: u64,
+) -> io::Result<(Vec<Entry>, u64)> {
+    let (key, value, size) = read(&mut &mut *r, file, salt, offset, end)?;
+    Ok((vec![(key, value)], size))
+}
+
+/// `read_log` for a log whose units are read by `unit`; the torn-tail rule is
+/// the same, applied to whole units.
+pub fn read_log_with(
+    file: &mut (impl Read + io::Seek),
+    path: &Path,
+    salt: u32,
+    start: u64,
+    len: u64,
+    unit: ReadUnit,
+) -> io::Result<(Vec<Entry>, Option<u64>)> {
     use std::io::{BufReader, Seek, SeekFrom};
     file.seek(SeekFrom::Start(start))?;
     let mut reader = BufReader::new(file);
     let mut entries = Vec::new();
     let mut pos = start;
     while pos < len {
-        match read(&mut reader, path, salt, pos, len) {
-            Ok((key, value, size)) => {
-                entries.push((key, value));
+        match unit(&mut reader, path, salt, pos, len) {
+            Ok((unit_entries, size)) => {
+                entries.extend(unit_entries);
                 pos += size;
             }
             Err(e) if is_torn_damage(&e) => {
@@ -277,7 +316,7 @@ pub fn read_log(
                 let f = reader.get_mut();
                 f.seek(SeekFrom::Start(pos))?;
                 f.read_to_end(&mut rest)?;
-                if intact_record_after(&rest, salt).is_some() {
+                if intact_unit_after(&rest, salt, unit).is_some() {
                     return Err(e);
                 }
                 eprintln!("{e}, discarding the torn last {} bytes", len - pos);
@@ -287,6 +326,105 @@ pub fn read_log(
         }
     }
     Ok((entries, None))
+}
+
+/// Appends one batch frame holding every entry, under one checksum (#18):
+/// [head_crc][count: u32][body_len: u32][body_crc][body]
+/// body = per entry [key_len: u32][val_len: u32 or TOMBSTONE][key][value].
+/// Same 16-byte head as a record, salted the same way. A group of writes is
+/// one frame so a crash mid-fsync tears at most the last frame, dropping the
+/// whole unacked group, never leaving a hole with intact records behind it.
+pub fn encode_batch(out: &mut Vec<u8>, salt: u32, entries: &[(&str, Option<&str>)]) {
+    let mut body = Vec::new();
+    for &(key, value) in entries {
+        body.extend((key.len() as u32).to_le_bytes());
+        body.extend(value.map_or(TOMBSTONE, |v| v.len() as u32).to_le_bytes());
+        body.extend(key.as_bytes());
+        body.extend(value.unwrap_or("").as_bytes());
+    }
+    let mut head = Vec::with_capacity(12);
+    head.extend((entries.len() as u32).to_le_bytes());
+    head.extend((body.len() as u32).to_le_bytes());
+    head.extend(salted_crc(salt, &body).to_le_bytes());
+
+    out.extend(salted_crc(salt, &head).to_le_bytes());
+    out.extend(head);
+    out.extend(body);
+}
+
+/// Reads the batch frame at `offset`, see `encode_batch`.
+pub fn read_batch(
+    r: &mut dyn Read,
+    file: &Path,
+    salt: u32,
+    offset: u64,
+    end: u64,
+) -> io::Result<(Vec<Entry>, u64)> {
+    let corrupt = |damage| Corruption::error(file, offset, damage);
+    let avail = end.saturating_sub(offset);
+    if avail < RECORD_HEAD {
+        return Err(corrupt(Damage::Truncated));
+    }
+    let mut head = [0u8; RECORD_HEAD as usize];
+    r.read_exact(&mut head)?;
+    if salted_crc(salt, &head[4..]) != u32_at(&head, 0) {
+        return Err(corrupt(Damage::Checksum));
+    }
+    let count = u32_at(&head, 4) as usize;
+    let body_len = u32_at(&head, 8) as usize;
+    // the head passed its checksum, so impossible lengths were written that
+    // way: corruption, never a torn tail to cut off (every entry is at least
+    // 8 bytes of lengths)
+    if count == 0 || body_len > MAX_BATCH_BODY || count > body_len / 8 {
+        return Err(corrupt(Damage::BadBatch));
+    }
+    let size = RECORD_HEAD + body_len as u64;
+    if size > avail {
+        return Err(corrupt(Damage::Truncated));
+    }
+    let mut body = vec![0u8; body_len];
+    r.read_exact(&mut body)?;
+    if salted_crc(salt, &body) != u32_at(&head, 12) {
+        return Err(corrupt(Damage::Checksum));
+    }
+
+    // the checksum passed, so anything wrong from here on was written that
+    // way: not a torn tail, never silently dropped
+    let bad = || corrupt(Damage::BadBatch);
+    let utf8 = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|_| corrupt(Damage::Utf8));
+    // count is bounded only by body_len / 8: clamp what a crafted frame reserves
+    let mut entries = Vec::with_capacity(count.min(4096));
+    let mut i = 0;
+    for _ in 0..count {
+        if body.len() - i < 8 {
+            return Err(bad());
+        }
+        let key_len = u32_at(&body, i) as usize;
+        let val_len = u32_at(&body, i + 4);
+        let value_len = if val_len == TOMBSTONE {
+            0
+        } else {
+            val_len as usize
+        };
+        i += 8;
+        if key_len > MAX_KEY_LEN
+            || value_len > MAX_VALUE_LEN
+            || body.len() - i < key_len + value_len
+        {
+            return Err(bad());
+        }
+        let key = utf8(&body[i..i + key_len])?;
+        let value = match val_len {
+            TOMBSTONE => None,
+            _ => Some(utf8(&body[i + key_len..i + key_len + value_len])?),
+        };
+        i += key_len + value_len;
+        entries.push((key, value));
+    }
+    if i != body.len() {
+        return Err(bad());
+    }
+    Ok((entries, size))
 }
 
 // damage a crash mid-append can produce; utf-8 errors and bad headers can't
@@ -300,9 +438,14 @@ fn is_torn_damage(e: &io::Error) -> bool {
 /// Offset (relative to `bytes`) of the first intact record found after byte 0,
 /// if any. Used to tell a torn tail, where nothing valid follows the damage,
 /// from corruption in the middle, where acked records do.
+#[cfg(test)]
 pub fn intact_record_after(bytes: &[u8], salt: u32) -> Option<usize> {
+    intact_unit_after(bytes, salt, read_one)
+}
+
+fn intact_unit_after(bytes: &[u8], salt: u32, unit: ReadUnit) -> Option<usize> {
     let end = bytes.len() as u64;
-    (1..bytes.len()).find(|&i| read(&mut &bytes[i..], Path::new(""), salt, i as u64, end).is_ok())
+    (1..bytes.len()).find(|&i| unit(&mut &bytes[i..], Path::new(""), salt, i as u64, end).is_ok())
 }
 
 #[cfg(test)]
