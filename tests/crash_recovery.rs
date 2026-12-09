@@ -54,9 +54,14 @@ fn sstable_count(dir: &Path) -> usize {
 
 // Runs the writer for `run_for`, SIGKILLs it, returns every key it acked.
 fn kill_mid_write(dir: &Path, run_for: Duration) -> Vec<String> {
+    kill_mid_write_with(dir, run_for, 1)
+}
+
+fn kill_mid_write_with(dir: &Path, run_for: Duration, writers: usize) -> Vec<String> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_crash_writer"))
         .arg(dir)
         .arg(VALUE_BYTES.to_string())
+        .arg(writers.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -112,6 +117,30 @@ fn verify_acked(dir: &Path, acked: &[String]) {
             None => panic!("{key} was acked but lost ({} acked total)", acked.len()),
         }
     }
+}
+
+// Group commit (#18): with 8 writers sharing fsyncs, every acked write must
+// still survive. Acks arrive out of order, so each key carries its own index.
+#[test]
+fn acked_writes_survive_a_kill_with_8_writers() {
+    let dir = TestDir::new("gc18");
+    let acked = kill_mid_write_with(&dir.0, jitter(1500, 3500), 8);
+    assert!(!acked.is_empty(), "writers acked nothing before the kill");
+    let db = Engine::open(dir.0.to_str().unwrap())
+        .unwrap_or_else(|e| panic!("reopen after kill failed: {e}"));
+    for key in &acked {
+        let i: usize = key.strip_prefix("key:").unwrap().parse().unwrap();
+        match db.get(key).unwrap() {
+            Some(v) if v == value_for(i, VALUE_BYTES) => {}
+            Some(_) => panic!("{key} survived with the wrong value"),
+            None => panic!("{key} was acked but lost ({} acked total)", acked.len()),
+        }
+    }
+    println!(
+        "8 writers: acked {} keys, {} sstable(s) on disk, all recovered",
+        acked.len(),
+        sstable_count(&dir.0)
+    );
 }
 
 #[test]

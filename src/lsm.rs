@@ -510,8 +510,10 @@ impl LsmTree {
 
     // rotate before the write, not after, so a failed rotation is a failed
     // write rather than an acked one followed by an error
+    // A segment from before #18 is never appended to: the first write after
+    // open starts a fresh one, so a file never mixes log formats.
     fn rotate_if_full(&mut self) -> io::Result<()> {
-        if self.wal.len() >= SEGMENT_MAX {
+        if self.wal.len() >= SEGMENT_MAX || self.wal.is_legacy() {
             self.rotate_wal()?;
         }
         Ok(())
@@ -532,21 +534,33 @@ impl LsmTree {
 
     /// A durable put that leaves flushing to the caller (the engine flushes
     /// without holding its lock, #12).
+    #[cfg(test)]
     pub(crate) fn put_no_flush(&mut self, key: &str, value: &str) -> io::Result<()> {
-        self.refuse_if_stalled()?;
-        self.rotate_if_full()?;
-        self.wal.put(key, value)?;
-        self.stats.logical_bytes += (key.len() + value.len()) as u64;
-        self.memtable.put(key.to_string(), value.to_string());
-        Ok(())
+        self.commit_group(&[(key, Some(value))])
     }
 
+    #[cfg(test)]
     pub(crate) fn delete_no_flush(&mut self, key: &str) -> io::Result<()> {
+        self.commit_group(&[(key, None)])
+    }
+
+    /// Makes a group of writes durable with one WAL frame and one fsync, then
+    /// applies them to the memtable in order (#18). None is a delete. All or
+    /// nothing: on error none of them reached the memtable. The caller holds
+    /// the write lock throughout, so a flush can't freeze the memtable between
+    /// the log write and the memtable insert (the segment holding the group
+    /// could otherwise be deleted while the writes live only in memory).
+    pub(crate) fn commit_group(&mut self, entries: &[(&str, Option<&str>)]) -> io::Result<()> {
         self.refuse_if_stalled()?;
         self.rotate_if_full()?;
-        self.wal.delete(key)?;
-        self.stats.logical_bytes += key.len() as u64;
-        self.memtable.delete(key);
+        self.wal.append_batch(entries)?;
+        for &(key, value) in entries {
+            self.stats.logical_bytes += (key.len() + value.map_or(0, str::len)) as u64;
+            match value {
+                Some(value) => self.memtable.put(key.to_string(), value.to_string()),
+                None => self.memtable.delete(key),
+            }
+        }
         Ok(())
     }
 
