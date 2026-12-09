@@ -1069,7 +1069,7 @@ fn qa_rotation_at_a_group_boundary() {
 // Writers, readers, and a thread calling flush() and compact() in a loop.
 // Readers watch per-writer counters, which must never go backwards.
 #[test]
-#[ignore = "stress: 60-100 s; run with --release --ignored"]
+#[ignore = "stress: minutes, dominated by compact() holding the write lock; re-enable once #17 moves compaction off the lock"]
 fn qa_flush_and_compact_race_writers_and_readers() {
     let rig = Rig::new(81);
     let db = rig.open();
