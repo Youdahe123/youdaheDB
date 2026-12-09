@@ -335,21 +335,25 @@ pub fn read_log_with(
 /// one frame so a crash mid-fsync tears at most the last frame, dropping the
 /// whole unacked group, never leaving a hole with intact records behind it.
 pub fn encode_batch(out: &mut Vec<u8>, salt: u32, entries: &[(&str, Option<&str>)]) {
-    let mut body = Vec::new();
+    // body written straight after a 16-byte placeholder head, then the head
+    // is filled in: no second copy of a frame that can be 16 MiB
+    let start = out.len();
+    out.extend([0u8; RECORD_HEAD as usize]);
     for &(key, value) in entries {
-        body.extend((key.len() as u32).to_le_bytes());
-        body.extend(value.map_or(TOMBSTONE, |v| v.len() as u32).to_le_bytes());
-        body.extend(key.as_bytes());
-        body.extend(value.unwrap_or("").as_bytes());
+        out.extend((key.len() as u32).to_le_bytes());
+        out.extend(value.map_or(TOMBSTONE, |v| v.len() as u32).to_le_bytes());
+        out.extend(key.as_bytes());
+        out.extend(value.unwrap_or("").as_bytes());
     }
-    let mut head = Vec::with_capacity(12);
-    head.extend((entries.len() as u32).to_le_bytes());
-    head.extend((body.len() as u32).to_le_bytes());
-    head.extend(salted_crc(salt, &body).to_le_bytes());
-
-    out.extend(salted_crc(salt, &head).to_le_bytes());
-    out.extend(head);
-    out.extend(body);
+    let body_start = start + RECORD_HEAD as usize;
+    let body_len = (out.len() - body_start) as u32;
+    let body_crc = salted_crc(salt, &out[body_start..]);
+    let mut head = [0u8; 12];
+    head[..4].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    head[4..8].copy_from_slice(&body_len.to_le_bytes());
+    head[8..].copy_from_slice(&body_crc.to_le_bytes());
+    out[start..start + 4].copy_from_slice(&salted_crc(salt, &head).to_le_bytes());
+    out[start + 4..body_start].copy_from_slice(&head);
 }
 
 /// Reads the batch frame at `offset`, see `encode_batch`.

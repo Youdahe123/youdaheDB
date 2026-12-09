@@ -3260,4 +3260,40 @@ mod tests {
             fs::remove_dir_all(&dir).unwrap();
         }
     }
+
+    // #70: a batch frame bigger than a segment lands whole in one segment
+    // (rotation is checked before the append, never inside it), the next
+    // write rotates, and on reopen the big frame, now in an older segment,
+    // replays whole.
+    #[test]
+    fn a_batch_frame_bigger_than_a_segment_stays_in_one_segment() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        db.put("first", "1").unwrap();
+        let seq0 = db.wal_seq;
+        let value = "v".repeat(1000);
+        let keys: Vec<String> = (0..20).map(|i| format!("big{i:02}")).collect();
+        let entries: Vec<(&str, Option<&str>)> = keys
+            .iter()
+            .map(|k| (k.as_str(), Some(value.as_str())))
+            .collect();
+        db.commit_group(&entries).unwrap();
+        assert_eq!(db.wal_seq, seq0, "the frame went into the current segment");
+        assert!(
+            db.wal.len() > SEGMENT_MAX,
+            "the frame is bigger than a segment"
+        );
+        db.put("after", "2").unwrap();
+        assert_eq!(db.wal_seq, seq0 + 1, "the next write rotated");
+        drop(db);
+
+        let db = open(&dir);
+        assert_eq!(db.get("first").unwrap().as_deref(), Some("1"));
+        assert_eq!(db.get("after").unwrap().as_deref(), Some("2"));
+        for k in &keys {
+            assert_eq!(db.get(k).unwrap().as_deref(), Some(value.as_str()));
+        }
+        drop(db);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

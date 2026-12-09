@@ -318,6 +318,19 @@ Measured with `cargo test --release --test group_commit -- --ignored --nocapture
 
 The 64-writer p99 before was writers starving behind the write lock, each holding it for its own fsync. The median write gets slower with 8 or more writers, because a write that arrives mid-fsync waits for that one and then its own. The fsync still runs under the write lock, so readers wait behind it as before; taking it off the read path is a separate change.
 
+**Batch writes** ([#70](https://github.com/Youdahe123/youdaheDB/issues/70)). `db.write(batch)` takes a `WriteBatch` of puts and deletes; `put_batch` and `delete_batch` are shorthands. A batch rides the group-commit queue as one request that is never split, so it is one frame and one fsync. Per engine it is atomic: after a crash a batch is all there or all gone, and a scan sees all of it or none of it. Separate `get` calls can straddle a batch, since there are no snapshots yet. It is not a transaction (no reads or conditions inside it). `InvalidInput` means nothing was written; any other error means the batch is entirely present or entirely absent after reopen, so retries should be idempotent. A batch's log frame is capped at 16 MiB, and the memtable takes a batch whole, so it can run past its 4 MiB limit by one batch before the flush.
+
+One writer, 1 KiB values, real fsync, median of 3 runs (`cargo test --release --test batch_write -- --ignored --nocapture`):
+
+| Batch size | Writes/s | fsyncs per write |
+|---|---|---|
+| 1 | 283 | 1.00 |
+| 10 | 2,341 | 0.10 |
+| 100 | 12,506 | 0.011 |
+| 1000 | 24,508 | 0.0016 |
+
+Past about 100 the fsync stops being the cost: the bitwise CRC-32 and the flushes that 20 MB of writes trigger take over. At batch 1000 each frame is about 1 MiB, the size of a log segment, so nearly every batch also starts a new segment (one more fsync, 0.0016 per write instead of 0.001).
+
 A delete writes `u32::MAX` in the value-length slot as a tombstone sentinel, so replay can tell a deletion from a zero-length string.
 
 On replay, a damaged record with nothing intact after it is a write torn by a crash, and gets cut off. A damaged record with intact records after it is real corruption, so the engine refuses to open and leaves the file untouched rather than drop acknowledged writes. Data directories from before this format are refused with an `UnknownFormat` error.
@@ -452,7 +465,7 @@ Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One c
 
 **What these numbers mean, and don't:**
 
-- **One client, so no batching shows up.** Every durable write costs about 3–4 ms on this disk, which is its flush time. youdaheDB fsyncs inside its write lock on every put. Redis with `appendfsync always` fsyncs once per event-loop pass, covering every client's writes in that pass, so with many clients Redis would pull ahead on writes. Group commit (#18) now does the same across youdaheDB's concurrent writers (see the WAL section), but this benchmark has one client, so it can't show it. A single writer still loads at about 270 writes/s until batch writes (#70).
+- **One client, so no batching shows up.** Every durable write costs about 3–4 ms on this disk, which is its flush time. youdaheDB fsyncs inside its write lock on every put. Redis with `appendfsync always` fsyncs once per event-loop pass, covering every client's writes in that pass, so with many clients Redis would pull ahead on writes. Group commit (#18) now does the same across youdaheDB's concurrent writers (see the WAL section), but this benchmark has one client, so it can't show it. A single writer doing one put at a time still loads at about 270 writes/s; batch writes (#70) take a bulk load to about 24,500 writes/s.
 - **The read gap has two parts.** The loopback round trip is about 63 µs: that's Redis's read latency with no writes in the mix (the 100%-reads row) or with `everysec`. The rest, up to 242 µs, shows up only when fsyncs are frequent. It grows with the write share, so it is tied to Redis waiting on its fsyncs, not to lookup speed. youdaheDB runs embedded in the benchmark process and pays neither cost. The `always` rows' throughput gap comes from that. So this compares an embedded library with a server; a like-for-like comparison waits for youdaheDB's own server (#19).
 - **Everything here fits in memory.** 10,000 keys of 100 bytes never fill the 4 MiB memtable, so reads are an in-memory map lookup. With 1 KB values (10 MB, two flushes), reads that go to SSTables measured **96 µs p50 / 373 µs p99**, because each lookup opens the file. Those numbers predate the sparse index and bloom filters (#5, #6), which change how many bytes a lookup reads but not the cost of opening the file; a block cache is what fixes that.
 - **Redis does things youdaheDB doesn't:** expiry, eviction, data types, replication, a network server. youdaheDB has none of those, and no compression.
@@ -502,6 +515,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Leveled compaction — L0–L3, crash-safe id reservation, trivial moves | ✅ built | [#10](https://github.com/Youdahe123/youdaheDB/issues/10) |
 | Frozen memtable — flush writes the file without blocking readers or other writers | ✅ built | [#12](https://github.com/Youdahe123/youdaheDB/issues/12) |
 | Group commit — concurrent writers share one WAL frame and one fsync | ✅ built | [#18](https://github.com/Youdahe123/youdaheDB/issues/18) |
+| Batch writes — `WriteBatch`, one fsync per batch, atomic per engine | ✅ built | [#70](https://github.com/Youdahe123/youdaheDB/issues/70) [#36](https://github.com/Youdahe123/youdaheDB/issues/36) |
 | Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 

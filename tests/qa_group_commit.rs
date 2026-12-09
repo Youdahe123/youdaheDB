@@ -750,7 +750,7 @@ fn pile_up_with<T: Send + 'static>(
         })
         .collect();
     // every follower queues behind the held leader before it is released
-    while db.queued_writes() < n {
+    while db.queued_requests() < n {
         thread::yield_now();
     }
     (lead, rxs)
