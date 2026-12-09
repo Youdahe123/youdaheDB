@@ -492,6 +492,9 @@ impl WriteBatch {
 impl Engine {
     /// Exclusively opens a directory and replays its write-ahead log.
     /// The directory becomes available again when the last clone is dropped.
+    /// That drop stops the background flush thread (#16): it waits for a
+    /// flush in progress, makes one attempt at a memtable waiting to be
+    /// flushed, and leaves the rest in the log for the next open to replay.
     pub fn open(dir: &str) -> io::Result<Self> {
         Self::open_with_env(&crate::env::std_env(), dir)
     }
