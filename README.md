@@ -308,15 +308,15 @@ record: [ head_crc: u32 ][ key_len: u32 ][ val_len: u32 ][ body_crc: u32 ][ key 
 
 **Group commit** ([#18](https://github.com/Youdahe123/youdaheDB/issues/18)). Writers queue up, and whichever finds no commit running becomes the leader: it takes everything queued (up to 1 MiB or 512 writes), writes it as one frame, fsyncs once, and wakes the rest. There is no wait window, so a lone writer pays exactly one fsync per write, as before; a group is whatever piled up while the previous fsync ran. Each writer still returns only after its own frame is on disk. A group is one frame under one checksum on purpose: power loss mid-fsync can keep some of a write's pages and drop others, and with one record per write that would leave intact records behind a hole, which replay refuses as corruption. With frames, the torn group is the last frame and is dropped whole; none of it was acknowledged. If the write or fsync fails, every writer in the group gets the error and none of the group reaches the memtable. Segments written before #18 (`YDBWAL01`) are still replayed, and never appended to: the first write after open starts a new segment. Older builds refuse to open a `YDBWAL02` log.
 
-Measured with `cargo test --release --test group_commit -- --ignored --nocapture` (100-byte values, real fsync, Apple M5 MacBook Air, median of 3 interleaved runs against the build before #18):
+Measured with `cargo test --release --test group_commit -- --ignored --nocapture` (100-byte values, real fsync, Apple M5 MacBook Air, median of 3 interleaved runs). "Before" is the same test file run on the commit before #18 (e87ae18), which has the same public API:
 
-| Writers | Before | After | fsyncs per write | p99 write latency, before → after |
-|---|---|---|---|---|
-| 1 | 323 writes/s | 317 writes/s | 1.00 | 4.1 → 4.3 ms |
-| 8 | 303 writes/s | 1,362 writes/s | 0.24 | 8.8 → 7.0 ms |
-| 64 | 311 writes/s | 8,823 writes/s | 0.03 | 4.5 s → 8.1 ms |
+| Writers | Before | After | fsyncs per write | p50 write, before → after | p99 write, before → after |
+|---|---|---|---|---|---|
+| 1 | 323 writes/s | 317 writes/s | 1.00 | 3.0 → 3.0 ms | 4.1 → 4.3 ms |
+| 8 | 303 writes/s | 1,362 writes/s | 0.24 | 3.0 → 6.0 ms | 8.8 → 7.0 ms |
+| 64 | 311 writes/s | 8,823 writes/s | 0.03 | 3.0 → 7.0 ms | 4.5 s → 8.1 ms |
 
-The 64-writer p99 before was writers starving behind the write lock, each holding it for its own fsync. The median write gets slower with 8 or more writers (3 ms → 6–7 ms), because a write that arrives mid-fsync waits for that one and then its own. The fsync still runs under the write lock, so readers wait behind it as before; taking it off the read path is a separate change.
+The 64-writer p99 before was writers starving behind the write lock, each holding it for its own fsync. The median write gets slower with 8 or more writers, because a write that arrives mid-fsync waits for that one and then its own. The fsync still runs under the write lock, so readers wait behind it as before; taking it off the read path is a separate change.
 
 A delete writes `u32::MAX` in the value-length slot as a tombstone sentinel, so replay can tell a deletion from a zero-length string.
 

@@ -372,9 +372,11 @@ pub fn read_batch(
     }
     let count = u32_at(&head, 4) as usize;
     let body_len = u32_at(&head, 8) as usize;
-    // every entry is at least 8 bytes of lengths
+    // the head passed its checksum, so impossible lengths were written that
+    // way: corruption, never a torn tail to cut off (every entry is at least
+    // 8 bytes of lengths)
     if count == 0 || body_len > MAX_BATCH_BODY || count > body_len / 8 {
-        return Err(corrupt(Damage::BadLength));
+        return Err(corrupt(Damage::BadBatch));
     }
     let size = RECORD_HEAD + body_len as u64;
     if size > avail {
@@ -390,7 +392,8 @@ pub fn read_batch(
     // way: not a torn tail, never silently dropped
     let bad = || corrupt(Damage::BadBatch);
     let utf8 = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|_| corrupt(Damage::Utf8));
-    let mut entries = Vec::with_capacity(count);
+    // count is bounded only by body_len / 8: clamp what a crafted frame reserves
+    let mut entries = Vec::with_capacity(count.min(4096));
     let mut i = 0;
     for _ in 0..count {
         if body.len() - i < 8 {

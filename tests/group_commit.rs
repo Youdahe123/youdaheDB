@@ -184,6 +184,12 @@ impl Rig {
     }
 }
 
+fn wait_queued(db: &Engine, n: usize) {
+    while db.queued_writes() < n {
+        thread::yield_now();
+    }
+}
+
 type Lead = thread::JoinHandle<io::Result<()>>;
 // a follower returns the completed-fsync count at its ack, and its result
 type Follower = thread::JoinHandle<(usize, io::Result<()>)>;
@@ -208,9 +214,9 @@ fn pile_up(rig: &Rig, db: &Engine, followers: usize, tag: &'static str) -> (Lead
             (hooks.completed.load(SeqCst), r)
         }));
     }
-    // followers can only queue (the leader holds the queue's leadership), so
-    // give them time to get there; a late one would show up as a third fsync
-    thread::sleep(Duration::from_millis(300));
+    // followers can only queue while the leader is held in its fsync: wait
+    // until every one of them has
+    wait_queued(db, followers);
     (lead, handles)
 }
 
@@ -313,7 +319,8 @@ fn an_oversized_write_fails_alone() {
             thread::spawn(move || db.put(&format!("s{i}"), "v"))
         })
         .collect();
-    thread::sleep(Duration::from_millis(200));
+    // the oversized write is refused before it queues, so 4 will queue
+    wait_queued(&db, 4);
     rig.hooks.hold(false);
     lead.join().unwrap().unwrap();
     let err = big.join().unwrap().unwrap_err();

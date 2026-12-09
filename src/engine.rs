@@ -33,7 +33,7 @@ const GROUP_MAX_WRITES: usize = 512;
 struct Queue {
     pending: VecDeque<Req>,
     // results for tickets whose group finished, collected by their writers
-    done: HashMap<u64, Result<(), Failure>>,
+    done: HashMap<u64, Done>,
     next_ticket: u64,
     // a leader is committing a group right now
     leading: bool,
@@ -50,6 +50,14 @@ impl Req {
     fn bytes(&self) -> usize {
         self.key.len() + self.value.as_ref().map_or(0, String::len)
     }
+}
+
+struct Done {
+    result: Result<(), Failure>,
+    // the group left the memtable full: every writer in it then tries the
+    // flush, so all of them wait on it as before (#12's backpressure), not
+    // just the leader
+    full: bool,
 }
 
 // io::Error isn't Clone, and every writer in a failed group gets the error
@@ -78,27 +86,34 @@ impl Failure {
 struct Leader<'a> {
     commit: &'a (Mutex<Queue>, Condvar),
     tickets: Vec<u64>,
-    result: Option<Result<(), Failure>>,
+    result: Option<(Result<(), Failure>, bool)>,
 }
 
 impl Leader<'_> {
-    fn finish(mut self, result: Result<(), Failure>) {
-        self.result = Some(result);
+    fn finish(mut self, result: Result<(), Failure>, full: bool) {
+        self.result = Some((result, full));
     }
 }
 
 impl Drop for Leader<'_> {
     fn drop(&mut self) {
-        let result = self.result.take().unwrap_or_else(|| {
-            Err(Failure {
+        let (result, full) = self.result.take().unwrap_or_else(|| {
+            let panicked = Failure {
                 kind: io::ErrorKind::Other,
                 msg: "the write's group commit panicked".into(),
-            })
+            };
+            (Err(panicked), false)
         });
         let (lock, cv) = self.commit;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         for &ticket in &self.tickets {
-            q.done.insert(ticket, result.clone());
+            q.done.insert(
+                ticket,
+                Done {
+                    result: result.clone(),
+                    full,
+                },
+            );
         }
         q.leading = false;
         cv.notify_all();
@@ -178,14 +193,14 @@ impl Engine {
             key: key.to_string(),
             value: value.map(str::to_string),
         });
-        let mut full = false;
         loop {
-            if let Some(result) = q.done.remove(&ticket) {
+            if let Some(done) = q.done.remove(&ticket) {
                 drop(q);
-                // the leader whose group filled the memtable flushes it, after
-                // releasing everything; the write itself is already durable
-                self.flush_if_full(full);
-                return result.map_err(Failure::into_error);
+                // every writer whose group filled the memtable tries the flush,
+                // after releasing everything; one runs it and the rest wait on
+                // flush_lock. The write itself is already durable.
+                self.flush_if_full(done.full);
+                return done.result.map_err(Failure::into_error);
             }
             if q.leading {
                 q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
@@ -219,11 +234,8 @@ impl Engine {
                 Ok(db.memtable_full())
             });
             match committed {
-                Ok(now_full) => {
-                    full |= now_full;
-                    leader.finish(Ok(()));
-                }
-                Err(e) => leader.finish(Err(Failure::of(&e))),
+                Ok(full) => leader.finish(Ok(()), full),
+                Err(e) => leader.finish(Err(Failure::of(&e)), false),
             }
             q = lock.lock().unwrap_or_else(|e| e.into_inner());
         }
@@ -408,6 +420,13 @@ impl Engine {
     pub fn compact(&self) -> io::Result<()> {
         let _flushing = self.flush_guard();
         self.write()?.compact()
+    }
+
+    /// Writes queued for the next group commit (#18), not counting a group
+    /// whose fsync is running. A gauge for monitoring and tests.
+    pub fn queued_writes(&self) -> usize {
+        let (lock, _) = &*self.commit;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).pending.len()
     }
 
     /// Returns the current number of immutable disk tables.
