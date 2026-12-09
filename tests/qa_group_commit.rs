@@ -749,7 +749,10 @@ fn pile_up_with<T: Send + 'static>(
             spawn_timed(move || job(&db, i))
         })
         .collect();
-    thread::sleep(Duration::from_millis(300));
+    // every follower queues behind the held leader before it is released
+    while db.queued_writes() < n {
+        thread::yield_now();
+    }
     (lead, rxs)
 }
 
