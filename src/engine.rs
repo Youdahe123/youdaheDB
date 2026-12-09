@@ -72,9 +72,17 @@ struct Failure {
 }
 
 impl Failure {
+    // Every error here came after validation, from a commit that may already
+    // be in the log. InvalidInput is reserved for "rejected up front, nothing
+    // written", so an OS error of that kind (EINVAL from fsync) is reported
+    // as Other: the caller must not skip the retry check.
     fn of(e: &io::Error) -> Self {
+        let kind = match e.kind() {
+            io::ErrorKind::InvalidInput => io::ErrorKind::Other,
+            kind => kind,
+        };
         Failure {
-            kind: e.kind(),
+            kind,
             msg: e.to_string(),
         }
     }
