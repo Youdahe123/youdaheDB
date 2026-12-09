@@ -105,7 +105,7 @@ fn contention_benchmark() {
     for key in keys.iter() {
         memtable.put(key.clone(), value.clone());
     }
-    SSTable::flush_from_memtable(&memtable, &fixture_path).unwrap();
+    SSTable::flush_from_memtable(&crate::env::std_env(), &memtable, &fixture_path).unwrap();
     drop(memtable);
     println!("config: ops={ops}, keys={key_count}, value_bytes={value_bytes}, repeats={repeats}");
     println!("mode,repeat,threads,read_pct,kind,count,total_ops_per_sec,p50_us,p95_us,p99_us,wait_p50_us,wait_p95_us,wait_p99_us");

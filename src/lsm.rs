@@ -1,12 +1,12 @@
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::env::{EnvLock, EnvRef};
 use crate::manifest::{self, Edit, Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::memtable::{Lookup, MemTable};
 use crate::merge::{memtable_source, EntryIter, MergeIter};
-use crate::sstable::{sync_parent_dir, SSTable, TMP_SUFFIX};
+use crate::sstable::{SSTable, TMP_SUFFIX};
 use crate::wal::Wal;
 
 /// The single log file written before WAL segments existed (#9). Replayed
@@ -112,6 +112,7 @@ pub(crate) struct FlushJob {
     // true when this flushes a memtable an earlier flush left frozen
     pub(crate) retry: bool,
     id: u64,
+    env: EnvRef,
     path: PathBuf,
     mem: Arc<MemTable>,
     log: u64,
@@ -121,7 +122,7 @@ impl FlushJob {
     /// Writes the frozen memtable to its table file. Needs no lock: the
     /// frozen memtable is never modified again.
     pub(crate) fn write(&self) -> io::Result<SSTable> {
-        SSTable::flush_from_memtable(&self.mem, &self.path)
+        SSTable::flush_from_memtable(&self.env, &self.mem, &self.path)
     }
 }
 
@@ -227,6 +228,7 @@ impl Stats {
 }
 
 pub struct LsmTree {
+    env: EnvRef,
     dir: PathBuf,
     stats: Stats,
     wal: Wal,
@@ -257,32 +259,37 @@ pub struct LsmTree {
     next_id: u64,
     // Keep the OS lock until after the WAL and tables have been dropped.
     // Never unlink LOCK: a new inode would allow two independent owners.
-    _directory_lock: fs::File,
+    _directory_lock: Box<dyn EnvLock>,
 }
 
 impl LsmTree {
+    #[cfg(test)]
     pub fn open(dir: &str) -> io::Result<LsmTree> {
         Self::open_with(dir, Options::default())
     }
 
+    #[cfg(test)]
     pub fn open_with(dir: &str, opts: Options) -> io::Result<LsmTree> {
+        Self::open_with_env(&crate::env::std_env(), dir, opts)
+    }
+
+    /// Opens `dir` with every file, clock and randomness call going through
+    /// `env`, so a simulated environment can stand in for the OS (#71).
+    pub fn open_with_env(env: &EnvRef, dir: &str, opts: Options) -> io::Result<LsmTree> {
         let dir = PathBuf::from(dir);
-        fs::create_dir_all(&dir)?;
+        env.create_dir_all(&dir)?;
 
         // Acquire ownership before reading recovery state or opening the WAL.
         // The OS releases the lock on close or process death; the file remains.
-        let directory_lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join("LOCK"))?;
-        directory_lock.try_lock().map_err(|error| match error {
-            fs::TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                format!("database directory is already open: {}", dir.display()),
-            ),
-            fs::TryLockError::Error(error) => error,
+        let directory_lock = env.lock_file(&dir.join("LOCK")).map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!("database directory is already open: {}", dir.display()),
+                )
+            } else {
+                error
+            }
         })?;
 
         // Startup reads and checks everything before it writes anything, so
@@ -290,8 +297,7 @@ impl LsmTree {
         let mut on_disk = Vec::new();
         let mut tmp_tables = Vec::new();
         let mut segments = Vec::new();
-        for entry in fs::read_dir(&dir)? {
-            let path = entry?.path();
+        for path in env.read_dir(&dir)? {
             if is_tmp_table(&path) {
                 tmp_tables.push(path);
             } else if let Some(id) = sst_id(&path) {
@@ -307,7 +313,7 @@ impl LsmTree {
         // No manifest means a new directory or one written before it existed;
         // there every table on disk was installed by an atomic rename, so the
         // listing is the live set, and it becomes the first manifest.
-        let manifest = Manifest::open(&dir)?;
+        let manifest = Manifest::open(env, &dir)?;
         let version = match &manifest {
             Some(manifest) => manifest.version().clone(),
             None => Version {
@@ -321,7 +327,7 @@ impl LsmTree {
         let mut tables = Vec::new();
         for (id, level) in version.tables() {
             let path = dir.join(sst_name(id));
-            let table = SSTable::open(&path).map_err(|e| match manifest {
+            let table = SSTable::open(env, &path).map_err(|e| match manifest {
                 Some(_) => io::Error::new(
                     e.kind(),
                     format!(
@@ -357,7 +363,7 @@ impl LsmTree {
                 garbage.push(id);
                 continue;
             }
-            match SSTable::open(&dir.join(sst_name(id))) {
+            match SSTable::open(env, &dir.join(sst_name(id))) {
                 Ok(table) => {
                     adopted.push(id);
                     tables.push((id, 0, table));
@@ -384,7 +390,7 @@ impl LsmTree {
         let (obsolete, live_segments): (Vec<u64>, Vec<u64>) =
             segments.iter().partition(|&&seq| seq < version.log);
         let legacy = dir.join(LEGACY_WAL);
-        let legacy_live = version.log == 0 && legacy.exists();
+        let legacy_live = version.log == 0 && env.exists(&legacy);
         let mut logs: Vec<PathBuf> = Vec::new();
         if legacy_live {
             logs.push(legacy.clone());
@@ -392,7 +398,7 @@ impl LsmTree {
         logs.extend(live_segments.iter().map(|&seq| dir.join(segment_name(seq))));
         let mut memtable = MemTable::new();
         for (i, path) in logs.iter().enumerate() {
-            for entry in Wal::replay_segment(utf8(path)?, i + 1 == logs.len())? {
+            for entry in Wal::replay_segment(env, utf8(path)?, i + 1 == logs.len())? {
                 match entry.value {
                     Some(value) => memtable.put(entry.key, value),
                     None => memtable.delete(&entry.key),
@@ -404,7 +410,9 @@ impl LsmTree {
         // segment per open would pile up files on a database that restarts
         // often without flushing.
         let wal_seq = match live_segments.last() {
-            Some(&last) if fs::metadata(dir.join(segment_name(last)))?.len() < SEGMENT_MAX => last,
+            Some(&last) if env.open_read(&dir.join(segment_name(last)))?.len()? < SEGMENT_MAX => {
+                last
+            }
             Some(&last) => last + 1,
             None => segments.last().map_or(0, |last| last + 1).max(version.log),
         };
@@ -417,7 +425,7 @@ impl LsmTree {
                 manifest.repair_tail()?;
                 manifest
             }
-            None => Manifest::create(&dir, version.clone())?,
+            None => Manifest::create(env, &dir, version.clone())?,
         };
         if let Some(&newest) = adopted.last() {
             eprintln!("manifest: adopting uncommitted tables {adopted:?}");
@@ -431,30 +439,31 @@ impl LsmTree {
         }
         manifest.compact_log()?;
 
-        let mut removed = manifest::remove_tmp(&dir)?;
+        let mut removed = manifest::remove_tmp(env, &dir)?;
         for path in &tmp_tables {
-            fs::remove_file(path)?;
+            env.remove_file(path)?;
             removed = true;
         }
         for &id in &garbage {
-            fs::remove_file(dir.join(sst_name(id)))?;
+            env.remove_file(&dir.join(sst_name(id)))?;
             removed = true;
         }
         for &seq in &obsolete {
-            fs::remove_file(dir.join(segment_name(seq)))?;
+            env.remove_file(&dir.join(segment_name(seq)))?;
             removed = true;
         }
-        if !legacy_live && legacy.exists() {
-            fs::remove_file(&legacy)?;
+        if !legacy_live && env.exists(&legacy) {
+            env.remove_file(&legacy)?;
             removed = true;
         }
         if removed {
-            sync_parent_dir(&dir.join(MANIFEST_NAME))?;
+            env.sync_dir(&dir.join(MANIFEST_NAME))?;
         }
         let next_id = manifest.version().next.max(highest_next);
 
         Ok(LsmTree {
-            wal: Wal::open(utf8(&dir.join(segment_name(wal_seq)))?)?,
+            env: env.clone(),
+            wal: Wal::open(env, utf8(&dir.join(segment_name(wal_seq)))?)?,
             wal_seq,
             retired_wal_bytes: 0,
             manifest,
@@ -489,7 +498,10 @@ impl LsmTree {
                 "the log failed an earlier write; reopen the database",
             ));
         }
-        let wal = Wal::open(utf8(&self.dir.join(segment_name(self.wal_seq + 1)))?)?;
+        let wal = Wal::open(
+            &self.env,
+            utf8(&self.dir.join(segment_name(self.wal_seq + 1)))?,
+        )?;
         self.retired_wal_bytes += self.wal.bytes_written();
         self.wal = wal;
         self.wal_seq += 1;
@@ -672,6 +684,7 @@ impl LsmTree {
         Ok(Some(FlushJob {
             retry,
             id,
+            env: self.env.clone(),
             path: self.dir.join(sst_name(id)),
             mem: Arc::clone(&frozen.mem),
             log: frozen.log,
@@ -709,9 +722,9 @@ impl LsmTree {
                 // this table: keep the file. Otherwise nothing refers to it.
                 let mut tmp = job.path.clone().into_os_string();
                 tmp.push(TMP_SUFFIX);
-                let _ = fs::remove_file(PathBuf::from(tmp));
+                let _ = self.env.remove_file(&PathBuf::from(tmp));
                 if was_poisoned || !self.manifest.is_poisoned() {
-                    let _ = fs::remove_file(&job.path);
+                    let _ = self.env.remove_file(&job.path);
                 }
                 self.flush_error = Some(e.to_string());
                 return Err(e);
@@ -733,12 +746,11 @@ impl LsmTree {
         // Newer ones hold writes made since, even if a put rotated meanwhile.
         // Deleted, never truncated in place; one that fails to delete is
         // cleaned up at open.
-        for entry in fs::read_dir(&self.dir)? {
-            let path = entry?.path();
+        for path in self.env.read_dir(&self.dir)? {
             let old = segment_seq(&path).is_some_and(|seq| seq < job.log)
                 || path.file_name().is_some_and(|n| n == LEGACY_WAL);
             if old {
-                if let Err(e) = fs::remove_file(&path) {
+                if let Err(e) = self.env.remove_file(&path) {
                     eprintln!("flush: {} left for startup to delete: {e}", path.display());
                 }
             }
@@ -933,7 +945,12 @@ impl LsmTree {
                         "compaction wrote more tables than it reserved",
                     ));
                 }
-                let sst = SSTable::write_run(&mut merged, &self.dir.join(sst_name(id)), target)?;
+                let sst = SSTable::write_run(
+                    &self.env,
+                    &mut merged,
+                    &self.dir.join(sst_name(id)),
+                    target,
+                )?;
                 outputs.push(Table { id, sst });
             }
             Ok(outputs)
@@ -945,10 +962,10 @@ impl LsmTree {
                     let path = self.dir.join(sst_name(id));
                     let mut tmp = path.clone().into_os_string();
                     tmp.push(TMP_SUFFIX);
-                    let _ = fs::remove_file(&path);
-                    let _ = fs::remove_file(PathBuf::from(tmp));
+                    let _ = self.env.remove_file(&path);
+                    let _ = self.env.remove_file(&PathBuf::from(tmp));
                 }
-                let _ = sync_parent_dir(&self.dir.join(MANIFEST_NAME));
+                let _ = self.env.sync_dir(&self.dir.join(MANIFEST_NAME));
                 return Err(e);
             }
         };
@@ -980,14 +997,14 @@ impl LsmTree {
 
         // committed: from here a failed unlink only leaves an orphan behind
         for table in &old {
-            if let Err(e) = fs::remove_file(table.sst.path()) {
+            if let Err(e) = self.env.remove_file(table.sst.path()) {
                 eprintln!(
                     "compaction: {} left for startup to delete: {e}",
                     table.sst.path().display()
                 );
             }
         }
-        if let Err(e) = sync_parent_dir(&self.dir.join(MANIFEST_NAME)) {
+        if let Err(e) = self.env.sync_dir(&self.dir.join(MANIFEST_NAME)) {
             eprintln!("compaction: directory sync after unlink failed: {e}");
         }
         Ok(())
@@ -1059,8 +1076,10 @@ impl LsmTree {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     // no tempfile crate, so directories are named by pid plus a counter
@@ -1234,7 +1253,8 @@ mod tests {
             .unwrap();
         let mut stale = MemTable::new();
         stale.put("a".into(), "old".into());
-        SSTable::flush_from_memtable(&stale, &dir.join(sst_name(lo))).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &stale, &dir.join(sst_name(lo)))
+            .unwrap();
         drop(db);
 
         let db = open_small(&dir);
@@ -1306,7 +1326,9 @@ mod tests {
         let next = db.next_id;
         drop(db);
         // hand-edit: both tables "moved" to L1 although their ranges overlap
-        let mut m = Manifest::open(&dir).unwrap().unwrap();
+        let mut m = Manifest::open(&crate::env::std_env(), &dir)
+            .unwrap()
+            .unwrap();
         m.append(&Edit {
             next: next + 2,
             rsv: Some((next, next + 2)),
@@ -2403,7 +2425,7 @@ mod tests {
         drop(db);
         let other = temp_dir();
         fs::create_dir_all(&other).unwrap();
-        drop(Manifest::create(&other, Version::default()).unwrap());
+        drop(Manifest::create(&crate::env::std_env(), &other, Version::default()).unwrap());
         for tmp in [
             fs::read(other.join(MANIFEST_NAME)).unwrap(),
             b"\x00garbage\xff".to_vec(),
@@ -2570,7 +2592,7 @@ mod tests {
         let dir = temp_dir();
         fs::create_dir_all(&dir).unwrap();
         let legacy = dir.join(LEGACY_WAL);
-        let mut wal = Wal::open(legacy.to_str().unwrap()).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), legacy.to_str().unwrap()).unwrap();
         wal.put("a", "legacy").unwrap();
         wal.put("b", "legacy").unwrap();
         drop(wal);
@@ -2807,7 +2829,8 @@ mod tests {
         let mut stale = MemTable::new();
         stale.put("k0001".into(), "STALE".into());
         stale.put("zzz".into(), "ghost".into());
-        SSTable::flush_from_memtable(&stale, &dir.join(sst_name(lo))).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &stale, &dir.join(sst_name(lo)))
+            .unwrap();
         let mut tmp = dir.join(sst_name(lo + 1)).into_os_string();
         tmp.push(TMP_SUFFIX);
         fs::write(&tmp, b"half a table").unwrap();

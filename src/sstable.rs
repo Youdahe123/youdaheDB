@@ -1,16 +1,16 @@
-use std::fs::{self, File};
-
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 
 use std::path::{Path, PathBuf};
 
 use crate::bloom::{self, BloomFilter, BITS_PER_KEY};
+use crate::env::{EnvFile, EnvRef};
 use crate::memtable::{Lookup, MemTable};
 use crate::record::{self, Corruption, Damage, HEADER_LEN, SST_MAGIC, SST_MAGIC_V1};
 
 pub struct SSTable {
     // sparse: the first key and offset of each block, not every key (#6)
     index: Vec<(String, u64)>,
+    env: EnvRef,
     path: PathBuf,
     index_offset: u64,
     salt: u32,
@@ -23,7 +23,7 @@ pub struct SSTable {
 }
 
 pub struct SSTableIter {
-    reader: BufReader<File>,
+    reader: BufReader<Box<dyn EnvFile>>,
     path: PathBuf,
     salt: u32,
     pos: u64,
@@ -38,23 +38,6 @@ fn tmp_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(TMP_SUFFIX);
     PathBuf::from(name)
-}
-
-/// fsyncs the directory holding `path`, making a create, rename or unlink in
-/// it survive power loss. Directories can't be opened as files on Windows, so
-/// this is unix only.
-pub fn sync_parent_dir(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        let parent = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
-        File::open(parent)?.sync_all()?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 /// A block is closed once it holds this many bytes of records. The index has
@@ -90,9 +73,13 @@ fn block_crc(index: &[u8], filter: &[u8], filter_offset: u64, index_offset: u64)
 }
 
 impl SSTable {
-    pub fn flush_from_memtable(memtable: &MemTable, path: &Path) -> io::Result<SSTable> {
+    pub fn flush_from_memtable(
+        env: &EnvRef,
+        memtable: &MemTable,
+        path: &Path,
+    ) -> io::Result<SSTable> {
         let entries = memtable.iter().map(|(k, v)| Ok((k.as_str(), v.as_deref())));
-        SSTable::write_sorted(entries, path)
+        SSTable::write_sorted(env, entries, path)
     }
 
     // Written under a temp name and renamed into place, so a crash mid-write
@@ -103,6 +90,7 @@ impl SSTable {
     // index stops being binary searchable. Flush gets that from the btreemap,
     // compaction from the merge iterator.
     pub fn write_sorted<K, V>(
+        env: &EnvRef,
         mut entries: impl Iterator<Item = io::Result<(K, Option<V>)>>,
         path: &Path,
     ) -> io::Result<SSTable>
@@ -110,7 +98,7 @@ impl SSTable {
         K: AsRef<str>,
         V: AsRef<str>,
     {
-        Self::write_run(&mut entries, path, u64::MAX)
+        Self::write_run(env, &mut entries, path, u64::MAX)
     }
 
     /// Like `write_sorted`, but stops once the table's records reach `target`
@@ -118,14 +106,19 @@ impl SSTable {
     /// falls between two keys, so leveled compaction (#10) can split its output
     /// into tables of about `target` bytes with no key in two of them. Writes
     /// an empty table if `entries` is already empty; callers check first.
-    pub fn write_run<K, V, I>(entries: &mut I, path: &Path, target: u64) -> io::Result<SSTable>
+    pub fn write_run<K, V, I>(
+        env: &EnvRef,
+        entries: &mut I,
+        path: &Path,
+        target: u64,
+    ) -> io::Result<SSTable>
     where
         K: AsRef<str>,
         V: AsRef<str>,
         I: Iterator<Item = io::Result<(K, Option<V>)>>,
     {
         let tmp_path = tmp_path(path);
-        let file = File::create(&tmp_path)?;
+        let file = env.create_truncate(&tmp_path)?;
         let mut writer = BufWriter::new(file);
 
         let mut index: Vec<(String, u64)> = Vec::new();
@@ -133,7 +126,7 @@ impl SSTable {
         // key here instead of holding every key
         let mut hashes: Vec<u64> = Vec::with_capacity(entries.size_hint().0);
         let mut block_start: Option<u64> = None;
-        let salt = record::new_salt();
+        let salt = record::new_salt(&**env);
         writer.write_all(&record::header(SST_MAGIC, salt))?;
         let mut offset: u64 = HEADER_LEN;
 
@@ -195,11 +188,12 @@ impl SSTable {
 
         // rename is atomic but not durable on its own: the new directory entry
         // is a separate metadata write, and only syncing the directory forces it
-        fs::rename(&tmp_path, path)?;
-        sync_parent_dir(path)?;
+        env.rename(&tmp_path, path)?;
+        env.sync_dir(path)?;
 
         Ok(SSTable {
             index,
+            env: env.clone(),
             path: path.to_path_buf(),
             index_offset,
             salt,
@@ -210,9 +204,9 @@ impl SSTable {
     }
 
     // load the index into memory the entries stay on disk
-    pub fn open(path: &Path) -> io::Result<SSTable> {
-        let mut file = File::open(path)?;
-        let len = file.metadata()?.len();
+    pub fn open(env: &EnvRef, path: &Path) -> io::Result<SSTable> {
+        let mut file = env.open_read(path)?;
+        let len = file.len()?;
 
         let mut header = [0u8; HEADER_LEN as usize];
         if len < HEADER_LEN + FOOTER_V1 {
@@ -336,6 +330,7 @@ impl SSTable {
 
         Ok(SSTable {
             index,
+            env: env.clone(),
             path: path.to_path_buf(),
             index_offset,
             salt,
@@ -362,7 +357,7 @@ impl SSTable {
         let end = self.index.get(i).map_or(self.index_offset, |&(_, off)| off);
 
         let mut block = vec![0u8; (end - start) as usize];
-        let mut file = File::open(&self.path)?;
+        let mut file = self.env.open_read(&self.path)?;
         file.seek(SeekFrom::Start(start))?;
         file.read_exact(&mut block)?;
 
@@ -415,7 +410,7 @@ impl SSTable {
     }
 
     pub fn iter_entries(&self) -> io::Result<SSTableIter> {
-        let mut file = File::open(&self.path)?;
+        let mut file = self.env.open_read(&self.path)?;
         file.seek(SeekFrom::Start(HEADER_LEN))?;
         Ok(SSTableIter {
             reader: BufReader::new(file),
@@ -448,8 +443,11 @@ impl Iterator for SSTableIter {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use std::fs::{self, File, OpenOptions};
 
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("sstable_test_{name}.sst"))
@@ -471,7 +469,7 @@ mod tests {
         mt.put("a".to_string(), "1".to_string());
         mt.put("b".to_string(), "2".to_string());
         mt.put("c".to_string(), "3".to_string());
-        let sst = SSTable::flush_from_memtable(&mt, &path).unwrap();
+        let sst = SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
 
         assert_eq!(expect_found(sst.get("a").unwrap()), "1");
         assert_eq!(expect_found(sst.get("b").unwrap()), "2");
@@ -490,9 +488,9 @@ mod tests {
         for key in ["m", "a", "z", "d", "q"] {
             mt.put(key.to_string(), "v".to_string());
         }
-        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
 
-        let keys: Vec<String> = SSTable::open(&path)
+        let keys: Vec<String> = SSTable::open(&crate::env::std_env(), &path)
             .unwrap()
             .iter_entries()
             .unwrap()
@@ -512,9 +510,9 @@ mod tests {
         let mut mt = MemTable::new();
         mt.put("gone".to_string(), "value".to_string());
         mt.delete("gone");
-        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
 
-        let sst = SSTable::open(&path).unwrap();
+        let sst = SSTable::open(&crate::env::std_env(), &path).unwrap();
         assert!(matches!(sst.get("gone").unwrap(), Lookup::Deleted));
 
         std::fs::remove_file(&path).unwrap();
@@ -527,7 +525,7 @@ mod tests {
         let mut mt = MemTable::new();
         mt.put("b".to_string(), "2".to_string());
         mt.put("d".to_string(), "4".to_string());
-        let sst = SSTable::flush_from_memtable(&mt, &path).unwrap();
+        let sst = SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
 
         assert!(matches!(sst.get("a").unwrap(), Lookup::NotFound));
         assert!(matches!(sst.get("c").unwrap(), Lookup::NotFound));
@@ -546,9 +544,9 @@ mod tests {
         mt.put("key1".to_string(), "value1".to_string());
         mt.put("key2".to_string(), "value2".to_string());
         mt.delete("key3");
-        let written = SSTable::flush_from_memtable(&mt, &path).unwrap();
+        let written = SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
 
-        let reopened = SSTable::open(&path).unwrap();
+        let reopened = SSTable::open(&crate::env::std_env(), &path).unwrap();
         assert_eq!(written.index, reopened.index);
         assert_eq!(written.index_offset, reopened.index_offset);
         assert_eq!(expect_found(reopened.get("key2").unwrap()), "value2");
@@ -564,9 +562,9 @@ mod tests {
         mt.put("a".to_string(), "1".to_string());
         mt.put("b".to_string(), "2".to_string());
         mt.delete("c");
-        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
 
-        let entries: Vec<(String, Option<String>)> = SSTable::open(&path)
+        let entries: Vec<(String, Option<String>)> = SSTable::open(&crate::env::std_env(), &path)
             .unwrap()
             .iter_entries()
             .unwrap()
@@ -590,9 +588,9 @@ mod tests {
         let path = temp_path("empty");
 
         let mt = MemTable::new();
-        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
 
-        let sst = SSTable::open(&path).unwrap();
+        let sst = SSTable::open(&crate::env::std_env(), &path).unwrap();
         assert!(sst.index.is_empty());
         assert_eq!(sst.iter_entries().unwrap().count(), 0);
         assert!(matches!(sst.get("anything").unwrap(), Lookup::NotFound));
@@ -607,7 +605,7 @@ mod tests {
         let path = temp_path("flip");
         let mut mt = MemTable::new();
         mt.put("key1".to_string(), "value1".to_string());
-        let table = SSTable::flush_from_memtable(&mt, &path).unwrap();
+        let table = SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
         let clean = std::fs::read(&path).unwrap();
 
         let mut bad = clean.clone();
@@ -620,7 +618,7 @@ mod tests {
         let mut bad = clean;
         bad[table.index_offset as usize + 2] ^= 0x01;
         std::fs::write(&path, &bad).unwrap();
-        let err = SSTable::open(&path).err().unwrap();
+        let err = SSTable::open(&crate::env::std_env(), &path).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
         std::fs::remove_file(&path).unwrap();
@@ -634,13 +632,13 @@ mod tests {
         let mut mt = MemTable::new();
         mt.put("key1".to_string(), "value1".to_string());
         mt.put("key2".to_string(), "value2".to_string());
-        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
 
         let mut bad = std::fs::read(&path).unwrap();
         let last = bad.len() - 8;
         bad[last] ^= 0x01; // index_offset off by one, still inside the file
         std::fs::write(&path, &bad).unwrap();
-        let err = SSTable::open(&path).err().unwrap();
+        let err = SSTable::open(&crate::env::std_env(), &path).err().unwrap();
         assert!(Corruption::of(&err).is_some(), "{err}");
 
         std::fs::remove_file(&path).unwrap();
@@ -652,11 +650,11 @@ mod tests {
         let path = temp_path("old");
         let mut mt = MemTable::new();
         mt.put("key1".to_string(), "value1".to_string());
-        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[HEADER_LEN as usize..]).unwrap();
 
-        let err = SSTable::open(&path).err().unwrap();
+        let err = SSTable::open(&crate::env::std_env(), &path).err().unwrap();
         assert_eq!(Corruption::of(&err).unwrap().damage, Damage::UnknownFormat);
 
         std::fs::remove_file(&path).unwrap();
@@ -671,11 +669,11 @@ mod tests {
         let path = temp_path("qa_short");
         let mut mt = MemTable::new();
         mt.put("key1".to_string(), "value1".to_string());
-        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
         let full = std::fs::read(&path).unwrap();
         for n in 0..20 {
             std::fs::write(&path, &full[..n]).unwrap();
-            let err = SSTable::open(&path)
+            let err = SSTable::open(&crate::env::std_env(), &path)
                 .err()
                 .unwrap_or_else(|| panic!("len {n} opened"));
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "len {n}");
@@ -688,7 +686,7 @@ mod tests {
         // and every truncation of a real table, at any length, fails cleanly
         for n in 20..full.len() {
             std::fs::write(&path, &full[..n]).unwrap();
-            let err = SSTable::open(&path)
+            let err = SSTable::open(&crate::env::std_env(), &path)
                 .err()
                 .unwrap_or_else(|| panic!("len {n} opened"));
             assert!(Corruption::of(&err).is_some(), "len {n}: {err}");
@@ -701,9 +699,9 @@ mod tests {
     fn qa_sstable_empty_table_round_trips() {
         let path = temp_path("qa_empty");
         let mt = MemTable::new();
-        match SSTable::flush_from_memtable(&mt, &path) {
+        match SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path) {
             Ok(_) => {
-                let t = SSTable::open(&path).unwrap();
+                let t = SSTable::open(&crate::env::std_env(), &path).unwrap();
                 assert_eq!(t.iter_entries().unwrap().count(), 0);
             }
             Err(e) => eprintln!("QA empty flush refused: {e}"),
@@ -718,13 +716,13 @@ mod tests {
         let mut mt = MemTable::new();
         mt.put("key1".to_string(), "value1".to_string());
         mt.put("key2".to_string(), "value2".to_string());
-        SSTable::flush_from_memtable(&mt, &path).unwrap();
+        SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
         let orig = std::fs::read(&path).unwrap();
         for i in 8..12 {
             let mut bad = orig.clone();
             bad[i] ^= 0x01;
             std::fs::write(&path, &bad).unwrap();
-            let err = SSTable::open(&path)
+            let err = SSTable::open(&crate::env::std_env(), &path)
                 .err()
                 .unwrap_or_else(|| panic!("salt byte {i} flipped, table opened"));
             assert_eq!(
@@ -738,7 +736,12 @@ mod tests {
 
     fn table_of(name: &str, entries: &[(&str, Option<&str>)]) -> (SSTable, PathBuf) {
         let path = temp_path(name);
-        let t = SSTable::write_sorted(entries.iter().map(|&(k, v)| Ok((k, v))), &path).unwrap();
+        let t = SSTable::write_sorted(
+            &crate::env::std_env(),
+            entries.iter().map(|&(k, v)| Ok((k, v))),
+            &path,
+        )
+        .unwrap();
         (t, path)
     }
 
@@ -749,7 +752,7 @@ mod tests {
     fn bloom_rejection_skips_the_candidate_block_read() {
         let rows = numbered(1_000);
         let written = write_numbered("bloom_skip_block", &rows);
-        let mut table = SSTable::open(written.path()).unwrap();
+        let mut table = SSTable::open(&crate::env::std_env(), written.path()).unwrap();
         assert!(table.index.len() > 1, "expected multiple sparse blocks");
         assert!(
             rows.iter().all(|(k, _)| table.may_contain(k)),
@@ -791,7 +794,7 @@ mod tests {
     #[test]
     fn tombstones_are_in_the_filter() {
         let (t, path) = table_of("bloom_tombstone", &[("gone", None), ("kept", Some("v"))]);
-        let t = SSTable::open(t.path()).unwrap();
+        let t = SSTable::open(&crate::env::std_env(), t.path()).unwrap();
         assert!(t.may_contain("gone"));
         assert!(matches!(t.get("gone").unwrap(), Lookup::Deleted));
         fs::remove_file(path).unwrap();
@@ -818,7 +821,7 @@ mod tests {
         bytes.extend(index_offset.to_le_bytes());
         fs::write(&path, &bytes).unwrap();
 
-        let t = SSTable::open(&path).unwrap();
+        let t = SSTable::open(&crate::env::std_env(), &path).unwrap();
         assert!(t.may_contain("anything"));
         assert_eq!(expect_found(t.get("a").unwrap()), "1");
         assert!(matches!(t.get("b").unwrap(), Lookup::Deleted));
@@ -845,7 +848,9 @@ mod tests {
             bytes[at as usize] ^= 0x01;
             let flipped = temp_path("bloom_flip_copy");
             fs::write(&flipped, &bytes).unwrap();
-            let err = SSTable::open(&flipped).err().expect("flip not caught");
+            let err = SSTable::open(&crate::env::std_env(), &flipped)
+                .err()
+                .expect("flip not caught");
             assert!(Corruption::of(&err).is_some(), "{err}");
             fs::remove_file(flipped).unwrap();
         }
@@ -861,7 +866,8 @@ mod tests {
             .map(|i| (format!("key{i:03}"), Some(format!("value{i}"))))
             .collect();
         let path = temp_path("qa_crafted_footer");
-        let t = SSTable::write_sorted(entries.into_iter().map(Ok), &path).unwrap();
+        let t = SSTable::write_sorted(&crate::env::std_env(), entries.into_iter().map(Ok), &path)
+            .unwrap();
         let good = fs::read(&path).unwrap();
         let len = good.len() as u64;
         assert_eq!(len, t.file_len());
@@ -910,7 +916,7 @@ mod tests {
             bytes.extend(index_offset.to_le_bytes());
             let crafted = temp_path("qa_crafted_footer_copy");
             fs::write(&crafted, &bytes).unwrap();
-            match std::panic::catch_unwind(|| SSTable::open(&crafted)) {
+            match std::panic::catch_unwind(|| SSTable::open(&crate::env::std_env(), &crafted)) {
                 Err(_) => failures.push(format!("{name}: PANIC")),
                 Ok(Ok(t)) => failures.push(format!(
                     "{name}: opened Ok with {} index entries",
@@ -941,6 +947,7 @@ mod tests {
     fn write_numbered(name: &str, rows: &[(String, String)]) -> SSTable {
         let path = temp_path(name);
         SSTable::write_sorted(
+            &crate::env::std_env(),
             rows.iter().map(|(k, v)| Ok((k.as_str(), Some(v.as_str())))),
             &path,
         )
@@ -954,7 +961,7 @@ mod tests {
     fn sparse_index_finds_every_key_and_rejects_the_gaps() {
         let rows = numbered(10_000);
         let t = write_numbered("sparse_lookup", &rows);
-        let mut t = SSTable::open(t.path()).unwrap();
+        let mut t = SSTable::open(&crate::env::std_env(), t.path()).unwrap();
         assert!(
             t.index.len() > 50 && t.index.len() < rows.len() / 20,
             "{} blocks",
@@ -1006,8 +1013,13 @@ mod tests {
             ("c", None),
             ("d", Some("after")),
         ];
-        let t = SSTable::write_sorted(rows.iter().map(|&(k, v)| Ok((k, v))), &path).unwrap();
-        let t = SSTable::open(t.path()).unwrap();
+        let t = SSTable::write_sorted(
+            &crate::env::std_env(),
+            rows.iter().map(|&(k, v)| Ok((k, v))),
+            &path,
+        )
+        .unwrap();
+        let t = SSTable::open(&crate::env::std_env(), t.path()).unwrap();
         assert_eq!(expect_found(t.get("b").unwrap()), big);
         assert_eq!(expect_found(t.get("a").unwrap()), "small");
         assert!(matches!(t.get("c").unwrap(), Lookup::Deleted));
@@ -1039,7 +1051,7 @@ mod tests {
         bytes.extend(index_crc(&index, index_offset).to_le_bytes());
         bytes.extend(index_offset.to_le_bytes());
         fs::write(&path, &bytes).unwrap();
-        let err = SSTable::open(&path)
+        let err = SSTable::open(&crate::env::std_env(), &path)
             .err()
             .expect("disordered index accepted");
         assert!(Corruption::of(&err).is_some(), "{err}");
@@ -1070,7 +1082,7 @@ mod tests {
             bytes.extend(index_crc(&index, index_offset).to_le_bytes());
             bytes.extend(index_offset.to_le_bytes());
             fs::write(&path, &bytes).unwrap();
-            let err = SSTable::open(&path)
+            let err = SSTable::open(&crate::env::std_env(), &path)
                 .err()
                 .expect("uncovered records accepted");
             assert!(Corruption::of(&err).is_some(), "{err}");

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 //! Kills the writer mid-write and inspects what survived.
 
 use std::fs;
@@ -20,7 +21,8 @@ struct TestDir(PathBuf);
 
 impl TestDir {
     fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("youdahedb-crash-{}-{tag}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("youdahedb-crash-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)
@@ -35,7 +37,10 @@ impl Drop for TestDir {
 
 // Kills land in a different place each run, which is the point.
 fn jitter(lo_ms: u64, hi_ms: u64) -> Duration {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_nanos() as u64;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos() as u64;
     Duration::from_millis(lo_ms + nanos % (hi_ms - lo_ms))
 }
 
@@ -74,13 +79,21 @@ fn kill_mid_write(dir: &Path, run_for: Duration) -> Vec<String> {
     // Exiting on its own is a real bug, not the crash we staged.
     if let Some(status) = child.try_wait().unwrap() {
         let mut stderr = String::new();
-        child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
         panic!("writer exited by itself ({status}): {stderr}");
     }
 
     child.kill().unwrap(); // SIGKILL: no unwinding, no flush, no Drop
     let status = child.wait().unwrap();
-    assert!(status.code().is_none(), "expected death by signal, got {status}");
+    assert!(
+        status.code().is_none(),
+        "expected death by signal, got {status}"
+    );
 
     // Bytes already in the pipe survive the kill, so drain before reading acks.
     collector.join().unwrap();
@@ -108,7 +121,11 @@ fn acked_writes_survive_a_kill() {
 
     assert!(!acked.is_empty(), "writer acked nothing before the kill");
     for (i, key) in acked.iter().enumerate() {
-        assert_eq!(key, &format!("key:{i}"), "acks must arrive in order, no gaps");
+        assert_eq!(
+            key,
+            &format!("key:{i}"),
+            "acks must arrive in order, no gaps"
+        );
     }
 
     verify_acked(&dir.0, &acked);

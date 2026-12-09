@@ -47,11 +47,13 @@ jobs:
       - name: Test
         run: cargo +${{ matrix.rust }} test --verbose
 
-      # advisory for now - these fail on style, not correctness
+      # Blocking on the pinned toolchain only: clippy.toml bans direct OS calls
+      # in engine code (#71). New stable releases add lints, so stable stays
+      # advisory rather than turning unrelated PRs red. Bump the pin on purpose.
       - name: Clippy
-        run: cargo +${{ matrix.rust }} clippy -- -W clippy::all
-        continue-on-error: true
+        run: cargo +${{ matrix.rust }} clippy --all-targets -- -D warnings
+        continue-on-error: ${{ matrix.rust != '1.89.0' }}
 
       - name: Format check
+        if: matrix.rust == '1.89.0'
         run: cargo +${{ matrix.rust }} fmt --check
-        continue-on-error: true

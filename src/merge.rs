@@ -98,7 +98,7 @@ impl<'a> MergeIter<'a> {
         let mut min: Option<String> = None;
         for s in self.sources.iter_mut() {
             if let Some(Ok((k, _))) = s.peek() {
-                if min.as_deref().map_or(true, |m| k.as_str() < m) {
+                if min.as_deref().is_none_or(|m| k.as_str() < m) {
                     min = Some(k.clone());
                 }
             }
@@ -164,6 +164,7 @@ pub fn memtable_source(memtable: &MemTable) -> EntryIter<'_> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
 
@@ -209,7 +210,10 @@ mod tests {
             src(&[("dup", Some("middle"))]),
             src(&[("dup", Some("oldest"))]),
         ]);
-        assert_eq!(collect(m), vec![("dup".to_string(), Some("newest".to_string()))]);
+        assert_eq!(
+            collect(m),
+            vec![("dup".to_string(), Some("newest".to_string()))]
+        );
     }
 
     #[test]
@@ -324,11 +328,8 @@ mod tests {
 
     #[test]
     fn prefix_skips_keys_before_the_range() {
-        let m = MergeIter::new(vec![src(&[
-            ("aaa", Some("x")),
-            ("user:1", Some("a")),
-        ])])
-        .with_prefix("user:");
+        let m = MergeIter::new(vec![src(&[("aaa", Some("x")), ("user:1", Some("a"))])])
+            .with_prefix("user:");
         assert_eq!(keys(m), vec!["user:1"]);
     }
 

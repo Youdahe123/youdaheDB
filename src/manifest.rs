@@ -13,12 +13,11 @@
 //! refuses to open.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::env::{EnvFile, EnvRef};
 use crate::record::{self, HEADER_LEN};
-use crate::sstable::sync_parent_dir;
 
 pub const MANIFEST_NAME: &str = "MANIFEST";
 const TMP_NAME: &str = "MANIFEST.tmp";
@@ -222,11 +221,12 @@ impl Version {
 }
 
 pub struct Manifest {
+    env: EnvRef,
     dir: PathBuf,
     // None once a write has failed: a partial record may be on disk, and any
     // edit appended after it would be unreadable, so the handle refuses
     // everything until the database is reopened
-    file: Option<File>,
+    file: Option<Box<dyn EnvFile>>,
     salt: u32,
     edits: usize,
     version: Version,
@@ -244,22 +244,22 @@ fn bad(path: &Path, why: impl std::fmt::Display) -> io::Error {
 
 impl Manifest {
     /// Opens the manifest in `dir`, or returns `None` if there isn't one.
-    pub fn open(dir: &Path) -> io::Result<Option<Manifest>> {
+    pub fn open(env: &EnvRef, dir: &Path) -> io::Result<Option<Manifest>> {
         let path = dir.join(MANIFEST_NAME);
-        let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        let mut file = match env.open_rw(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        let len = file.metadata()?.len();
+        let len = file.len()?;
         let mut header = [0u8; HEADER_LEN as usize];
         if len < HEADER_LEN {
             return Err(bad(&path, "shorter than its header"));
         }
-        (&file).read_exact(&mut header)?;
+        file.read_exact(&mut header)?;
         let salt = record::parse_header(&path, &header, MANIFEST_MAGIC)?;
 
-        let (records, torn_at) = record::read_log(&file, &path, salt, HEADER_LEN, len)?;
+        let (records, torn_at) = record::read_log(&mut file, &path, salt, HEADER_LEN, len)?;
         if records.is_empty() {
             // created whole with a snapshot, so this is damage, not a new db
             return Err(bad(&path, "no edits"));
@@ -275,8 +275,9 @@ impl Manifest {
         }
 
         Ok(Some(Manifest {
+            env: env.clone(),
             dir: dir.to_path_buf(),
-            file: Some(OpenOptions::new().append(true).open(&path)?),
+            file: Some(env.open_append(&path)?),
             salt,
             edits: records.len(),
             version,
@@ -285,8 +286,9 @@ impl Manifest {
     }
 
     /// Creates a manifest holding `version`, replacing any existing one.
-    pub fn create(dir: &Path, version: Version) -> io::Result<Manifest> {
+    pub fn create(env: &EnvRef, dir: &Path, version: Version) -> io::Result<Manifest> {
         let mut manifest = Manifest {
+            env: env.clone(),
             dir: dir.to_path_buf(),
             file: None,
             salt: 0,
@@ -320,9 +322,7 @@ impl Manifest {
     /// would land behind the garbage.
     pub fn repair_tail(&mut self) -> io::Result<()> {
         if let Some(pos) = self.torn_at {
-            let file = OpenOptions::new()
-                .write(true)
-                .open(self.dir.join(MANIFEST_NAME))?;
+            let file = self.env.open_rw(&self.dir.join(MANIFEST_NAME))?;
             file.set_len(pos)?;
             file.sync_all()?;
             self.torn_at = None;
@@ -379,7 +379,7 @@ impl Manifest {
     fn rewrite(&mut self) -> io::Result<()> {
         let path = self.dir.join(MANIFEST_NAME);
         let tmp = self.dir.join(TMP_NAME);
-        let salt = record::new_salt();
+        let salt = record::new_salt(&*self.env);
         let mut bytes = record::header(MANIFEST_MAGIC, salt).to_vec();
         record::encode(
             &mut bytes,
@@ -387,18 +387,18 @@ impl Manifest {
             EDIT_KEY,
             Some(&self.version.snapshot().encode()),
         );
-        let written = File::create(&tmp).and_then(|mut f| {
+        let written = self.env.create_truncate(&tmp).and_then(|mut f| {
             f.write_all(&bytes)?;
             f.sync_all()
         });
         if let Err(e) = written {
-            let _ = fs::remove_file(&tmp);
+            let _ = self.env.remove_file(&tmp);
             return Err(e);
         }
-        fs::rename(&tmp, &path)?;
+        self.env.rename(&tmp, &path)?;
         self.file = None;
-        sync_parent_dir(&path)?;
-        self.file = Some(OpenOptions::new().append(true).open(&path)?);
+        self.env.sync_dir(&path)?;
+        self.file = Some(self.env.open_append(&path)?);
         self.salt = salt;
         self.edits = 1;
         Ok(())
@@ -407,8 +407,8 @@ impl Manifest {
 
 /// Deletes a leftover temp manifest from a rewrite that crashed before its
 /// rename. The real MANIFEST was never touched, so the temp file is garbage.
-pub fn remove_tmp(dir: &Path) -> io::Result<bool> {
-    match fs::remove_file(dir.join(TMP_NAME)) {
+pub fn remove_tmp(env: &EnvRef, dir: &Path) -> io::Result<bool> {
+    match env.remove_file(&dir.join(TMP_NAME)) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
@@ -416,8 +416,11 @@ pub fn remove_tmp(dir: &Path) -> io::Result<bool> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use std::fs::{self, File, OpenOptions};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn temp_dir() -> PathBuf {
@@ -570,7 +573,7 @@ mod tests {
     #[test]
     fn an_open_reservation_survives_a_manifest_rewrite() {
         let dir = temp_dir();
-        let mut m = Manifest::create(&dir, version(&[1], 2)).unwrap();
+        let mut m = Manifest::create(&crate::env::std_env(), &dir, version(&[1], 2)).unwrap();
         m.append(&Edit {
             next: 4,
             rsv: Some((2, 4)),
@@ -579,7 +582,9 @@ mod tests {
         .unwrap();
         m.rewrite().unwrap();
         drop(m);
-        let mut m = Manifest::open(&dir).unwrap().unwrap();
+        let mut m = Manifest::open(&crate::env::std_env(), &dir)
+            .unwrap()
+            .unwrap();
         assert_eq!(m.version().reserved, Some((2, 4)));
         m.append(&Edit {
             add: vec![(2, 1)],
@@ -670,7 +675,7 @@ mod tests {
     #[test]
     fn appended_edits_survive_a_reopen_and_get_compacted_to_a_snapshot() {
         let dir = temp_dir();
-        let mut m = Manifest::create(&dir, Version::default()).unwrap();
+        let mut m = Manifest::create(&crate::env::std_env(), &dir, Version::default()).unwrap();
         m.append(&Edit {
             add: vec![(0, 0)],
             next: 1,
@@ -693,13 +698,17 @@ mod tests {
         .unwrap();
         drop(m);
 
-        let mut m = Manifest::open(&dir).unwrap().unwrap();
+        let mut m = Manifest::open(&crate::env::std_env(), &dir)
+            .unwrap()
+            .unwrap();
         assert_eq!(m.version(), &version(&[2], 3));
         m.compact_log().unwrap();
         assert_eq!(m.edits, 1, "rewritten as one snapshot");
         drop(m);
         // and an append after that rewrite lands in the new file
-        let mut m = Manifest::open(&dir).unwrap().unwrap();
+        let mut m = Manifest::open(&crate::env::std_env(), &dir)
+            .unwrap()
+            .unwrap();
         m.append(&Edit {
             add: vec![(3, 0)],
             next: 4,
@@ -708,7 +717,10 @@ mod tests {
         .unwrap();
         drop(m);
         assert_eq!(
-            Manifest::open(&dir).unwrap().unwrap().version(),
+            Manifest::open(&crate::env::std_env(), &dir)
+                .unwrap()
+                .unwrap()
+                .version(),
             &version(&[2, 3], 4)
         );
         fs::remove_dir_all(&dir).unwrap();
@@ -717,7 +729,9 @@ mod tests {
     #[test]
     fn missing_manifest_is_none() {
         let dir = temp_dir();
-        assert!(Manifest::open(&dir).unwrap().is_none());
+        assert!(Manifest::open(&crate::env::std_env(), &dir)
+            .unwrap()
+            .is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -730,7 +744,10 @@ mod tests {
         let header = record::header(MANIFEST_MAGIC, 5);
         for bytes in [vec![], header[..7].to_vec(), vec![0u8; 16], header.to_vec()] {
             fs::write(&path, &bytes).unwrap();
-            assert!(Manifest::open(&dir).is_err(), "{bytes:?}");
+            assert!(
+                Manifest::open(&crate::env::std_env(), &dir).is_err(),
+                "{bytes:?}"
+            );
             assert_eq!(fs::read(&path).unwrap(), bytes, "file must be left alone");
         }
         fs::remove_dir_all(&dir).unwrap();
@@ -742,7 +759,7 @@ mod tests {
         let mut bytes = record::header(MANIFEST_MAGIC, 5).to_vec();
         record::encode(&mut bytes, 5, EDIT_KEY, Some("add 1;next 2;lsn 0"));
         fs::write(dir.join(MANIFEST_NAME), &bytes).unwrap();
-        assert!(Manifest::open(&dir).is_err());
+        assert!(Manifest::open(&crate::env::std_env(), &dir).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -750,7 +767,7 @@ mod tests {
     #[test]
     fn torn_last_edit_is_dropped() {
         let dir = temp_dir();
-        let mut m = Manifest::create(&dir, version(&[0], 1)).unwrap();
+        let mut m = Manifest::create(&crate::env::std_env(), &dir, version(&[0], 1)).unwrap();
         m.append(&Edit {
             add: vec![(1, 0)],
             next: 2,
@@ -767,7 +784,9 @@ mod tests {
             .set_len(len - 2)
             .unwrap();
         let before = fs::read(&path).unwrap();
-        let mut m = Manifest::open(&dir).unwrap().unwrap();
+        let mut m = Manifest::open(&crate::env::std_env(), &dir)
+            .unwrap()
+            .unwrap();
         assert_eq!(m.version(), &version(&[0], 1));
         assert!(m.had_torn_tail());
         assert_eq!(
@@ -786,7 +805,9 @@ mod tests {
         m.repair_tail().unwrap();
         m.append(&edit).unwrap();
         drop(m);
-        let reopened = Manifest::open(&dir).unwrap().unwrap();
+        let reopened = Manifest::open(&crate::env::std_env(), &dir)
+            .unwrap()
+            .unwrap();
         assert_eq!(reopened.version(), &version(&[0, 1], 2));
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -794,9 +815,13 @@ mod tests {
     #[test]
     fn failed_write_poisons_the_handle() {
         let dir = temp_dir();
-        let mut m = Manifest::create(&dir, Version::default()).unwrap();
+        let mut m = Manifest::create(&crate::env::std_env(), &dir, Version::default()).unwrap();
         // swap in a read-only handle so the next write fails
-        m.file = Some(File::open(dir.join(MANIFEST_NAME)).unwrap());
+        m.file = Some(
+            crate::env::std_env()
+                .open_read(&dir.join(MANIFEST_NAME))
+                .unwrap(),
+        );
         assert!(m
             .append(&Edit {
                 add: vec![(0, 0)],
@@ -819,7 +844,7 @@ mod tests {
     #[test]
     fn runtime_rewrite_keeps_appending_to_the_new_file() {
         let dir = temp_dir();
-        let mut m = Manifest::create(&dir, Version::default()).unwrap();
+        let mut m = Manifest::create(&crate::env::std_env(), &dir, Version::default()).unwrap();
         for i in 0..(MAX_EDITS as u64 + 5) {
             m.append(&Edit {
                 add: vec![(i, 0)],
@@ -830,7 +855,11 @@ mod tests {
         }
         assert!(m.edits < 10, "rewritten during uptime, {} edits", m.edits);
         drop(m);
-        let v = Manifest::open(&dir).unwrap().unwrap().version().clone();
+        let v = Manifest::open(&crate::env::std_env(), &dir)
+            .unwrap()
+            .unwrap()
+            .version()
+            .clone();
         assert_eq!(v.live.len(), MAX_EDITS + 5);
         assert_eq!(v.next, MAX_EDITS as u64 + 5);
         fs::remove_dir_all(&dir).unwrap();

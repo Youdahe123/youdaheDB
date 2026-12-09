@@ -1,7 +1,8 @@
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::lsm::{LsmTree, Stats};
+use crate::env::EnvRef;
+use crate::lsm::{LsmTree, Options, Stats};
 
 /// A shared database: concurrent readers, one exclusive writer.
 ///
@@ -57,8 +58,15 @@ impl Engine {
     /// Exclusively opens a directory and replays its write-ahead log.
     /// The directory becomes available again when the last clone is dropped.
     pub fn open(dir: &str) -> io::Result<Self> {
+        Self::open_with_env(&crate::env::std_env(), dir)
+    }
+
+    /// Like [`Engine::open`], with every file, clock and randomness call
+    /// going through `env` instead of straight to the OS.
+    pub fn open_with_env(env: &EnvRef, dir: &str) -> io::Result<Self> {
+        let tree = LsmTree::open_with_env(env, dir, Options::default())?;
         Ok(Self {
-            inner: Arc::new(RwLock::new(LsmTree::open(dir)?)),
+            inner: Arc::new(RwLock::new(tree)),
             flush_lock: Arc::new(Mutex::new(())),
         })
     }
@@ -108,7 +116,9 @@ impl Engine {
     }
 
     fn read(&self) -> io::Result<RwLockReadGuard<'_, LsmTree>> {
+        // wall-clock lock wait for the contention benchmark, not engine logic
         #[cfg(test)]
+        #[allow(clippy::disallowed_methods)]
         let start = std::time::Instant::now();
         let result = self
             .inner
@@ -120,7 +130,9 @@ impl Engine {
     }
 
     fn write(&self) -> io::Result<RwLockWriteGuard<'_, LsmTree>> {
+        // wall-clock lock wait for the contention benchmark, not engine logic
         #[cfg(test)]
+        #[allow(clippy::disallowed_methods)]
         let start = std::time::Instant::now();
         let result = self
             .inner
@@ -261,7 +273,9 @@ impl Engine {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests;
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod benchmark;
