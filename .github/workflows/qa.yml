@@ -1,0 +1,90 @@
+name: QA
+
+# Fast checks beyond ci.yml that every PR must pass: the engine stays
+# dependency-free and unsafe-free, docs build clean, and each fuzz target runs
+# for a minute. The long runs are in qa-nightly.yml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  guards:
+    name: guards (no deps, no unsafe, docs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      # the engine is std-only: its normal dependency tree is itself alone
+      - name: No dependencies
+        run: |
+          deps=$(cargo tree -e normal --prefix none | sort -u)
+          echo "$deps"
+          if [ "$(echo "$deps" | wc -l)" -ne 1 ]; then
+            echo "::error::the engine gained a dependency; it must stay std-only"
+            exit 1
+          fi
+
+      # lib.rs forbids unsafe outside tests; this fails the build if any
+      # appears (and catches someone removing the attribute)
+      - name: No unsafe
+        run: |
+          grep -q 'forbid(unsafe_code)' src/lib.rs || { echo "::error::forbid(unsafe_code) was removed from src/lib.rs"; exit 1; }
+          cargo build --lib
+
+      - name: Docs build without warnings
+        run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  fuzz-smoke:
+    name: fuzz smoke (${{ matrix.target }}, 60 s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [open_damaged, ops_model]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Cache cargo-fuzz and fuzz builds
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/cargo-fuzz
+            ~/.cargo/registry
+            fuzz/target
+          key: fuzz-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: fuzz-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.toml') }}-
+
+      - name: Install cargo-fuzz
+        run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
+
+      - name: Fuzz
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=60 -rss_limit_mb=2048 -timeout=10
+
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/

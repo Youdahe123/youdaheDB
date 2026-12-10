@@ -12,3 +12,7 @@ rust-version = "1.89"
 [[bin]]
 name = "youdahedb-server"
 path = "src/bin/server.rs"
+
+# cargo-fuzz builds with --cfg fuzzing (checksums pass, see record::crc_matches)
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

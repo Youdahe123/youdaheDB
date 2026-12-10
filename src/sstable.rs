@@ -246,7 +246,7 @@ impl SSTable {
         } else {
             block_crc(index_bytes, filter_bytes, filter_offset, index_offset)
         };
-        if expected != crc {
+        if !record::crc_matches(crc, expected) {
             return Err(Corruption::error(path, index_offset, Damage::Checksum));
         }
         let filter = if v1 {

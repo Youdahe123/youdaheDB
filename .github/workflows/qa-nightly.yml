@@ -1,0 +1,109 @@
+name: QA nightly
+
+# The long runs: each fuzz target for 10 minutes on a corpus kept between
+# nights, and weekly mutation testing to find code the tests don't check.
+# A failed scheduled run emails the repository owner.
+
+on:
+  schedule:
+    - cron: '17 7 * * *'   # daily: fuzzing
+    - cron: '47 7 * * 0'   # Sundays: fuzzing and mutation testing
+  workflow_dispatch:
+    inputs:
+      mutants:
+        description: Run mutation testing too
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }}, 10 min)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [open_damaged, ops_model]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Cache cargo-fuzz and fuzz builds
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/cargo-fuzz
+            ~/.cargo/registry
+            fuzz/target
+          key: fuzz-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: fuzz-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.toml') }}-
+
+      # the corpus grows night over night; a fresh key each run saves it
+      - name: Restore corpus
+        uses: actions/cache@v6
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: corpus-${{ matrix.target }}-
+
+      - name: Install cargo-fuzz
+        run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
+
+      - name: Fuzz
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=600 -rss_limit_mb=2048 -timeout=10
+
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/
+
+  mutants:
+    name: mutation testing (shard ${{ matrix.shard }}/4)
+    if: github.event.schedule == '47 7 * * 0' || inputs.mutants
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Cache cargo-mutants
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: mutants-${{ runner.os }}
+
+      - name: Install cargo-mutants
+        run: command -v cargo-mutants || cargo install cargo-mutants --locked
+
+      # The on-disk formats and the tree, checked by the unit tests. A
+      # surviving mutant is a test gap, reported, not a failure.
+      - name: Mutate
+        run: >
+          cargo mutants --shard ${{ matrix.shard }}/4 --timeout 300 --no-shuffle
+          --file src/record.rs --file src/wal.rs --file src/sstable.rs
+          --file src/manifest.rs --file src/bloom.rs --file src/memtable.rs
+          -- --lib
+        continue-on-error: true
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: mutants.out/
