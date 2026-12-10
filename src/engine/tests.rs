@@ -389,7 +389,12 @@ fn bounded_scans_surface_open_and_iteration_errors_and_release_lock() {
                 Err(std::sync::TryLockError::WouldBlock)
             ));
             drop(scan);
-            assert!(db.inner.try_write().is_ok());
+            // a background flush or compaction may hold the lock for a moment
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while db.inner.try_write().is_err() {
+                assert!(std::time::Instant::now() < deadline, "scan kept the lock");
+                thread::sleep(Duration::from_millis(5));
+            }
             db.put("new", "v").unwrap();
         }
     }

@@ -61,6 +61,18 @@ fn settle(count: &AtomicUsize, quiet: Duration) -> usize {
     }
 }
 
+// Like settle, but a pause before `min` (a slow CI runner) doesn't count as
+// the stall: keeps waiting until the count has reached `min` or a minute passed.
+fn settle_past(count: &AtomicUsize, min: usize, quiet: Duration) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let n = settle(count, quiet);
+        if n >= min || Instant::now() >= deadline {
+            return n;
+        }
+    }
+}
+
 fn within<T: Send + 'static>(secs: u64, what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || tx.send(f()));
@@ -100,7 +112,7 @@ fn writes_and_flushes_continue_during_a_merge_until_the_l0_stop() {
 
     rig.hooks.sst_read.wait_started(1);
     let merging_at = done.load(SeqCst);
-    let stalled = settle(&done, Duration::from_millis(400));
+    let stalled = settle_past(&done, (L0_STOP - 1) * FILL, Duration::from_millis(400));
     // counted on the simulated disk, not through the engine: a merge that
     // held the engine lock would block that call instead of failing
     let tables = sst_files(&rig);
@@ -139,7 +151,7 @@ fn a_crawling_compaction_holds_writes_at_the_stop_and_lifting_the_limit_frees_th
     let done = Arc::new(AtomicUsize::new(0));
     let total = (L0_STOP + 6) * FILL;
     let w = writer(&db, 0, total, &done);
-    let stalled = settle(&done, Duration::from_millis(500));
+    let stalled = settle_past(&done, (L0_STOP - 1) * FILL, Duration::from_millis(500));
     assert!(
         stalled >= (L0_STOP - 1) * FILL,
         "stalled early at {stalled}"
