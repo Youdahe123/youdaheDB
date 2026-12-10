@@ -8,3 +8,7 @@ edition = "2021"
 rust-version = "1.89"
 
 [dependencies]
+
+# cargo-fuzz builds with --cfg fuzzing (checksums pass, see record::crc_matches)
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

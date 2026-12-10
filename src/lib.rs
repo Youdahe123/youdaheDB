@@ -1,4 +1,6 @@
 #![allow(non_snake_case)]
+// no unsafe in the engine (tests may use FFI to set up faults)
+#![cfg_attr(not(test), forbid(unsafe_code))]
 //! A persistent key-value engine that can be shared between threads.
 //!
 //! Open a data directory once, then clone [`Engine`] to share that instance.
