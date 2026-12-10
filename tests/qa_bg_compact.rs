@@ -298,6 +298,19 @@ impl Env for QaEnv {
     fn sleep(&self, d: Duration) {
         self.ctl.mem.sleep(d)
     }
+    fn listen(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvListener>> {
+        self.ctl.mem.listen(addr)
+    }
+    fn connect(
+        &self,
+        addr: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvStream>> {
+        self.ctl.mem.connect(addr, timeout)
+    }
 }
 
 struct Rig {

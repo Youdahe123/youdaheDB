@@ -13,8 +13,9 @@ Every message, in both directions, is one frame:
 - All integers are little-endian.
 - `len` counts every byte after itself, so it is at least 6.
 - `flags` is reserved and must be 0. A request with any flag set is answered `BAD_REQUEST`.
-- `id` is chosen by the client. The response to a request carries the same id. The server answers requests on a connection one at a time, in the order they arrived, so a client may send several before reading (pipelining) and match answers by id.
-- A frame longer than **4096 bytes** before the handshake, or **4 MiB + 64 KiB + 256** after it, is refused. So is one shorter than its header. The server answers `TOO_LARGE` or `BAD_FRAME` and closes, because it can no longer tell where the next frame starts.
+- `id` is chosen by the client. The response to a request carries the same id. The server answers requests on a connection one at a time, in the order they arrived, so a client may send several before reading (pipelining) and match answers by id. A client that keeps sending without reading will fill the socket buffers: the server's write deadline then passes and it closes the connection.
+- A request frame longer than **4096 bytes** before the handshake, or **4 MiB + 64 KiB + 256** after it, is refused. So is one shorter than its header. The server answers `TOO_LARGE` or `BAD_FRAME` and closes, because it can no longer tell where the next frame starts.
+- A response frame is at most **4 MiB + 128 KiB + 1 KiB** (`wire::MAX_RESPONSE_FRAME`): the largest SCAN page, one largest row plus a cursor as long as a largest key. Clients read responses with that cap.
 
 Inside a body:
 
@@ -34,7 +35,7 @@ A body with a field cut short, a string length past the end, invalid UTF-8, a pr
    - `capabilities: u32`, reserved, send 0
    - `mechanism: str`, how the client will authenticate
 2. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak. With no version in common it answers `UNSUPPORTED_VERSION` and closes.
-3. Any request before a Welcome is answered `HANDSHAKE_REQUIRED`, and the server closes.
+3. Any request before a Welcome is answered `HANDSHAKE_REQUIRED`, and the server closes. Every error during the handshake closes the connection, `BAD_REQUEST` included (a bad magic, a truncated Hello, flags set).
 
 Version 1 servers offer one mechanism, `NONE`. Asking for any other is answered `AUTH_FAILED`, and the server closes. Authentication (SCRAM-SHA-256) will arrive as a new mechanism and the reserved `AUTH` kind, with no change to framing.
 
@@ -70,9 +71,9 @@ PUT and DELETE are acknowledged once the write is durable: in the write-ahead lo
 
 ## Scanning
 
-SCAN returns live keys in `[start, end)` in key order. An absent `start` or `end` leaves that side unbounded. A response holds at most `min(limit, 1000)` rows, and stops early once its keys and values reach 4 MiB. It always holds at least one row if any remain, however large that row is. `limit` 0 is a bad request.
+SCAN returns live keys in `[start, end)` in key order. An absent `start` or `end` leaves that side unbounded. A response holds at most `min(limit, 1000)` rows. It also stops before a row that would take its rows past 4 MiB, counting each row as key + value + 8 bytes. It always holds at least one row if any remain, however large that row is. `limit` 0 is a bad request.
 
-When there may be more rows, ROWS carries `next`. Send the same SCAN again with `start = next` for the following page. `next` is present only when another row exists, so the last page never comes back empty.
+When there are more rows, ROWS carries `next`, an opaque cursor (today the last key plus a zero byte). Send the same SCAN again with `start = next` for the following page. `next` is present only when another row exists, so the last page never comes back empty.
 
 The server collects a page while holding the engine's read lock, and releases it before writing to the socket. Writers never wait on a slow reader. As a result, **pages are not a snapshot**: a write that lands between two pages may or may not appear in the later one.
 
@@ -81,14 +82,14 @@ The server collects a page while holding the engine's read lock, and releases it
 | code | name | server closes? | meaning |
 |---|---|---|---|
 | 1 | BAD_FRAME | yes | frame length shorter than its header |
-| 2 | BAD_REQUEST | no | malformed body, unknown kind, flags set |
+| 2 | BAD_REQUEST | no, except during the handshake | malformed body, unknown kind, flags set |
 | 3 | TOO_LARGE | for frames, yes | key, value or frame over the limits |
 | 4 | UNSUPPORTED_VERSION | yes | no version in common |
 | 5 | HANDSHAKE_REQUIRED | yes | a request before Hello |
 | 6 | AUTH_FAILED | yes | authentication failed or mechanism not offered |
 | 7 | ENGINE | no | the engine returned an error; `message` has it |
 | 8 | BUSY | on connect, or a request body over the memory budget | too many connections, or out of memory budget |
-| 9 | SHUTTING_DOWN | yes | the server is stopping |
+| 9 | SHUTTING_DOWN | yes | the server is stopping; sent to connections waiting between requests |
 
 A client must treat a code it doesn't know as a generic failure: new codes can arrive without a new version.
 
@@ -99,13 +100,19 @@ These are the defaults. Embedders set them in `ServerConfig`.
 | | default |
 |---|---|
 | connections | 256; one more is answered BUSY and closed |
-| memory for request bodies and SCAN pages, all connections together | 512 MiB; a request over it is answered BUSY |
+| memory for requests and responses, all connections together | 512 MiB; a request over it is answered BUSY |
 | handshake: connect to a complete Hello | 5 s |
 | idle between requests | 300 s |
 | rest of a frame once its first byte arrived | 10 s |
 | writing a whole response | 10 s |
 
+The memory budget charges a request body twice (its bytes and the strings decoded from them) from the moment its header arrives until its answer is sent, and a GET value or SCAN page twice (the response and its encoded frame) until it is sent. A SCAN reserves about 8.3 MiB while it collects its page, then keeps twice the page's size. A body that doesn't fit is answered BUSY and the connection closed, since its bytes were never read; a GET or SCAN that doesn't fit is answered BUSY and the connection stays open.
+
 Every deadline is absolute. A client that trickles one byte at a time is closed when the deadline passes, however steadily the bytes arrive.
+
+## Stopping
+
+When the server stops, it shuts the reading side of every connection. A connection waiting between requests is answered SHUTTING_DOWN and closed. One in the middle of a request finishes it and gets 1 s to send the answer, after which every connection is closed outright. The standalone binary has no clean stop yet: killing it is safe, because every acknowledged write is already in the fsynced log, and the next start replays it.
 
 ## Security
 

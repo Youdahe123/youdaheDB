@@ -988,8 +988,9 @@ impl Engine {
     /// no rows. Keys use Rust string ordering without Unicode normalization.
     /// Bounds are copied, so their inputs need not outlive the returned guard.
     /// The guard holds its read lock until dropped, even for an empty range.
-    /// Iteration streams from the beginning of each source rather than seeking;
-    /// errors below the lower bound can therefore also be returned.
+    /// Each table is read from the block that could hold `start`, and tables
+    /// outside the range aren't opened, so a scan costs the rows it returns
+    /// plus at most one block per table.
     ///
     /// ```no_run
     /// use youdaheDB::Engine;

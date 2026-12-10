@@ -351,6 +351,19 @@ impl Env for HookEnv {
     fn sleep(&self, d: Duration) {
         self.inner.sleep(d)
     }
+    fn listen(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvListener>> {
+        self.inner.listen(addr)
+    }
+    fn connect(
+        &self,
+        addr: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvStream>> {
+        self.inner.connect(addr, timeout)
+    }
 }
 
 pub struct Rig {

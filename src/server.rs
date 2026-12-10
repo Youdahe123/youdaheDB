@@ -23,8 +23,12 @@ use crate::engine::Engine;
 use crate::env::{EnvListener, EnvRef, EnvStream, EnvThread};
 use crate::wire::{
     self, kind, ErrorCode, Request, Response, WireError, HEADER_LEN, MAX_FRAME, MAX_HELLO_FRAME,
-    MAX_SCAN_BYTES, MAX_SCAN_ROWS, VERSION,
+    MAX_RESPONSE_FRAME, MAX_SCAN_BYTES, MAX_SCAN_ROWS, ROW_OVERHEAD, VERSION,
 };
+
+/// How long shutdown lets requests in progress send their answers before
+/// it closes every connection outright.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 /// Server settings. [`ServerConfig::default`] listens on 127.0.0.1:7878.
 #[derive(Clone, Debug)]
@@ -78,6 +82,7 @@ struct Shared {
     env: EnvRef,
     cfg: ServerConfig,
     stop: AtomicBool,
+    accept_exited: AtomicBool,
     conns: Mutex<Conns>,
     budget: Mutex<usize>,
 }
@@ -99,7 +104,8 @@ impl Server {
     /// Binds `cfg.listen` and starts accepting connections on a background
     /// thread. Port 0 picks a free port; [`Server::local_addr`] says which.
     pub fn start(engine: Engine, env: &EnvRef, cfg: ServerConfig) -> io::Result<Server> {
-        if !cfg.allow_remote && !cfg.listen.ip().is_loopback() {
+        // to_canonical: ::ffff:127.0.0.1 is loopback too
+        if !cfg.allow_remote && !cfg.listen.ip().to_canonical().is_loopback() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
@@ -118,6 +124,7 @@ impl Server {
             budget: Mutex::new(cfg.memory_budget),
             cfg,
             stop: AtomicBool::new(false),
+            accept_exited: AtomicBool::new(false),
             conns: Mutex::new(Conns::default()),
         });
         let s = shared.clone();
@@ -145,8 +152,16 @@ impl Server {
         let Some(accept) = lock(&self.accept).take() else {
             return;
         };
-        self.shared.stop.store(true, Ordering::SeqCst);
-        // accept() can't be interrupted: connect once to wake it
+        let shared = &self.shared;
+        let env = &shared.env;
+        shared.stop.store(true, Ordering::SeqCst);
+        // stop reading: an idle connection sees end-of-stream and is told
+        // SHUTTING_DOWN; one in the middle of a request still sends its answer
+        for stream in lock(&shared.conns).open.values() {
+            let _ = stream.shutdown_read();
+        }
+        // accept() can't be interrupted: connect to wake it, and again until
+        // it has exited, since one connect can fail (a full backlog)
         let wake = match self.addr.ip() {
             IpAddr::V4(ip) if ip.is_unspecified() => {
                 SocketAddr::from((Ipv4Addr::LOCALHOST, self.addr.port()))
@@ -156,15 +171,22 @@ impl Server {
             }
             _ => self.addr,
         };
-        let _ = self.shared.env.connect(wake, Duration::from_secs(1));
-        // wakes every connection blocked in a read; one in an engine call
-        // finishes it first and then fails to write or read
-        for stream in lock(&self.shared.conns).open.values() {
-            let _ = stream.shutdown();
+        while !shared.accept_exited.load(Ordering::SeqCst) {
+            let _ = env.connect(wake, Duration::from_millis(200));
+            env.sleep(Duration::from_millis(10));
         }
         let _ = accept.join();
-        // the accept thread is gone, so no thread is added after this
-        let threads = std::mem::take(&mut lock(&self.shared.conns).threads);
+        // the accept thread is gone, so no connection is added after this.
+        // Answers in progress get a grace period; then whatever is left (a
+        // client that never reads its answer, say) is cut off
+        let grace = env.now() + SHUTDOWN_GRACE;
+        while !lock(&shared.conns).open.is_empty() && env.now() < grace {
+            env.sleep(Duration::from_millis(10));
+        }
+        for stream in lock(&shared.conns).open.values() {
+            let _ = stream.shutdown();
+        }
+        let threads = std::mem::take(&mut lock(&shared.conns).threads);
         for (_, t) in threads {
             let _ = t.join();
         }
@@ -181,6 +203,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: Box<dyn EnvListener>) {
     loop {
         let accepted = listener.accept();
         if shared.stop.load(Ordering::SeqCst) {
+            shared.accept_exited.store(true, Ordering::SeqCst);
             return;
         }
         match accepted {
@@ -275,6 +298,16 @@ impl Shared {
     }
 }
 
+impl Reserved<'_> {
+    // keeps `n` bytes (if fewer than held) and returns the rest
+    fn shrink_to(&mut self, n: usize) {
+        if n < self.n {
+            *lock(self.budget) += self.n - n;
+            self.n = n;
+        }
+    }
+}
+
 impl Drop for Reserved<'_> {
     fn drop(&mut self) {
         *lock(self.budget) += self.n;
@@ -312,14 +345,24 @@ impl Conn {
         let deadline = self.env.now() + cfg.handshake_timeout;
         let mut first = [0u8; 1];
         self.read_by(&mut first, deadline)?;
-        let frame = match self.read_frame(first[0], MAX_HELLO_FRAME, deadline, shared)? {
-            Ok(f) => f,
-            Err(e) => return self.fatal(0, e),
-        };
+        let (frame, _reserved) =
+            match self.read_frame(first[0], MAX_HELLO_FRAME, deadline, shared)? {
+                Ok(f) => f,
+                Err(e) => return self.fatal(0, e),
+            };
         if frame.kind != kind::HELLO {
             return self.fatal(
                 frame.id,
                 WireError::new(ErrorCode::HANDSHAKE_REQUIRED, "send Hello first"),
+            );
+        }
+        if frame.flags != 0 {
+            return self.fatal(
+                frame.id,
+                WireError::new(
+                    ErrorCode::BAD_REQUEST,
+                    format!("flags {:#04x}: none are defined", frame.flags),
+                ),
             );
         }
         match Request::decode(frame.kind, &frame.body) {
@@ -369,27 +412,37 @@ impl Conn {
             }
             let idle = self.env.now() + cfg.idle_timeout;
             if self.read_by(&mut first, idle).is_err() {
-                return Err(Closed); // left, went idle too long, or shut down
+                // shutdown closed the reading side; the writing side is open
+                if shared.stop.load(Ordering::SeqCst) {
+                    return self.fatal(
+                        0,
+                        WireError::new(ErrorCode::SHUTTING_DOWN, "server stopping"),
+                    );
+                }
+                return Err(Closed); // left, or went idle too long
             }
             let deadline = self.env.now() + cfg.frame_timeout;
-            let frame = match self.read_frame(first[0], MAX_FRAME, deadline, shared)? {
-                Ok(f) => f,
-                // a bad length, or a body that didn't fit the budget and was
-                // never read: either way the stream is out of step
-                Err(e) => return self.fatal(0, e),
-            };
-            let response = if frame.flags != 0 {
-                error(WireError::new(
+            // the body's reservation is held until its answer is sent
+            let (frame, _request_bytes) =
+                match self.read_frame(first[0], MAX_FRAME, deadline, shared)? {
+                    Ok(f) => f,
+                    // a bad length, or a body that didn't fit the budget and was
+                    // never read: either way the stream is out of step
+                    Err(e) => return self.fatal(0, e),
+                };
+            let (response, _response_bytes) = if frame.flags != 0 {
+                let e = WireError::new(
                     ErrorCode::BAD_REQUEST,
                     format!("flags {:#04x}: none are defined", frame.flags),
-                ))
+                );
+                (error(e), None)
             } else {
                 match Request::decode(frame.kind, &frame.body) {
                     Ok(req) => {
                         drop(frame.body);
                         execute(shared, req)
                     }
-                    Err(e) => error(e),
+                    Err(e) => (error(e), None),
                 }
             };
             self.send(frame.id, &response, cfg.write_timeout)?;
@@ -399,13 +452,13 @@ impl Conn {
     // Reads the rest of a frame whose first byte is `first`. A frame whose
     // length is bad or whose body doesn't fit the budget comes back as a
     // WireError: the caller answers it and closes.
-    fn read_frame(
+    fn read_frame<'s>(
         &mut self,
         first: u8,
         max: u32,
         deadline: Duration,
-        shared: &Shared,
-    ) -> Result<Result<wire::Frame, WireError>, Closed> {
+        shared: &'s Shared,
+    ) -> Result<Result<(wire::Frame, Reserved<'s>), WireError>, Closed> {
         let mut len = [first, 0, 0, 0];
         self.read_by(&mut len[1..], deadline)?;
         let len = u32::from_le_bytes(len);
@@ -416,8 +469,9 @@ impl Conn {
         self.read_by(&mut header, deadline)?;
         let body_len = len as usize - HEADER_LEN;
         // reserved before the body is allocated, so a flood of large
-        // frames is refused, not buffered
-        let Some(_reserved) = shared.reserve(body_len) else {
+        // frames is refused, not buffered: twice the body, for the bytes
+        // and the strings decoded from them
+        let Some(reserved) = shared.reserve(2 * body_len) else {
             return Ok(Err(WireError::new(
                 ErrorCode::BUSY,
                 "server out of memory budget",
@@ -425,12 +479,13 @@ impl Conn {
         };
         let mut body = vec![0u8; body_len];
         self.read_by(&mut body, deadline)?;
-        Ok(Ok(wire::Frame {
+        let frame = wire::Frame {
             kind: header[0],
             flags: header[1],
             id: u32::from_le_bytes(header[2..6].try_into().unwrap()),
             body,
-        }))
+        };
+        Ok(Ok((frame, reserved)))
     }
 
     // Fills `buf` by `deadline`, however slowly the bytes arrive: the
@@ -503,60 +558,89 @@ fn engine_error(e: io::Error) -> Response {
     error(WireError::new(ErrorCode::ENGINE, e.to_string()))
 }
 
-fn execute(shared: &Shared, req: Request) -> Response {
+fn busy() -> Response {
+    error(WireError::new(
+        ErrorCode::BUSY,
+        "server out of memory budget",
+    ))
+}
+
+// Runs a request. A response that holds a value or rows comes with the
+// budget it is charged to, which the caller keeps until it has been sent:
+// twice its size, for the response and its encoded frame.
+fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
     let db = &shared.engine;
-    match req {
+    let response = match req {
         Request::Hello { .. } => error(WireError::new(
             ErrorCode::BAD_REQUEST,
             "Hello only opens a connection",
         )),
         Request::Ping => Response::Pong,
-        Request::Get { key } => db.get(&key).map_or_else(engine_error, Response::Value),
+        Request::Get { key } => match db.get(&key) {
+            Ok(Some(v)) => {
+                let Some(reserved) = shared.reserve(2 * (v.len() + 64)) else {
+                    return (busy(), None);
+                };
+                return (Response::Value(Some(v)), Some(reserved));
+            }
+            Ok(None) => Response::Value(None),
+            Err(e) => engine_error(e),
+        },
         Request::Put { key, value } => db
             .put(&key, &value)
             .map_or_else(engine_error, |()| Response::Ok),
         Request::Delete { key } => db.delete(&key).map_or_else(engine_error, |()| Response::Ok),
         Request::Scan { start, end, limit } => {
-            let Some(_reserved) = shared.reserve(MAX_SCAN_BYTES) else {
-                return error(WireError::new(
-                    ErrorCode::BUSY,
-                    "server out of memory budget",
-                ));
+            // while collecting: the page and the one row read past it
+            let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
+                return (busy(), None);
             };
-            scan_page(
+            let page = scan_page(
                 db,
                 start.as_deref(),
                 end.as_deref(),
                 limit.min(MAX_SCAN_ROWS),
-            )
-            .unwrap_or_else(engine_error)
+            );
+            return match page {
+                Ok((response, bytes)) => {
+                    reserved.shrink_to(2 * (bytes + 64));
+                    (response, Some(reserved))
+                }
+                Err(e) => (engine_error(e), None),
+            };
         }
-    }
+    };
+    (response, None)
 }
 
-// One page, collected under the read lock, which is released on return:
-// the caller writes to the socket with no lock held.
+// One page and its size in bytes, collected under the read lock, which is
+// released on return: the caller writes to the socket with no lock held.
 fn scan_page(
     db: &Engine,
     start: Option<&str>,
     end: Option<&str>,
     limit: u32,
-) -> io::Result<Response> {
+) -> io::Result<(Response, usize)> {
     let scan = db.scan_range(start, end)?;
     let mut rows: Vec<(String, String)> = Vec::new();
     let mut bytes = 0;
     let mut next = None;
     for entry in scan.iter()? {
         let (k, v) = entry?;
-        // full page: there is at least one more row, starting just after
-        // the last one returned
-        if rows.len() as u32 == limit || bytes >= MAX_SCAN_BYTES {
+        let size = k.len() + v.len() + ROW_OVERHEAD;
+        // Full page: another row exists, so the client gets a cursor just
+        // past the last one returned. A row that would take the page past
+        // MAX_SCAN_BYTES starts the next page, unless this one is empty: a
+        // page always holds a row, and one row fits MAX_RESPONSE_FRAME.
+        if rows.len() as u32 == limit || (!rows.is_empty() && bytes + size > MAX_SCAN_BYTES) {
             let (last, _) = rows.last().expect("a full page holds a row");
-            next = Some(format!("{last}\0"));
+            let cursor = format!("{last}\0");
+            bytes += cursor.len();
+            next = Some(cursor);
             break;
         }
-        bytes += k.len() + v.len();
+        bytes += size;
         rows.push((k, v));
     }
-    Ok(Response::Rows { rows, next })
+    Ok((Response::Rows { rows, next }, bytes))
 }

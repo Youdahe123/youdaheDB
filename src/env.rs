@@ -49,9 +49,13 @@ pub trait EnvStream: Read + Write + Send {
     /// out fails with `WouldBlock` or `TimedOut`, depending on the platform.
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-    /// Shuts both directions. Wakes a read blocked on any handle to this
-    /// stream, which is how a server stops its connections.
+    /// Shuts both directions. Wakes a read or write blocked on any handle
+    /// to this stream.
     fn shutdown(&self) -> io::Result<()>;
+    /// Shuts only the reading side: a blocked read returns end-of-stream,
+    /// and the stream can still write. A server stopping uses it so a
+    /// request in progress can still send its answer.
+    fn shutdown_read(&self) -> io::Result<()>;
     /// Another handle to the same stream.
     fn try_clone(&self) -> io::Result<Box<dyn EnvStream>>;
     fn peer_addr(&self) -> io::Result<SocketAddr>;
@@ -65,7 +69,7 @@ pub trait EnvListener: Send + Sync {
     fn local_addr(&self) -> io::Result<SocketAddr>;
 }
 
-fn no_network() -> io::Error {
+pub(crate) fn no_network() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
         "this environment has no network (the simulator's comes with #29)",
@@ -103,17 +107,12 @@ pub trait Env: Send + Sync + 'static {
     /// Pauses the calling thread (#17's rate limiter). A simulated
     /// environment advances its clock instead of waiting.
     fn sleep(&self, d: Duration);
-    /// Binds a listening socket (#19). Environments without a network,
-    /// such as [`mem::MemEnv`] for now, return `Unsupported`.
-    fn listen(&self, addr: SocketAddr) -> io::Result<Box<dyn EnvListener>> {
-        let _ = addr;
-        Err(no_network())
-    }
+    /// Binds a listening socket (#19). Required, so a wrapping environment
+    /// can't silently lose the network; one without a network, such as
+    /// [`mem::MemEnv`] for now, returns `Unsupported`.
+    fn listen(&self, addr: SocketAddr) -> io::Result<Box<dyn EnvListener>>;
     /// Connects to `addr`, giving up after `timeout`.
-    fn connect(&self, addr: SocketAddr, timeout: Duration) -> io::Result<Box<dyn EnvStream>> {
-        let _ = (addr, timeout);
-        Err(no_network())
-    }
+    fn connect(&self, addr: SocketAddr, timeout: Duration) -> io::Result<Box<dyn EnvStream>>;
 }
 
 struct StdThread(std::thread::JoinHandle<()>);
@@ -229,7 +228,20 @@ impl EnvStream for StdStream {
     }
     fn shutdown(&self) -> io::Result<()> {
         match self.0.shutdown(Shutdown::Both) {
-            // already closed by the peer: nothing left to wake
+            // macOS refuses Both once the reading side is shut (after
+            // shutdown_read), but still shuts the writing side alone, which
+            // is what wakes a blocked write; or the peer has already gone
+            Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                match self.0.shutdown(Shutdown::Write) {
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+                    r => r,
+                }
+            }
+            r => r,
+        }
+    }
+    fn shutdown_read(&self) -> io::Result<()> {
+        match self.0.shutdown(Shutdown::Read) {
             Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
             r => r,
         }

@@ -26,12 +26,19 @@ pub const MAX_HELLO_FRAME: u32 = 4096;
 /// Largest frame accepted after it: a largest value, a largest key and
 /// their headers, with room to spare.
 pub const MAX_FRAME: u32 = (crate::record::MAX_VALUE_LEN + crate::record::MAX_KEY_LEN + 256) as u32;
+/// Largest frame a server sends: a SCAN page holding one largest row (key
+/// and value) plus its `next` cursor (another largest key), with headers.
+/// Clients read responses with this cap.
+pub const MAX_RESPONSE_FRAME: u32 =
+    (crate::record::MAX_VALUE_LEN + 2 * crate::record::MAX_KEY_LEN + 1024) as u32;
 /// Most rows one SCAN response carries.
 pub const MAX_SCAN_ROWS: u32 = 1000;
-/// A SCAN page stops growing once its keys and values reach this many
-/// bytes. It always holds at least one row, so a larger one still fits in
-/// `MAX_FRAME`.
+/// A SCAN page's rows, counted as key + value + [`ROW_OVERHEAD`] each, stay
+/// within this many bytes, except that a page always holds at least one
+/// row: a single largest row still fits in [`MAX_RESPONSE_FRAME`].
 pub const MAX_SCAN_BYTES: usize = 4 << 20;
+/// Bytes a row adds to a ROWS body beyond its key and value: two lengths.
+pub const ROW_OVERHEAD: usize = 8;
 /// Largest key and value, the engine's own limits.
 pub const MAX_KEY_LEN: usize = crate::record::MAX_KEY_LEN;
 pub const MAX_VALUE_LEN: usize = crate::record::MAX_VALUE_LEN;
@@ -618,7 +625,14 @@ mod tests {
             Request::decode(f.kind, &f.body).unwrap_err().code,
             ErrorCode::TOO_LARGE
         );
-        // the largest legal put fits in a frame
+        // the largest legal put fits in a request frame, and the largest
+        // page (one largest row plus a largest cursor) in a response frame
+        let page = Response::Rows {
+            rows: vec![("k".repeat(MAX_KEY_LEN), "v".repeat(MAX_VALUE_LEN))],
+            next: Some("n".repeat(MAX_KEY_LEN + 1)),
+        }
+        .encode(0);
+        assert!(page.len() - 4 <= MAX_RESPONSE_FRAME as usize);
         let frame = Request::Put {
             key: "k".repeat(MAX_KEY_LEN),
             value: "v".repeat(MAX_VALUE_LEN),

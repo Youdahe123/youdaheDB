@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use youdaheDB::env::{std_env, EnvRef, EnvStream};
 use youdaheDB::server::{Server, ServerConfig};
-use youdaheDB::wire::{self, kind, ErrorCode, Request, Response, MAX_FRAME};
+use youdaheDB::wire::{self, kind, ErrorCode, Request, Response, MAX_FRAME, MAX_RESPONSE_FRAME};
 use youdaheDB::Engine;
 
 struct TestDir(PathBuf);
@@ -92,7 +92,7 @@ impl Client {
     }
 
     fn recv(&mut self) -> io::Result<(u32, Response)> {
-        let f = wire::read_frame(&mut self.stream, MAX_FRAME)?;
+        let f = wire::read_frame(&mut self.stream, MAX_RESPONSE_FRAME)?;
         Ok((f.id, Response::decode(f.kind, &f.body)?))
     }
 
@@ -510,7 +510,9 @@ fn shutdown_closes_idle_clients_and_joins_every_thread() {
         t.elapsed()
     );
     assert_eq!(server.connections(), 0);
+    // idle clients are told why before the connection closes
     for c in &mut clients {
+        assert_eq!(code(c.recv().unwrap().1), ErrorCode::SHUTTING_DOWN);
         assert!(c.closed());
     }
     // the engine is still the caller's, and has the write

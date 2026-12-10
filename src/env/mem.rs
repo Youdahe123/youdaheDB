@@ -442,6 +442,19 @@ impl Env for MemEnv {
         std::thread::yield_now();
     }
 
+    // no simulated network yet (#29): the server can't run on MemEnv
+    fn listen(&self, _addr: std::net::SocketAddr) -> io::Result<Box<dyn super::EnvListener>> {
+        Err(super::no_network())
+    }
+
+    fn connect(
+        &self,
+        _addr: std::net::SocketAddr,
+        _timeout: Duration,
+    ) -> io::Result<Box<dyn super::EnvStream>> {
+        Err(super::no_network())
+    }
+
     // Real threads for now (deterministic scheduling is #29), each tagged with
     // the current crash epoch so a crash fences it off.
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
@@ -846,6 +859,19 @@ mod tests {
         }
         fn sleep(&self, d: Duration) {
             self.0.mem.sleep(d)
+        }
+        fn listen(
+            &self,
+            addr: std::net::SocketAddr,
+        ) -> std::io::Result<Box<dyn crate::env::EnvListener>> {
+            self.0.mem.listen(addr)
+        }
+        fn connect(
+            &self,
+            addr: std::net::SocketAddr,
+            timeout: Duration,
+        ) -> std::io::Result<Box<dyn crate::env::EnvStream>> {
+            self.0.mem.connect(addr, timeout)
         }
     }
 

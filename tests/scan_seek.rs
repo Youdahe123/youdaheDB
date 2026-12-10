@@ -134,6 +134,19 @@ impl Env for CountingEnv {
     fn sleep(&self, d: Duration) {
         self.mem.sleep(d)
     }
+    fn listen(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvListener>> {
+        self.mem.listen(addr)
+    }
+    fn connect(
+        &self,
+        addr: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvStream>> {
+        self.mem.connect(addr, timeout)
+    }
 }
 
 #[test]
