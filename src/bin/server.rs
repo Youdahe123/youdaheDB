@@ -41,6 +41,13 @@ fn fail(message: &str) -> ! {
     std::process::exit(2);
 }
 
+// 1, not 2: the configuration was fine, the machine wasn't (a supervisor
+// may retry this; a config error it shouldn't)
+fn fail_io(message: &str) -> ! {
+    eprintln!("youdahedb-server: {message}");
+    std::process::exit(1);
+}
+
 fn usage_fail(message: &str) -> ! {
     eprintln!("youdahedb-server: {message}\n{USAGE}");
     std::process::exit(2);
@@ -68,7 +75,11 @@ fn read_config(path: &str) -> Config {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    if args.iter().any(|a| a == "-h" || a == "--help")
+        && !args
+            .iter()
+            .any(|a| a == "--config" || FLAGS.iter().any(|(f, _)| f == a))
+    {
         println!(
             "{USAGE}\n\nFlags override the config file. Every setting, with its default \
              (the config file's [section] key = value):\n\n{}",
@@ -87,7 +98,7 @@ fn main() {
             // `--dir --print-config` is a missing value, not a directory
             // named "--print-config"
             match it.next() {
-                Some(v) if !v.starts_with("--") => v.clone(),
+                Some(v) if !v.starts_with('-') => v.clone(),
                 _ => usage_fail(&format!("{name} needs a value")),
             }
         };
@@ -126,9 +137,9 @@ fn main() {
 
     let dir = cfg.storage.dir.clone();
     let engine = Engine::open_with_config(&std_env(), &cfg)
-        .unwrap_or_else(|e| fail(&format!("can't open {dir}: {e}")));
+        .unwrap_or_else(|e| fail_io(&format!("can't open {dir}: {e}")));
     let server =
-        Server::start(engine, &std_env(), server_cfg).unwrap_or_else(|e| fail(&e.to_string()));
+        Server::start(engine, &std_env(), server_cfg).unwrap_or_else(|e| fail_io(&e.to_string()));
     println!("youdahedb-server: serving {dir} on {}", server.local_addr());
     if !is_loopback_addr(&server.local_addr()) {
         eprintln!(

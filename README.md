@@ -149,7 +149,7 @@ A bad setting stops startup with the line it came from, before the data director
 youdahedb-server: db.toml:5: compaction.l0_stop = 4: must be greater than compaction.l0_trigger (8)
 ```
 
-Every key, its default and its range are in [docs/config.md](docs/config.md).
+Exit status 2 means a configuration or usage error; 1 means the data directory couldn't be opened or the port bound. `--listen` takes an IP address or `localhost:PORT` and no longer looks up other host names. Every key, its default and its range are in [docs/config.md](docs/config.md).
 
 ---
 

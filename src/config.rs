@@ -574,6 +574,15 @@ impl Config {
         if s.dir.is_empty() {
             fail("storage.dir", "must not be empty".into())?;
         }
+        // the file can't hold them, so --print-config couldn't print them
+        for (name, v) in [
+            ("storage.dir", &s.dir),
+            ("server.listen", &self.server.listen),
+        ] {
+            if v.chars().any(|c| c.is_control() && c != '\t' && c != '\n') {
+                fail(name, "must not contain control characters".into())?;
+            }
+        }
         range(
             "storage.memtable_size",
             s.memtable_size,
@@ -585,6 +594,12 @@ impl Config {
         let c = &self.compaction;
         range("compaction.l0_trigger", c.l0_trigger, 2, 64, num)?;
         if c.l0_stop <= c.l0_trigger {
+            if self.blame_second("compaction.l0_stop", "compaction.l0_trigger") {
+                fail(
+                    "compaction.l0_trigger",
+                    format!("must be less than compaction.l0_stop ({})", c.l0_stop),
+                )?;
+            }
             fail(
                 "compaction.l0_stop",
                 format!(
@@ -604,6 +619,15 @@ impl Config {
         )?;
         range("compaction.table_target", c.table_target, 64 * KIB, TIB, sz)?;
         if c.table_target > c.level_base {
+            if self.blame_second("compaction.table_target", "compaction.level_base") {
+                fail(
+                    "compaction.level_base",
+                    format!(
+                        "must not be smaller than compaction.table_target ({})",
+                        sz(c.table_target)
+                    ),
+                )?;
+            }
             fail(
                 "compaction.table_target",
                 format!(
@@ -667,8 +691,20 @@ impl Config {
                     "must be between 1s and 24h".into(),
                 )?;
             }
+            if d.subsec_nanos() % 1_000_000 != 0 {
+                fail(
+                    &format!("server.{name}"),
+                    "must be a whole number of milliseconds".into(),
+                )?;
+            }
         }
         Ok(())
+    }
+
+    // Of two keys that conflict, report the one that was set: true when
+    // `first` came from the defaults and `second` didn't.
+    fn blame_second(&self, first: &str, second: &str) -> bool {
+        !self.origins.0.contains_key(first) && self.origins.0.contains_key(second)
     }
 
     /// The engine's settings. Only meaningful once [`Config::validate`]
