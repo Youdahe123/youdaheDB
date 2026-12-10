@@ -134,6 +134,23 @@ It speaks a small binary protocol, documented in [docs/protocol.md](docs/protoco
 
 There is no authentication or encryption yet, so the server only listens on loopback unless started with `--allow-plaintext-remote`.
 
+### Configuration
+
+Every setting has a default, so no config file is needed ([#22](https://github.com/Youdahe123/youdaheDB/issues/22)). To change one, put it in a file or pass a flag; a flag beats the file:
+
+```
+$ youdahedb-server --config db.toml --memtable-size 16MiB
+$ youdahedb-server --config db.toml --print-config   # the effective settings, as a config file
+```
+
+A bad setting stops startup with the line it came from, before the data directory is opened:
+
+```
+youdahedb-server: db.toml:5: compaction.l0_stop = 4: must be greater than compaction.l0_trigger (8)
+```
+
+Every key, its default and its range are in [docs/config.md](docs/config.md).
+
 ---
 
 ## Sharing the engine between threads
@@ -583,6 +600,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Background flush — no write does flush I/O; memory bounded at two memtables | ✅ built | [#16](https://github.com/Youdahe123/youdaheDB/issues/16) |
 | Background compaction — merges without the engine lock, rate limit, L0 stop | ✅ built | [#17](https://github.com/Youdahe123/youdaheDB/issues/17) |
 | TCP server — versioned binary protocol, paged scans, deadlines, loopback-only until auth | ✅ built | [#19](https://github.com/Youdahe123/youdaheDB/issues/19) |
+| Configuration — TOML file + flags, validated at startup, `--print-config` | ✅ built | [#22](https://github.com/Youdahe123/youdaheDB/issues/22) |
 | Configuration, client library, CLI, authentication | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 

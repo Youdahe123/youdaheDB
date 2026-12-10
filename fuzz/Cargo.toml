@@ -30,3 +30,10 @@ path = "fuzz_targets/ops_model.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "parse_config"
+path = "fuzz_targets/parse_config.rs"
+test = false
+doc = false
+bench = false
