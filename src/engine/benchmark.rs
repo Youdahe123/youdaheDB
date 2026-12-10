@@ -234,6 +234,9 @@ fn compaction_latency_benchmark() {
                     let t = Instant::now();
                     db.get(&key).unwrap();
                     lat.push(t.elapsed().as_nanos());
+                    // a paced client (1,000 gets/s), not a spinning one that
+                    // keeps the read lock busy and starves the writers
+                    std::thread::sleep(Duration::from_millis(1));
                 }
                 lat
             })
