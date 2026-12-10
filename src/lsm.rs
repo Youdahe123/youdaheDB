@@ -173,8 +173,9 @@ impl CompactionJob {
             sources.push(Box::new(table.iter_entries()?));
         }
         let keep = self.keep_tombstones;
+        // charged before tombstones are dropped, so a merge over a mass delete
+        // is still rate-limited and still sees a cancel
         let mut merged = MergeIter::new(sources)
-            .filter(|e| keep || !matches!(e, Ok((_, None))))
             .map(|e| {
                 let (k, v) = e?;
                 // record framing is 8 bytes (two lengths) per entry
@@ -182,6 +183,7 @@ impl CompactionJob {
                 charge(bytes as u64)?;
                 Ok((k, v))
             })
+            .filter(|e| keep || !matches!(e, Ok((_, None))))
             .peekable();
         let mut outputs: Vec<Table> = Vec::new();
         while merged.peek().is_some() {
@@ -985,6 +987,11 @@ impl LsmTree {
         !self.compaction_paused && self.pick().is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn l0_len(&self) -> usize {
+        self.levels[0].len()
+    }
+
     /// L0 is at the stop trigger and compaction could still drain it.
     pub(crate) fn l0_stopped(&self) -> bool {
         !self.compaction_paused && self.levels[0].len() >= self.opts.l0_stop
@@ -1176,13 +1183,23 @@ impl LsmTree {
             }
         }
         let old_ids: Vec<u64> = job.inputs.iter().map(|&(_, id)| id).collect();
-        self.manifest.append(&Edit {
+        let was_poisoned = self.manifest.is_poisoned();
+        let appended = self.manifest.append(&Edit {
             add: outputs.iter().map(|t| (t.id, job.out)).collect(),
             del: old_ids.clone(),
             next: self.next_id,
             log: None,
             rsv: None,
-        })?;
+        });
+        if let Err(e) = appended {
+            // The append got as far as writing (the handle is now poisoned):
+            // its record may be on disk, and reopen may list these outputs.
+            // Keep them; reopen adopts them if listed and sweeps them if not.
+            if !was_poisoned && self.manifest.is_poisoned() {
+                job.committed = true;
+            }
+            return Err(e);
+        }
         job.committed = true;
         self.stats.compactions += 1;
         self.stats.compaction_bytes += outputs.iter().map(|t| t.sst.file_len()).sum::<u64>();

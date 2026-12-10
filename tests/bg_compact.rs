@@ -293,3 +293,26 @@ fn many_writers_through_flushes_and_compactions_never_fail_a_write() {
     let db = rig.open();
     check_all(&db, 8 * per);
 }
+
+// A compaction commit whose MANIFEST append fails after writing (fsync
+// failed) must keep its outputs: the record may be on disk, and reopen then
+// lists them. Deleting them would leave a database that can't open.
+#[test]
+fn a_compaction_commit_that_fails_after_writing_keeps_its_outputs() {
+    let rig = Rig::new(1708);
+    let db = rig.open();
+    rig.hooks.sst_read.hold(true);
+    let n = L0_TRIGGER * FILL + 4;
+    for i in 0..n {
+        db.put(&key(i), &value(i)).unwrap();
+    }
+    rig.hooks.sst_read.wait_started(1);
+    rig.hooks.manifest_sync_fail.store(true, SeqCst);
+    rig.hooks.sst_read.hold(false);
+    db.wait_for_background();
+    rig.hooks.manifest_sync_fail.store(false, SeqCst);
+    assert_eq!(db.stats().unwrap().compactions, 0, "the commit didn't fail");
+    drop(db);
+    let db = Engine::open_with_env(&rig.env, DIR).expect("reopen after a failed commit");
+    check_all(&db, n);
+}

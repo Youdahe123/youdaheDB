@@ -177,3 +177,123 @@ fn contention_benchmark() {
         }
     }
 }
+
+// #17: foreground latency while compaction runs. 8 writers put 1 KiB values
+// (enough for L1->L2 compactions) while a reader gets keys already written,
+// with compaction off (L0 just grows), unlimited, and rate-limited.
+//   cargo test --release --lib compaction_latency_benchmark -- --ignored --nocapture
+// BENCH_PUTS sets puts per writer (default 10000).
+#[test]
+#[ignore = "run in release mode with --ignored --nocapture"]
+fn compaction_latency_benchmark() {
+    use crate::lsm::Options;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let per = setting("BENCH_PUTS", 10_000);
+    let writers = 8;
+    let arms: [(&str, Option<Options>, u64); 4] = [
+        (
+            "compaction off",
+            Some(Options {
+                l0_trigger: usize::MAX,
+                l0_stop: usize::MAX,
+                ..Options::default()
+            }),
+            0,
+        ),
+        ("unlimited", None, 0),
+        ("32 MiB/s", None, 32 << 20),
+        ("4 MiB/s", None, 4 << 20),
+    ];
+    for (name, opts, rate) in arms {
+        let dir = TestDir::new();
+        let env = crate::env::std_env();
+        let db = Engine::open_with_options(&env, dir.0.to_str().unwrap(), opts.unwrap_or_default())
+            .unwrap();
+        db.set_compaction_rate(rate);
+        let value = "v".repeat(1024);
+        let written = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let start = Instant::now();
+        let reader = {
+            let (db, written, done) = (db.clone(), written.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut lat = Vec::new();
+                let mut x: u64 = 7;
+                while !done.load(Ordering::Relaxed) {
+                    let n = written.load(Ordering::Relaxed);
+                    if n == 0 {
+                        std::thread::yield_now();
+                        continue;
+                    }
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    let i = (x % n as u64) as usize;
+                    let key = format!("w{}-{:06}", i % writers, i / writers);
+                    let t = Instant::now();
+                    db.get(&key).unwrap();
+                    lat.push(t.elapsed().as_nanos());
+                }
+                lat
+            })
+        };
+        // deepest L0 seen: a throttled arm can look fast by leaving its
+        // compaction debt in L0, which reads then pay for
+        let l0_max = {
+            let (db, done) = (db.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut max = 0;
+                while !done.load(Ordering::Relaxed) {
+                    max = max.max(db.read().unwrap().l0_len());
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                max
+            })
+        };
+        let puts: Vec<_> = (0..writers)
+            .map(|w| {
+                let (db, value, written) = (db.clone(), value.clone(), written.clone());
+                std::thread::spawn(move || {
+                    let mut lat = Vec::with_capacity(per);
+                    for i in 0..per {
+                        let t = Instant::now();
+                        db.put(&format!("w{w}-{i:06}"), &value).unwrap();
+                        lat.push(t.elapsed().as_nanos());
+                        written.fetch_add(1, Ordering::Relaxed);
+                    }
+                    lat
+                })
+            })
+            .collect();
+        let mut put_lat: Vec<u128> = puts.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        let wall = start.elapsed().as_secs_f64();
+        done.store(true, Ordering::Relaxed);
+        let mut get_lat = reader.join().unwrap();
+        let l0_max = l0_max.join().unwrap();
+        db.wait_for_background();
+        let stats = db.stats().unwrap();
+        let line = |what: &str, lat: &mut Vec<u128>| {
+            lat.sort_unstable();
+            let p = |q: f64| lat[((lat.len() - 1) as f64 * q) as usize] as f64 / 1e6;
+            format!(
+                "{what} p50 {:.2}ms p99 {:.2}ms p99.9 {:.1}ms max {:.0}ms",
+                p(0.5),
+                p(0.99),
+                p(0.999),
+                *lat.last().unwrap() as f64 / 1e6
+            )
+        };
+        println!(
+            "RESULT {name}: {:.0} puts/s | {} | {} | {} gets | {} compactions, {:.0} MB compacted, {:.1} MB/s over the run, {} tables, L0 max {l0_max}",
+            (writers * per) as f64 / wall,
+            line("put", &mut put_lat),
+            line("get", &mut get_lat),
+            get_lat.len(),
+            stats.compactions,
+            stats.compaction_bytes as f64 / 1e6,
+            stats.compaction_bytes as f64 / 1e6 / wall,
+            db.sstable_count().unwrap(),
+        );
+    }
+}

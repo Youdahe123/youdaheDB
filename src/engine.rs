@@ -390,10 +390,20 @@ impl<'a> Parts<'a> {
             };
             let yielding = || self.comp.yielding();
             let mut bucket = Bucket::new(&env, &self.comp.rate, &yielding);
-            let written = job.write(&mut |bytes| bucket.charge(bytes));
-            let finished = self
-                .write_lock()
-                .and_then(|mut db| db.finish_compaction(job, written));
+            let finished = match job.write(&mut |bytes| bucket.charge(bytes)) {
+                // a cancelled or failed merge deletes its outputs without the
+                // write lock; the lock is taken only to pause on a failure
+                Err(e) => {
+                    drop(job);
+                    if e.kind() != io::ErrorKind::Interrupted {
+                        self.write_lock()?.pause_compaction();
+                    }
+                    Err(e)
+                }
+                Ok(outputs) => self
+                    .write_lock()
+                    .and_then(|mut db| db.finish_compaction(job, Ok(outputs))),
+            };
             self.comp.bg.bump();
             match finished {
                 Ok(old) => unlink_inputs(&env, &dir, &old),
@@ -514,7 +524,9 @@ fn compact_thread(parts: Parts<'_>) {
             |p| p.compact_round(),
             |db, _| db.pause_compaction(),
         );
-        let again = !parts.comp.stop.load(Ordering::Relaxed)
+        // not while giving way: a waiting compact() asks again when it's done,
+        // and re-asking now would only spin against it for the lock
+        let again = !parts.comp.yielding()
             && parts
                 .read()
                 .map(|db| db.wants_compaction())
@@ -663,7 +675,13 @@ impl Engine {
     /// Like [`Engine::open`], with every file, clock and randomness call
     /// going through `env` instead of straight to the OS.
     pub fn open_with_env(env: &EnvRef, dir: &str) -> io::Result<Self> {
-        let tree = LsmTree::open_with_env(env, dir, Options::default())?;
+        Self::open_with_options(env, dir, Options::default())
+    }
+
+    // compaction settings other than the defaults: in-crate tests and the
+    // #17 benchmark (no public tuning API yet)
+    pub(crate) fn open_with_options(env: &EnvRef, dir: &str, opts: Options) -> io::Result<Self> {
+        let tree = LsmTree::open_with_env(env, dir, opts)?;
         // levels may already be over target from before; asked only then,
         // so an idle open never queues for the write lock
         let behind = tree.wants_compaction();
@@ -1009,9 +1027,10 @@ impl Engine {
         let result = (|| {
             let step = self.write_lock()?.begin_compaction(true)?;
             if let Some(Compaction::Merge(job)) = step {
-                let written = job.write(&mut |_| Ok(()));
+                // a failed merge deletes its outputs without the write lock
+                let outputs = job.write(&mut |_| Ok(()))?;
                 let mut db = self.write_lock()?;
-                let old = db.finish_compaction(job, written)?;
+                let old = db.finish_compaction(job, Ok(outputs))?;
                 let (env, dir) = db.env_and_dir();
                 drop(db);
                 unlink_inputs(&env, &dir, &old);
