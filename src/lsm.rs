@@ -126,10 +126,119 @@ impl FlushJob {
     }
 }
 
+/// Automatic compaction runs at most this many jobs per round, a guard
+/// against a picker bug spinning forever.
+pub(crate) const COMPACTION_JOBS_PER_RUN: usize = 16;
+
+/// What `begin_compaction` started.
+pub(crate) enum Compaction {
+    /// a trivial move, already committed
+    Moved,
+    /// a merge to run with `write`, then `finish_compaction`
+    Merge(CompactionJob),
+}
+
+/// A compaction between `begin_compaction` and `finish_compaction` (#17).
+/// Its merge runs without the engine's lock: it holds its inputs, and the
+/// output ids are reserved. Dropped uncommitted (failed, cancelled, a
+/// panic), it deletes every output it may have started.
+pub(crate) struct CompactionJob {
+    inputs: Vec<(usize, u64)>,
+    picked: Vec<Arc<SSTable>>,
+    out: u8,
+    lo_id: u64,
+    hi_id: u64,
+    keep_tombstones: bool,
+    target: u64,
+    manual: bool,
+    env: EnvRef,
+    dir: PathBuf,
+    committed: bool,
+}
+
+impl CompactionJob {
+    /// Step 2, without the lock: merges the inputs into new tables.
+    /// `charge` is called with each entry's size before it is written (the
+    /// rate limiter); an error from it stops the merge.
+    pub(crate) fn write(
+        &self,
+        charge: &mut dyn FnMut(u64) -> io::Result<()>,
+    ) -> io::Result<Vec<Table>> {
+        let mut sources: Vec<EntryIter> = Vec::with_capacity(self.picked.len());
+        for table in &self.picked {
+            sources.push(Box::new(table.iter_entries()?));
+        }
+        let keep = self.keep_tombstones;
+        let mut merged = MergeIter::new(sources)
+            .filter(|e| keep || !matches!(e, Ok((_, None))))
+            .map(|e| {
+                let (k, v) = e?;
+                // record framing is 8 bytes (two lengths) per entry
+                let bytes = 8 + k.len() + v.as_ref().map_or(0, String::len);
+                charge(bytes as u64)?;
+                Ok((k, v))
+            })
+            .peekable();
+        let mut outputs: Vec<Table> = Vec::new();
+        while merged.peek().is_some() {
+            let id = self.lo_id + outputs.len() as u64;
+            if id >= self.hi_id {
+                return Err(io::Error::other(
+                    "compaction wrote more tables than it reserved",
+                ));
+            }
+            let sst = SSTable::write_run(
+                &self.env,
+                &mut merged,
+                &self.dir.join(sst_name(id)),
+                self.target,
+            )?;
+            outputs.push(Table {
+                id,
+                sst: Arc::new(sst),
+            });
+        }
+        Ok(outputs)
+    }
+}
+
+impl Drop for CompactionJob {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        for id in self.lo_id..self.hi_id {
+            let path = self.dir.join(sst_name(id));
+            let mut tmp = path.clone().into_os_string();
+            tmp.push(TMP_SUFFIX);
+            let _ = self.env.remove_file(&path);
+            let _ = self.env.remove_file(&PathBuf::from(tmp));
+        }
+        let _ = self.env.sync_dir(&self.dir.join(MANIFEST_NAME));
+    }
+}
+
+/// Deletes a committed compaction's inputs (#17: after the write lock is
+/// released). A failure only leaves garbage for open to delete.
+pub(crate) fn unlink_inputs(env: &EnvRef, dir: &Path, paths: &[PathBuf]) {
+    for path in paths {
+        if let Err(e) = env.remove_file(path) {
+            eprintln!(
+                "compaction: {} left for startup to delete: {e}",
+                path.display()
+            );
+        }
+    }
+    if let Err(e) = env.sync_dir(&dir.join(MANIFEST_NAME)) {
+        eprintln!("compaction: directory sync after unlink failed: {e}");
+    }
+}
+
 /// A live table and its id.
-struct Table {
+pub(crate) struct Table {
     id: u64,
-    sst: SSTable,
+    // shared with a compaction reading it without the lock (#17)
+    sst: Arc<SSTable>,
 }
 
 // smallest and largest key across tables, skipping empty ones
@@ -162,7 +271,10 @@ fn overlaps(t: &SSTable, lo: &str, hi: &str) -> bool {
 fn build_levels(tables: Vec<(u64, u8, SSTable)>, dir: &Path) -> io::Result<Vec<Vec<Table>>> {
     let mut levels: Vec<Vec<Table>> = (0..=MAX_LEVEL).map(|_| Vec::new()).collect();
     for (id, level, sst) in tables {
-        levels[level as usize].push(Table { id, sst });
+        levels[level as usize].push(Table {
+            id,
+            sst: Arc::new(sst),
+        });
     }
     levels[0].sort_unstable_by_key(|t| std::cmp::Reverse(t.id));
     for (n, level) in levels.iter_mut().enumerate().skip(1) {
@@ -784,7 +896,13 @@ impl LsmTree {
         self.frozen = None;
         self.stats.flushes += 1;
         self.stats.flush_bytes += sstable.file_len();
-        self.levels[0].insert(0, Table { id, sst: sstable });
+        self.levels[0].insert(
+            0,
+            Table {
+                id,
+                sst: Arc::new(sstable),
+            },
+        );
 
         // Committed: segments older than the frozen memtable's are obsolete.
         // Newer ones hold writes made since, even if a put rotated meanwhile.
@@ -808,29 +926,267 @@ impl LsmTree {
     /// own after flushes and rewrites far less; this is the manual "squash
     /// everything" pass.
     pub fn compact(&mut self) -> io::Result<()> {
-        if self.sstable_count() < 2 {
-            return Ok(());
-        }
-        let inputs: Vec<(usize, u64)> = self
-            .levels
-            .iter()
-            .enumerate()
-            .flat_map(|(n, level)| level.iter().map(move |t| (n, t.id)))
-            .collect();
-        self.run_compaction(&inputs, MAX_LEVEL)
+        self.run_compaction_step(true).map(drop)
     }
 
     /// Runs leveled compaction until no level is over its target (#10).
     pub fn compact_levels(&mut self) -> io::Result<()> {
         // each pass moves data strictly down, so this terminates; the bound is
-        // a guard against a picker bug spinning forever under the write lock
-        for _ in 0..16 {
-            match self.pick() {
-                Some((inputs, out)) => self.run_compaction(&inputs, out)?,
-                None => return Ok(()),
+        // a guard against a picker bug spinning forever
+        for _ in 0..COMPACTION_JOBS_PER_RUN {
+            if !self.run_compaction_step(false)? {
+                return Ok(());
             }
         }
         Ok(())
+    }
+
+    // Merges exactly `inputs` into level `out` (tests drive the picker's
+    // edge cases through this).
+    #[cfg(test)]
+    fn run_compaction(&mut self, inputs: &[(usize, u64)], out: u8) -> io::Result<()> {
+        match self.begin_job(inputs.to_vec(), out, true)? {
+            Some(Compaction::Merge(job)) => {
+                let written = job.write(&mut |_| Ok(()));
+                let old = self.finish_compaction(job, written)?;
+                unlink_inputs(&self.env, &self.dir, &old);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    // One compaction start to finish, holding `self` throughout: what the
+    // engine does across three lock scopes (#17), for direct callers.
+    fn run_compaction_step(&mut self, manual: bool) -> io::Result<bool> {
+        match self.begin_compaction(manual)? {
+            None => Ok(false),
+            Some(Compaction::Moved) => Ok(true),
+            Some(Compaction::Merge(job)) => {
+                let written = job.write(&mut |_| Ok(()));
+                let old = self.finish_compaction(job, written)?;
+                unlink_inputs(&self.env, &self.dir, &old);
+                Ok(true)
+            }
+        }
+    }
+
+    /// There is a compaction to run (a level over target), and automatic
+    /// compaction isn't paused.
+    pub(crate) fn wants_compaction(&self) -> bool {
+        !self.compaction_paused && self.pick().is_some()
+    }
+
+    pub(crate) fn compaction_paused(&self) -> bool {
+        self.compaction_paused
+    }
+
+    pub(crate) fn l0_len(&self) -> usize {
+        self.levels[0].len()
+    }
+
+    /// Step 1 of a compaction, under the engine's write lock (#17): picks
+    /// the inputs (every table for a manual compaction, else `pick()`),
+    /// commits a trivial move on the spot, or reserves the output ids and
+    /// returns the job. A failure in an automatic compaction pauses it until
+    /// reopen.
+    pub(crate) fn begin_compaction(&mut self, manual: bool) -> io::Result<Option<Compaction>> {
+        if !manual && self.compaction_paused {
+            return Ok(None);
+        }
+        let begun = self.begin_compaction_inner(manual);
+        if begun.is_err() && !manual {
+            self.compaction_paused = true;
+        }
+        begun
+    }
+
+    fn begin_compaction_inner(&mut self, manual: bool) -> io::Result<Option<Compaction>> {
+        let (inputs, out) = if manual {
+            if self.sstable_count() < 2 {
+                return Ok(None);
+            }
+            let inputs: Vec<(usize, u64)> = self
+                .levels
+                .iter()
+                .enumerate()
+                .flat_map(|(n, level)| level.iter().map(move |t| (n, t.id)))
+                .collect();
+            (inputs, MAX_LEVEL)
+        } else {
+            match self.pick() {
+                Some(p) => p,
+                None => return Ok(None),
+            }
+        };
+        self.begin_job(inputs, out, manual)
+    }
+
+    fn begin_job(
+        &mut self,
+        inputs: Vec<(usize, u64)>,
+        out: u8,
+        manual: bool,
+    ) -> io::Result<Option<Compaction>> {
+        // One L1+ table with nothing to merge with below: relabel it, don't
+        // rewrite it. Its tombstones stay; they still shadow deeper levels.
+        if let [(from, id)] = *inputs {
+            if from > 0 && from < out as usize {
+                let t = self.levels[from].iter().find(|t| t.id == id);
+                let range = t.and_then(|t| key_range(std::iter::once(&*t.sst)));
+                let clear = range.is_some_and(|(lo, hi)| {
+                    self.overlapping(out as usize, &lo, &hi).next().is_none()
+                });
+                if clear {
+                    self.move_table(from, id, out)?;
+                    return Ok(Some(Compaction::Moved));
+                }
+            }
+        }
+        // inputs in version order: level, then position within the level
+        // (L0 is newest first, L1+ tables don't overlap so order is moot)
+        let mut picked: Vec<Arc<SSTable>> = Vec::new();
+        for (n, level) in self.levels.iter().enumerate() {
+            picked.extend(
+                level
+                    .iter()
+                    .filter(|t| inputs.contains(&(n, t.id)))
+                    .map(|t| Arc::clone(&t.sst)),
+            );
+        }
+        let in_bytes: u64 = picked.iter().map(|t| t.file_len()).sum();
+        let range = key_range(picked.iter().map(|t| &**t));
+
+        // Every table at the output level that overlaps the inputs must be an
+        // input itself, or the installed level would overlap and the next
+        // open would refuse it. Checked before anything is written, so a
+        // picker bug is an error, never a stuck database.
+        // Same for every level the output skips over: older data left there
+        // would sit above the newer output.
+        // Holds until the commit too: only a compaction changes L1+, one runs
+        // at a time, and a flush only adds newer tables to L0 (#17).
+        if let Some((lo, hi)) = &range {
+            let first = inputs.iter().map(|&(n, _)| n).min().unwrap_or(0);
+            for n in (first + 1)..=(out as usize) {
+                if let Some(t) = self
+                    .overlapping(n, lo, hi)
+                    .find(|t| !inputs.contains(&(n, t.id)))
+                {
+                    return Err(io::Error::other(format!(
+                        "compaction into L{out} would leave {} at L{n} unmerged",
+                        sst_name(t.id)
+                    )));
+                }
+            }
+        }
+
+        // A tombstone can be dropped only if nothing below the output level
+        // could still hold an older value for its key.
+        let keep_tombstones = range.as_ref().is_some_and(|(lo, hi)| {
+            ((out as usize + 1)..self.levels.len())
+                .any(|n| self.overlapping(n, lo, hi).next().is_some())
+        });
+
+        // Durability: the output ids are reserved in the manifest (`rsv`)
+        // before anything is written. Until the commit edit they are unlisted
+        // ids below `next`, which startup deletes as garbage; it never adopts
+        // them into L0, where they would shadow newer data. The commit is one
+        // edit that adds every output and deletes every input, so a crash
+        // leaves exactly one of the two sets live.
+        // Outputs are cut once a table reaches table_target, and output bytes
+        // never exceed input bytes, so this many ids always suffice.
+        let target = self.opts.table_target.max(1);
+        let reserve = in_bytes / target + 2;
+        let lo_id = self.next_id;
+        let hi_id = lo_id + reserve;
+        self.manifest.append(&Edit {
+            add: vec![],
+            del: vec![],
+            next: hi_id,
+            log: None,
+            rsv: Some((lo_id, hi_id)),
+        })?;
+        self.next_id = hi_id;
+        Ok(Some(Compaction::Merge(CompactionJob {
+            inputs,
+            picked,
+            out,
+            lo_id,
+            hi_id,
+            keep_tombstones,
+            target,
+            manual,
+            env: self.env.clone(),
+            dir: self.dir.clone(),
+            committed: false,
+        })))
+    }
+
+    /// Step 3, under the write lock: commits the outputs in one edit that
+    /// also deletes the inputs, and installs them. Returns the input files
+    /// for the caller to unlink after releasing the lock: from the install
+    /// on, no new reader can find them, and every older reader held the read
+    /// lock for its whole read, so it is done. A crash before the unlink
+    /// leaves garbage below `next`, which open deletes.
+    /// A failed automatic compaction pauses compaction until reopen; a
+    /// cancelled one (Interrupted) doesn't. Either way the job's files are
+    /// deleted when it drops.
+    pub(crate) fn finish_compaction(
+        &mut self,
+        mut job: CompactionJob,
+        written: io::Result<Vec<Table>>,
+    ) -> io::Result<Vec<PathBuf>> {
+        let result = self.commit_compaction(&mut job, written);
+        if let Err(e) = &result {
+            if !job.manual && e.kind() != io::ErrorKind::Interrupted {
+                self.compaction_paused = true;
+            }
+        }
+        result
+    }
+
+    fn commit_compaction(
+        &mut self,
+        job: &mut CompactionJob,
+        written: io::Result<Vec<Table>>,
+    ) -> io::Result<Vec<PathBuf>> {
+        let outputs = written?;
+        // nothing else removes tables, but a bug here would install outputs
+        // over data that is gone or moved: refuse instead
+        for &(n, id) in &job.inputs {
+            if !self.levels[n].iter().any(|t| t.id == id) {
+                return Err(io::Error::other(format!(
+                    "compaction input {} left L{n} while it was merged",
+                    sst_name(id)
+                )));
+            }
+        }
+        let old_ids: Vec<u64> = job.inputs.iter().map(|&(_, id)| id).collect();
+        self.manifest.append(&Edit {
+            add: outputs.iter().map(|t| (t.id, job.out)).collect(),
+            del: old_ids.clone(),
+            next: self.next_id,
+            log: None,
+            rsv: None,
+        })?;
+        job.committed = true;
+        self.stats.compactions += 1;
+        self.stats.compaction_bytes += outputs.iter().map(|t| t.sst.file_len()).sum::<u64>();
+
+        // install: inputs out of every level, outputs into `out` in key order
+        let mut old: Vec<PathBuf> = Vec::new();
+        for level in self.levels.iter_mut() {
+            let (gone, keep): (Vec<Table>, Vec<Table>) = std::mem::take(level)
+                .into_iter()
+                .partition(|t| old_ids.contains(&t.id));
+            *level = keep;
+            old.extend(gone.iter().map(|t| t.sst.path().to_path_buf()));
+        }
+        let level = &mut self.levels[job.out as usize];
+        level.extend(outputs);
+        level.sort_by(|a, b| a.sst.smallest().cmp(&b.sst.smallest()));
+        debug_assert!(check_level(level, job.out as usize, &self.dir).is_ok());
+        Ok(old)
     }
 
     // The next compaction, as (inputs as (level, id), output level), or None.
@@ -843,7 +1199,7 @@ impl LsmTree {
             .collect();
         if !self.levels[0].is_empty() && self.levels[0].len() >= self.opts.l0_trigger {
             let mut inputs: Vec<(usize, u64)> = self.levels[0].iter().map(|t| (0, t.id)).collect();
-            if let Some((lo, hi)) = key_range(l0.iter().map(|t| &t.sst)) {
+            if let Some((lo, hi)) = key_range(l0.iter().map(|t| &*t.sst)) {
                 inputs.extend(self.overlapping(1, &lo, &hi).map(|t| (1, t.id)));
             }
             return Some((inputs, 1));
@@ -872,7 +1228,7 @@ impl LsmTree {
                 let rb = below(b) as f64 / b.sst.file_len().max(1) as f64;
                 ra.total_cmp(&rb)
             })?;
-            let (lo, hi) = key_range(std::iter::once(&victim.sst))?;
+            let (lo, hi) = key_range(std::iter::once(&*victim.sst))?;
             let mut inputs = vec![(n as usize, victim.id)];
             inputs.extend(
                 self.overlapping(n as usize + 1, &lo, &hi)
@@ -892,166 +1248,6 @@ impl LsmTree {
         self.levels[level]
             .iter()
             .filter(move |t| overlaps(&t.sst, lo, hi))
-    }
-
-    // Merges `inputs` into new tables at level `out`, cut at table_target.
-    //
-    // Durability: the output ids are reserved in the manifest (`rsv`) before
-    // anything is written. Until the commit edit they are unlisted ids below
-    // `next`, which startup deletes as garbage; it never adopts them into L0,
-    // where they would shadow newer data. The commit is one edit that adds
-    // every output and deletes every input, so a crash leaves exactly one of
-    // the two sets live.
-    fn run_compaction(&mut self, inputs: &[(usize, u64)], out: u8) -> io::Result<()> {
-        // One L1+ table with nothing to merge with below: relabel it, don't
-        // rewrite it. Its tombstones stay; they still shadow deeper levels.
-        if let [(from, id)] = *inputs {
-            if from > 0 && from < out as usize {
-                let t = self.levels[from].iter().find(|t| t.id == id);
-                let range = t.and_then(|t| key_range(std::iter::once(&t.sst)));
-                let clear = range.is_some_and(|(lo, hi)| {
-                    self.overlapping(out as usize, &lo, &hi).next().is_none()
-                });
-                if clear {
-                    return self.move_table(from, id, out);
-                }
-            }
-        }
-        // inputs in version order: level, then position within the level
-        // (L0 is newest first, L1+ tables don't overlap so order is moot)
-        let mut picked: Vec<&Table> = Vec::new();
-        for (n, level) in self.levels.iter().enumerate() {
-            picked.extend(level.iter().filter(|t| inputs.contains(&(n, t.id))));
-        }
-        let in_bytes: u64 = picked.iter().map(|t| t.sst.file_len()).sum();
-
-        let range = key_range(picked.iter().map(|t| &t.sst));
-
-        // Every table at the output level that overlaps the inputs must be an
-        // input itself, or the installed level would overlap and the next
-        // open would refuse it. Checked before anything is written, so a
-        // picker bug is an error, never a stuck database.
-        // Same for every level the output skips over: older data left there
-        // would sit above the newer output.
-        if let Some((lo, hi)) = &range {
-            let first = inputs.iter().map(|&(n, _)| n).min().unwrap_or(0);
-            for n in (first + 1)..=(out as usize) {
-                if let Some(t) = self
-                    .overlapping(n, lo, hi)
-                    .find(|t| !inputs.contains(&(n, t.id)))
-                {
-                    return Err(io::Error::other(format!(
-                        "compaction into L{out} would leave {} at L{n} unmerged",
-                        sst_name(t.id)
-                    )));
-                }
-            }
-        }
-
-        // A tombstone can be dropped only if nothing below the output level
-        // could still hold an older value for its key.
-        let keep_tombstones = range.as_ref().is_some_and(|(lo, hi)| {
-            ((out as usize + 1)..self.levels.len())
-                .any(|n| self.overlapping(n, lo, hi).next().is_some())
-        });
-
-        // outputs are cut once a table reaches table_target, and output bytes
-        // never exceed input bytes, so this many ids always suffice
-        let target = self.opts.table_target.max(1);
-        let reserve = in_bytes / target + 2;
-        let lo_id = self.next_id;
-        let hi_id = lo_id + reserve;
-        self.manifest.append(&Edit {
-            add: vec![],
-            del: vec![],
-            next: hi_id,
-            log: None,
-            rsv: Some((lo_id, hi_id)),
-        })?;
-        self.next_id = hi_id;
-
-        // Until the commit, the outputs are unreferenced. A failure here
-        // deletes every file this compaction may have started, so a retry
-        // (or a full disk) can't pile up orphans until the next reopen.
-        let written = (|| -> io::Result<Vec<Table>> {
-            let mut sources: Vec<EntryIter> = Vec::with_capacity(picked.len());
-            for table in &picked {
-                sources.push(Box::new(table.sst.iter_entries()?));
-            }
-            let mut merged = MergeIter::new(sources)
-                .filter(|e| keep_tombstones || !matches!(e, Ok((_, None))))
-                .peekable();
-            let mut outputs: Vec<Table> = Vec::new();
-            while merged.peek().is_some() {
-                let id = lo_id + outputs.len() as u64;
-                if id >= hi_id {
-                    return Err(io::Error::other(
-                        "compaction wrote more tables than it reserved",
-                    ));
-                }
-                let sst = SSTable::write_run(
-                    &self.env,
-                    &mut merged,
-                    &self.dir.join(sst_name(id)),
-                    target,
-                )?;
-                outputs.push(Table { id, sst });
-            }
-            Ok(outputs)
-        })();
-        let outputs = match written {
-            Ok(outputs) => outputs,
-            Err(e) => {
-                for id in lo_id..hi_id {
-                    let path = self.dir.join(sst_name(id));
-                    let mut tmp = path.clone().into_os_string();
-                    tmp.push(TMP_SUFFIX);
-                    let _ = self.env.remove_file(&path);
-                    let _ = self.env.remove_file(&PathBuf::from(tmp));
-                }
-                let _ = self.env.sync_dir(&self.dir.join(MANIFEST_NAME));
-                return Err(e);
-            }
-        };
-
-        let old_ids: Vec<u64> = picked.iter().map(|t| t.id).collect();
-        self.manifest.append(&Edit {
-            add: outputs.iter().map(|t| (t.id, out)).collect(),
-            del: old_ids.clone(),
-            next: self.next_id,
-            log: None,
-            rsv: None,
-        })?;
-        self.stats.compactions += 1;
-        self.stats.compaction_bytes += outputs.iter().map(|t| t.sst.file_len()).sum::<u64>();
-
-        // install: inputs out of every level, outputs into `out` in key order
-        let mut old: Vec<Table> = Vec::new();
-        for level in self.levels.iter_mut() {
-            let (gone, keep): (Vec<Table>, Vec<Table>) = std::mem::take(level)
-                .into_iter()
-                .partition(|t| old_ids.contains(&t.id));
-            *level = keep;
-            old.extend(gone);
-        }
-        let level = &mut self.levels[out as usize];
-        level.extend(outputs);
-        level.sort_by(|a, b| a.sst.smallest().cmp(&b.sst.smallest()));
-        debug_assert!(check_level(level, out as usize, &self.dir).is_ok());
-
-        // committed: from here a failed unlink only leaves an orphan behind
-        for table in &old {
-            if let Err(e) = self.env.remove_file(table.sst.path()) {
-                eprintln!(
-                    "compaction: {} left for startup to delete: {e}",
-                    table.sst.path().display()
-                );
-            }
-        }
-        if let Err(e) = self.env.sync_dir(&self.dir.join(MANIFEST_NAME)) {
-            eprintln!("compaction: directory sync after unlink failed: {e}");
-        }
-        Ok(())
     }
 
     fn move_table(&mut self, from: usize, id: u64, out: u8) -> io::Result<()> {
