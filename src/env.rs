@@ -70,6 +70,9 @@ pub trait Env: Send + Sync + 'static {
     /// Starts a named background thread (#16). Wrappers must forward to the
     /// environment they wrap, so a simulated one controls every thread.
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>>;
+    /// Pauses the calling thread (#17's rate limiter). A simulated
+    /// environment advances its clock instead of waiting.
+    fn sleep(&self, d: Duration);
 }
 
 struct StdThread(std::thread::JoinHandle<()>);
@@ -243,6 +246,10 @@ impl Env for StdEnv {
 
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
         spawn_os_thread(name, body)
+    }
+
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
     }
 
     fn next_u64(&self) -> u64 {

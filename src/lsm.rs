@@ -72,6 +72,9 @@ pub struct Options {
     pub level_multiplier: u64,
     /// Compaction output is cut into tables of about this many bytes.
     pub table_target: u64,
+    /// Flushes wait while L0 holds this many tables, until compaction
+    /// catches up (#17); writers then wait for room. Kept above l0_trigger.
+    pub l0_stop: usize,
 }
 
 impl Default for Options {
@@ -81,6 +84,7 @@ impl Default for Options {
             level_base: 10 * 1024 * 1024,
             level_multiplier: 10,
             table_target: 2 * 1024 * 1024,
+            l0_stop: 12,
         }
     }
 }
@@ -589,6 +593,7 @@ impl LsmTree {
                 l0_trigger: opts.l0_trigger.max(1),
                 level_multiplier: opts.level_multiplier.max(2),
                 table_target: opts.table_target.max(1),
+                l0_stop: opts.l0_stop.max(opts.l0_trigger.max(1).saturating_add(1)),
                 ..opts
             },
             compaction_paused: false,
@@ -925,11 +930,13 @@ impl LsmTree {
     /// below). The memtable is left alone. Leveled compaction (#10) runs on its
     /// own after flushes and rewrites far less; this is the manual "squash
     /// everything" pass.
+    #[cfg(test)]
     pub fn compact(&mut self) -> io::Result<()> {
         self.run_compaction_step(true).map(drop)
     }
 
     /// Runs leveled compaction until no level is over its target (#10).
+    #[cfg(test)]
     pub fn compact_levels(&mut self) -> io::Result<()> {
         // each pass moves data strictly down, so this terminates; the bound is
         // a guard against a picker bug spinning forever
@@ -958,6 +965,7 @@ impl LsmTree {
 
     // One compaction start to finish, holding `self` throughout: what the
     // engine does across three lock scopes (#17), for direct callers.
+    #[cfg(test)]
     fn run_compaction_step(&mut self, manual: bool) -> io::Result<bool> {
         match self.begin_compaction(manual)? {
             None => Ok(false),
@@ -977,12 +985,18 @@ impl LsmTree {
         !self.compaction_paused && self.pick().is_some()
     }
 
-    pub(crate) fn compaction_paused(&self) -> bool {
-        self.compaction_paused
+    /// L0 is at the stop trigger and compaction could still drain it.
+    pub(crate) fn l0_stopped(&self) -> bool {
+        !self.compaction_paused && self.levels[0].len() >= self.opts.l0_stop
     }
 
-    pub(crate) fn l0_len(&self) -> usize {
-        self.levels[0].len()
+    /// What a compaction thread needs to rate-limit and unlink.
+    pub(crate) fn env_and_dir(&self) -> (EnvRef, PathBuf) {
+        (self.env.clone(), self.dir.clone())
+    }
+
+    pub(crate) fn pause_compaction(&mut self) {
+        self.compaction_paused = true;
     }
 
     /// Step 1 of a compaction, under the engine's write lock (#17): picks
@@ -1292,6 +1306,7 @@ impl LsmTree {
 
     /// Leveled compaction after a flush. The flushed data is already durable,
     /// so a failure is logged and pauses automatic compaction until reopen.
+    #[cfg(test)]
     pub fn auto_compact(&mut self) {
         if self.compaction_paused {
             return;
@@ -1344,6 +1359,7 @@ mod tests {
             level_base: 6 * 1024,
             level_multiplier: 4,
             table_target: 2 * 1024,
+            l0_stop: 6,
         }
     }
 
@@ -1671,6 +1687,7 @@ mod tests {
                 level_base: 1 << 20,
                 level_multiplier: 10,
                 table_target: 256 << 10,
+                l0_stop: 12,
             }
         } else {
             Options {
@@ -1678,6 +1695,7 @@ mod tests {
                 level_base: u64::MAX,
                 level_multiplier: 10,
                 table_target: u64::MAX,
+                l0_stop: usize::MAX,
             }
         };
         let mut db = LsmTree::open_with(dir.to_str().unwrap(), opts).unwrap();

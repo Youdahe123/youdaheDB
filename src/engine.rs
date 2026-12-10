@@ -1,9 +1,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::env::{EnvRef, EnvThread};
-use crate::lsm::{LsmTree, Options, Stats};
+use crate::lsm::{unlink_inputs, Compaction, LsmTree, Options, Stats, COMPACTION_JOBS_PER_RUN};
+use crate::rate::{Bucket, Rate};
 
 /// A shared database: concurrent readers, one exclusive writer.
 ///
@@ -13,8 +15,8 @@ use crate::lsm::{LsmTree, Options, Stats};
 pub struct Engine {
     inner: Arc<RwLock<LsmTree>>,
     // One flush at a time (#12), so tables commit in the order their
-    // memtables froze, and a manual compaction can't reserve table ids past a
-    // flush that is still writing. Always taken before `inner`, never after.
+    // memtables froze. Always taken before `inner`, never after, and never
+    // together with the compactor's lock.
     flush_lock: Arc<Mutex<()>>,
     // Group commit (#18): writers queue here, and one of them at a time (the
     // leader) writes everything queued as one WAL frame with one fsync, then
@@ -24,8 +26,10 @@ pub struct Engine {
     // flush thread to run, and a leader that finds the memtable full waits on
     // `bg` for room. Its mutex is a leaf: nothing else is taken while it's held.
     bg: Arc<Bg>,
-    // Shared by every clone; the last one dropped stops and joins the thread.
-    // The thread holds `inner`, `flush_lock` and `bg`, never this.
+    // Background compaction (#17): its own thread, lock, rate and cancel.
+    comp: Arc<Compactor>,
+    // Shared by every clone; the last one dropped stops and joins the
+    // threads. They hold `inner`, `flush_lock`, `bg` and `comp`, never this.
     _flusher: Arc<Flusher>,
 }
 
@@ -158,6 +162,35 @@ struct BgState {
     generation: u64,
 }
 
+// Background compaction (#17).
+#[derive(Default)]
+struct Compactor {
+    // One compaction at a time, background or manual: only a compaction
+    // changes L1+ or removes tables, so a job's inputs stay put while it
+    // merges without the engine lock. Taken before `inner`, never after.
+    lock: Mutex<()>,
+    bg: Bg,
+    rate: Rate,
+    // manual compact() calls waiting for `lock`: the background job stops
+    // at its next entry, and no new one starts, so they get in
+    manual: AtomicUsize,
+    // shutdown: the running job stops at its next entry
+    stop: AtomicBool,
+}
+
+impl Compactor {
+    fn guard(&self) -> MutexGuard<'_, ()> {
+        // a panicking compaction leaves nothing behind the lock (its job's
+        // drop deletes its outputs), so poisoning is ignored
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // the background job should give way
+    fn yielding(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.manual.load(Ordering::Relaxed) > 0
+    }
+}
+
 fn flush_thread_gone() -> io::Error {
     io::Error::other("the background flush thread has stopped; reopen the database")
 }
@@ -198,26 +231,36 @@ impl Bg {
     }
 }
 
-// Stops the flush thread when the last Engine clone goes away.
+// Stops the background threads when the last Engine clone goes away:
+// compaction first (its job stops at the next entry, and its exit wakes a
+// flush thread waiting on the L0 stop), then the flush thread.
 struct Flusher {
     bg: Arc<Bg>,
+    comp: Arc<Compactor>,
+    // in a Mutex only so the Engine stays Sync; Drop has &mut
     thread: Mutex<Option<Box<dyn EnvThread>>>,
+    compactor: Mutex<Option<Box<dyn EnvThread>>>,
+}
+
+fn stop_worker(bg: &Bg, thread: Option<Box<dyn EnvThread>>, name: &str) {
+    bg.state().shutdown = true;
+    bg.wake.notify_all();
+    if let Some(thread) = thread {
+        if thread.join().is_err() {
+            eprintln!("the background {name} thread panicked");
+        }
+    }
 }
 
 impl Drop for Flusher {
     fn drop(&mut self) {
-        self.bg.state().shutdown = true;
-        self.bg.wake.notify_all();
-        let thread = self
-            .thread
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(thread) = thread {
-            if thread.join().is_err() {
-                eprintln!("the background flush thread panicked");
-            }
-        }
+        self.comp.stop.store(true, Ordering::Relaxed);
+        let take = |m: &mut Mutex<Option<Box<dyn EnvThread>>>| {
+            m.get_mut().unwrap_or_else(|e| e.into_inner()).take()
+        };
+        let (compactor, thread) = (take(&mut self.compactor), take(&mut self.thread));
+        stop_worker(&self.comp.bg, compactor, "compaction");
+        stop_worker(&self.bg, thread, "flush");
     }
 }
 
@@ -240,6 +283,7 @@ struct Parts<'a> {
     inner: &'a RwLock<LsmTree>,
     flush_lock: &'a Mutex<()>,
     bg: &'a Bg,
+    comp: &'a Compactor,
 }
 
 impl<'a> Parts<'a> {
@@ -289,15 +333,75 @@ impl<'a> Parts<'a> {
         let retried = job.retry;
         self.bg.bump();
         let written = job.write();
-        let committed = self.write_lock().and_then(|mut db| {
-            let result = db.finish_flush(job, written);
-            if result.is_ok() {
-                db.auto_compact();
-            }
-            result
-        });
+        let committed = self
+            .write_lock()
+            .and_then(|mut db| db.finish_flush(job, written));
         self.bg.bump();
+        // a new L0 table: leveled compaction (#10) runs on its own thread now
+        if committed.is_ok() {
+            self.comp.bg.request();
+        }
         committed.map(|()| Some(retried))
+    }
+
+    // The L0 stop (#17): while L0 is at l0_stop, the flush thread waits for
+    // compaction to drain it, and writers then wait for room. It doesn't
+    // wait if compaction is paused (failed) or gone: L0 then just grows,
+    // which beats stopping every write. The generation is read before L0 is
+    // counted, so a compaction finishing in between isn't missed.
+    fn wait_for_l0(&self) {
+        loop {
+            let Ok(seen) = self.comp.bg.generation() else {
+                return;
+            };
+            let stopped = self.read().map(|db| db.l0_stopped()).unwrap_or(false);
+            if !stopped || self.comp.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            self.comp.bg.request();
+            if self.comp.bg.wait_room(seen).is_err() {
+                return;
+            }
+        }
+    }
+
+    // One background round: up to COMPACTION_JOBS_PER_RUN jobs, each picked
+    // and reserved under the write lock, merged without it at the configured
+    // rate, and committed under it again. Gives way between entries to
+    // shutdown or a waiting compact(); the cancelled job deletes its outputs.
+    fn compact_round(&self) -> io::Result<()> {
+        let _compacting = self.comp.guard();
+        for _ in 0..COMPACTION_JOBS_PER_RUN {
+            if self.comp.yielding() {
+                return Ok(());
+            }
+            let (step, env, dir) = {
+                let mut db = self.write_lock()?;
+                let (env, dir) = db.env_and_dir();
+                (db.begin_compaction(false)?, env, dir)
+            };
+            let job = match step {
+                None => return Ok(()),
+                Some(Compaction::Moved) => {
+                    self.comp.bg.bump();
+                    continue;
+                }
+                Some(Compaction::Merge(job)) => job,
+            };
+            let yielding = || self.comp.yielding();
+            let mut bucket = Bucket::new(&env, &self.comp.rate, &yielding);
+            let written = job.write(&mut |bytes| bucket.charge(bytes));
+            let finished = self
+                .write_lock()
+                .and_then(|mut db| db.finish_compaction(job, written));
+            self.comp.bg.bump();
+            match finished {
+                Ok(old) => unlink_inputs(&env, &dir, &old),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     // Without `force`, only a full memtable is flushed (or a frozen one
@@ -333,13 +437,9 @@ impl<'a> Parts<'a> {
 // retries. At shutdown it makes one attempt at a frozen memtable (the flush
 // that was pending) and exits whatever happens; a full active memtable is
 // left in the WAL, which replays it on open.
-fn flush_thread(inner: &RwLock<LsmTree>, flush_lock: &Mutex<()>, bg: &Bg) {
+fn flush_thread(parts: Parts<'_>) {
+    let bg = parts.bg;
     let _exiting = Exiting(bg);
-    let parts = Parts {
-        inner,
-        flush_lock,
-        bg,
-    };
     loop {
         {
             let mut s = bg.state();
@@ -352,7 +452,14 @@ fn flush_thread(inner: &RwLock<LsmTree>, flush_lock: &Mutex<()>, bg: &Bg) {
             s.requested = false;
             s.busy = true;
         }
-        run_caught(&parts, |p| p.flush_unlocked(false));
+        parts.wait_for_l0();
+        run_caught(
+            &parts,
+            bg,
+            "flush",
+            |p| p.flush_unlocked(false),
+            |db, msg| db.set_flush_error(msg),
+        );
         // more to do if the memtable filled again during that flush
         let again = parts
             .read()
@@ -368,33 +475,87 @@ fn flush_thread(inner: &RwLock<LsmTree>, flush_lock: &Mutex<()>, bg: &Bg) {
     }
     let pending = parts.read().map(|db| db.has_frozen()).unwrap_or(false);
     if pending {
-        run_caught(&parts, |p| {
-            let _flushing = p.flush_guard();
-            p.flush_once(true).map(drop)
-        });
+        run_caught(
+            &parts,
+            bg,
+            "flush",
+            |p| {
+                let _flushing = p.flush_guard();
+                p.flush_once(true).map(drop)
+            },
+            |db, msg| db.set_flush_error(msg),
+        );
     }
 }
 
-// Runs a flush on the background thread. Errors are logged (flush_error is
-// already set); a panic becomes a flush error too, so writers stop with an
-// error once the memtable is full rather than wait for a flush that died.
-fn run_caught(parts: &Parts<'_>, f: impl FnOnce(&Parts<'_>) -> io::Result<()>) {
+// The background compaction thread (#17). Waits for a request (a flush
+// committed, open, or compact()), runs a round, and asks itself again while
+// work is left: the flush thread may be waiting on the L0 stop, and nothing
+// else would ask. A failed compaction pauses it until reopen, as before.
+fn compact_thread(parts: Parts<'_>) {
+    let bg = &parts.comp.bg;
+    let _exiting = Exiting(bg);
+    loop {
+        {
+            let mut s = bg.state();
+            while !s.requested && !s.shutdown {
+                s = bg.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+            if s.shutdown {
+                break;
+            }
+            s.requested = false;
+            s.busy = true;
+        }
+        run_caught(
+            &parts,
+            bg,
+            "compaction",
+            |p| p.compact_round(),
+            |db, _| db.pause_compaction(),
+        );
+        let again = !parts.comp.stop.load(Ordering::Relaxed)
+            && parts
+                .read()
+                .map(|db| db.wants_compaction())
+                .unwrap_or(false);
+        let mut s = bg.state();
+        s.busy = false;
+        if again {
+            s.requested = true;
+        }
+        s.generation += 1;
+        bg.room.notify_all();
+    }
+}
+
+// Runs a flush or compaction on its background thread. Errors are logged
+// (flush_error or the compaction pause is already set); a panic is recorded
+// the same way by `on_panic`, so writers get an error once the memtable is
+// full rather than wait for a flush that died.
+fn run_caught(
+    parts: &Parts<'_>,
+    worker: &Bg,
+    what: &str,
+    f: impl FnOnce(&Parts<'_>) -> io::Result<()>,
+    on_panic: impl FnOnce(&mut LsmTree, String),
+) {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(parts))) {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => eprintln!("background flush failed, will retry on flush() or reopen: {e}"),
+        Ok(Err(e)) => eprintln!("background {what} failed: {e}"),
         Err(panic) => {
             let msg = panic
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            eprintln!("background flush panicked: {msg}");
+            eprintln!("background {what} panicked: {msg}");
             // a panic under the write lock poisoned it, and every later call
-            // already fails; otherwise record it as a failed flush
+            // already fails; otherwise record it as a failure
             if let Ok(mut db) = parts.write_lock() {
-                db.set_flush_error(format!("background flush panicked: {msg}"));
+                on_panic(&mut db, format!("background {what} panicked: {msg}"));
             }
-            parts.bg.bump();
+            worker.bump();
         }
     }
 }
@@ -503,25 +664,53 @@ impl Engine {
     /// going through `env` instead of straight to the OS.
     pub fn open_with_env(env: &EnvRef, dir: &str) -> io::Result<Self> {
         let tree = LsmTree::open_with_env(env, dir, Options::default())?;
+        // levels may already be over target from before; asked only then,
+        // so an idle open never queues for the write lock
+        let behind = tree.wants_compaction();
         let inner = Arc::new(RwLock::new(tree));
         let flush_lock = Arc::new(Mutex::new(()));
         let bg = Arc::new(Bg::default());
-        let thread = {
-            let (inner, flush_lock, bg) = (inner.clone(), flush_lock.clone(), bg.clone());
-            env.spawn(
-                "youdahedb-flush",
-                Box::new(move || flush_thread(&inner, &flush_lock, &bg)),
-            )?
+        let comp = Arc::new(Compactor::default());
+        // each thread owns clones of the shared parts; the Flusher stops and
+        // joins them, so a thread that failed to start is stopped too
+        let mut flusher = Flusher {
+            bg: bg.clone(),
+            comp: comp.clone(),
+            thread: Mutex::new(None),
+            compactor: Mutex::new(None),
         };
+        let worker = |name: &str, run: fn(Parts<'_>)| {
+            let (inner, flush_lock, bg, comp) =
+                (inner.clone(), flush_lock.clone(), bg.clone(), comp.clone());
+            env.spawn(
+                name,
+                Box::new(move || {
+                    run(Parts {
+                        inner: &inner,
+                        flush_lock: &flush_lock,
+                        bg: &bg,
+                        comp: &comp,
+                    })
+                }),
+            )
+        };
+        *flusher.thread.get_mut().unwrap_or_else(|e| e.into_inner()) =
+            Some(worker("youdahedb-flush", flush_thread)?);
+        *flusher
+            .compactor
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some(worker("youdahedb-compact", compact_thread)?);
+        if behind {
+            comp.bg.request();
+        }
         Ok(Self {
             inner,
             flush_lock,
             commit: Arc::default(),
-            _flusher: Arc::new(Flusher {
-                bg: bg.clone(),
-                thread: Mutex::new(Some(thread)),
-            }),
+            _flusher: Arc::new(flusher),
             bg,
+            comp,
         })
     }
 
@@ -609,6 +798,7 @@ impl Engine {
             inner: &self.inner,
             flush_lock: &self.flush_lock,
             bg: &self.bg,
+            comp: &self.comp,
         }
     }
 
@@ -637,6 +827,7 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     fn flush_guard(&self) -> MutexGuard<'_, ()> {
         self.parts().flush_guard()
     }
@@ -800,30 +991,78 @@ impl Engine {
         })
     }
 
-    /// Flushes the memtable (and retries one a failed flush left frozen), then
-    /// runs leveled compaction (#10) if a level is over target.
+    /// Flushes the memtable (and retries one a failed flush left frozen). Leveled
+    /// compaction (#10) then runs on the background compaction thread (#17).
     pub fn flush(&self) -> io::Result<()> {
         self.parts().flush_unlocked(true)
     }
 
-    /// Merges every disk table into the bottom level, holding the write lock
-    /// throughout. Reads and writes wait for the whole merge; background
-    /// compaction is #17.
+    /// Merges every disk table into the bottom level, unthrottled. Reads and
+    /// writes carry on during the merge (#17); only its start and its commit
+    /// take the write lock. A background compaction in progress gives way and
+    /// is retried afterwards. Tables flushed while the merge runs stay in L0,
+    /// so the result is not always a single table.
     pub fn compact(&self) -> io::Result<()> {
-        let _flushing = self.flush_guard();
-        let result = self.write_lock().and_then(|mut db| db.compact());
+        self.comp.manual.fetch_add(1, Ordering::Relaxed);
+        let compacting = self.comp.guard();
+        self.comp.manual.fetch_sub(1, Ordering::Relaxed);
+        let result = (|| {
+            let step = self.write_lock()?.begin_compaction(true)?;
+            if let Some(Compaction::Merge(job)) = step {
+                let written = job.write(&mut |_| Ok(()));
+                let mut db = self.write_lock()?;
+                let old = db.finish_compaction(job, written)?;
+                let (env, dir) = db.env_and_dir();
+                drop(db);
+                unlink_inputs(&env, &dir, &old);
+            }
+            Ok(())
+        })();
+        drop(compacting);
+        // L0 may have drained (a flush waiting on the stop), and a preempted
+        // background round may have work left
+        self.comp.bg.bump();
+        self.comp.bg.request();
         self.bg.bump();
         result
     }
 
-    /// Waits until the background flush thread has nothing requested or
-    /// running. For tests that check what a flush did after the writes that
-    /// triggered it returned.
+    /// Caps background compaction's merge rate, in bytes per second; 0 (the
+    /// default) is unlimited. Takes effect within 100 ms, even mid-job.
+    /// Throttling trades foreground latency for compaction debt: if
+    /// compaction falls behind, L0 grows to its stop trigger and writes wait.
+    pub fn set_compaction_rate(&self, bytes_per_sec: u64) {
+        self.comp.rate.set(bytes_per_sec);
+    }
+
+    /// The compaction rate limit in bytes per second; 0 is unlimited.
+    pub fn compaction_rate(&self) -> u64 {
+        self.comp.rate.get()
+    }
+
+    /// Waits until the background flush and compaction threads have nothing
+    /// requested or running. For tests that check what a flush or compaction
+    /// did after the writes that triggered it returned.
     #[doc(hidden)]
     pub fn wait_for_background(&self) {
-        let mut s = self.bg.state();
-        while (s.requested || s.busy) && !s.exited {
-            s = self.bg.room.wait(s).unwrap_or_else(|e| e.into_inner());
+        let idle = |bg: &Bg| {
+            let mut s = bg.state();
+            while (s.requested || s.busy) && !s.exited {
+                s = bg.room.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let busy = |bg: &Bg| {
+            let s = bg.state();
+            (s.requested || s.busy) && !s.exited
+        };
+        // a flush requests a compaction, and a compaction can release a
+        // flush waiting on the L0 stop: settle until both are idle at once
+        loop {
+            idle(&self.bg);
+            idle(&self.comp.bg);
+            if !busy(&self.bg) && !busy(&self.comp.bg) {
+                return;
+            }
         }
     }
 

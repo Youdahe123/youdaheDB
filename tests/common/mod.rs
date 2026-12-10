@@ -27,6 +27,36 @@ pub struct Hooks {
     pub fail_at: AtomicUsize,
     // table files (#16's background flush)
     pub sst: SstHooks,
+    // opening a table file to read it: a compaction's merge (#17), or a get
+    pub sst_read: ReadHooks,
+}
+
+#[derive(Default)]
+pub struct ReadHooks {
+    pub started: AtomicUsize,
+    // while true, every table open for reading waits
+    pub hold: Mutex<bool>,
+    pub cv: Condvar,
+    // every table open for reading fails while set
+    pub fail: AtomicBool,
+}
+
+impl ReadHooks {
+    pub fn hold(&self, on: bool) {
+        *self.hold.lock().unwrap() = on;
+        self.cv.notify_all();
+    }
+
+    pub fn wait_started(&self, n: usize) {
+        let mut held = self.hold.lock().unwrap();
+        while self.started.load(SeqCst) < n {
+            held = self
+                .cv
+                .wait_timeout(held, Duration::from_millis(10))
+                .unwrap()
+                .0;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -200,6 +230,19 @@ fn is_wal(path: &Path) -> bool {
 
 impl Env for HookEnv {
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        if is_sst(path) {
+            let h = &self.hooks.sst_read;
+            h.started.fetch_add(1, SeqCst);
+            h.cv.notify_all();
+            let mut held = h.hold.lock().unwrap();
+            while *held {
+                held = h.cv.wait(held).unwrap();
+            }
+            drop(held);
+            if h.fail.load(SeqCst) {
+                return Err(io::Error::other("injected table read failure"));
+            }
+        }
         self.inner.open_read(path)
     }
     fn open_rw(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
@@ -254,6 +297,9 @@ impl Env for HookEnv {
     }
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
         self.inner.spawn(name, body)
+    }
+    fn sleep(&self, d: Duration) {
+        self.inner.sleep(d)
     }
 }
 
