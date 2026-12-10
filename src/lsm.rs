@@ -733,20 +733,39 @@ impl LsmTree {
         written: io::Result<SSTable>,
     ) -> io::Result<()> {
         let was_poisoned = self.manifest.is_poisoned();
-        let committed = written.and_then(|sstable| {
+        let mut path = job.path.clone();
+        let committed = written.and_then(|mut sstable| {
+            // A compaction's edit (reservation, commit or move) may have moved
+            // the manifest's `next` past this id while the table was written
+            // (#17); the manifest only takes a new table at or past `next`.
+            // Give the file a fresh id first. A crash after the rename leaves
+            // a table at or past `next` that startup adopts; before it, a
+            // stray below `next` that startup deletes. The wal has the data
+            // either way.
+            let mut id = job.id;
+            if id < self.manifest.version().next {
+                let fresh = self.next_id;
+                self.next_id += 1;
+                let to = self.dir.join(sst_name(fresh));
+                self.env.rename(&path, &to)?;
+                path = to;
+                self.env.sync_dir(&self.dir.join(MANIFEST_NAME))?;
+                sstable.set_path(path.clone());
+                id = fresh;
+            }
             // the manifest edit is the commit: a crash before it leaves a
             // table that startup adopts, with the data also still in the wal
             self.manifest.append(&Edit {
-                add: vec![(job.id, 0)],
+                add: vec![(id, 0)],
                 del: vec![],
                 next: self.next_id,
                 log: Some(job.log),
                 rsv: None,
             })?;
-            Ok(sstable)
+            Ok((id, sstable))
         });
-        let sstable = match committed {
-            Ok(sstable) => sstable,
+        let (id, sstable) = match committed {
+            Ok(done) => done,
             Err(e) => {
                 // If the append got as far as writing (the handle is now
                 // poisoned), its record may be on disk and reopen may list
@@ -755,7 +774,7 @@ impl LsmTree {
                 tmp.push(TMP_SUFFIX);
                 let _ = self.env.remove_file(&PathBuf::from(tmp));
                 if was_poisoned || !self.manifest.is_poisoned() {
-                    let _ = self.env.remove_file(&job.path);
+                    let _ = self.env.remove_file(&path);
                 }
                 self.flush_error = Some(e.to_string());
                 return Err(e);
@@ -765,13 +784,7 @@ impl LsmTree {
         self.frozen = None;
         self.stats.flushes += 1;
         self.stats.flush_bytes += sstable.file_len();
-        self.levels[0].insert(
-            0,
-            Table {
-                id: job.id,
-                sst: sstable,
-            },
-        );
+        self.levels[0].insert(0, Table { id, sst: sstable });
 
         // Committed: segments older than the frozen memtable's are obsolete.
         // Newer ones hold writes made since, even if a put rotated meanwhile.
@@ -1570,6 +1583,41 @@ mod tests {
         drop(db);
         let db = open(&dir);
         check(&db);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // #17: a compaction that commits while a flush is writing moves the
+    // manifest's `next` past the flush's id. The flush must still commit
+    // (under a fresh id), not fail and stop every write.
+    #[test]
+    fn a_flush_commits_after_a_compaction_moved_next_past_its_id() {
+        let dir = temp_dir();
+        let mut db = open(&dir);
+        for round in 0..3 {
+            db.put("a", &format!("old{round}")).unwrap();
+            db.put(&format!("k{round}"), "v").unwrap();
+            db.flush().unwrap();
+        }
+        db.put("a", "frozen").unwrap();
+        let job = db.begin_flush(true).unwrap().unwrap();
+        let stale = job.id;
+        db.put("b", "active").unwrap();
+        let written = job.write();
+        db.compact().unwrap(); // reserves and commits ids past `stale`
+        assert!(db.manifest.version().next > stale);
+        db.finish_flush(job, written).unwrap();
+        assert!(db.frozen.is_none() && db.flush_error.is_none());
+        let id = db.levels[0][0].id;
+        assert!(id > stale, "kept the stale id {stale}");
+        assert_eq!(db.get("a").unwrap(), Some("frozen".into()));
+        qa_assert_no_stray(&dir, &db, "after re-id");
+        drop(db);
+        let db = open(&dir);
+        assert_eq!(db.get("a").unwrap(), Some("frozen".into()));
+        assert_eq!(db.get("b").unwrap(), Some("active".into()));
+        assert_eq!(db.get("k1").unwrap(), Some("v".into()));
+        assert!(db.levels[0].iter().any(|t| t.id == id));
+        qa_assert_no_stray(&dir, &db, "after reopen");
         fs::remove_dir_all(&dir).unwrap();
     }
 
