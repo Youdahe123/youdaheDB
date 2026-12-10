@@ -601,7 +601,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Background compaction — merges without the engine lock, rate limit, L0 stop | ✅ built | [#17](https://github.com/Youdahe123/youdaheDB/issues/17) |
 | TCP server — versioned binary protocol, paged scans, deadlines, loopback-only until auth | ✅ built | [#19](https://github.com/Youdahe123/youdaheDB/issues/19) |
 | Configuration — TOML file + flags, validated at startup, `--print-config` | ✅ built | [#22](https://github.com/Youdahe123/youdaheDB/issues/22) |
-| Configuration, client library, CLI, authentication | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
+| Client library, CLI, authentication | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
 ```bash
