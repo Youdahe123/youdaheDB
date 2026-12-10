@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, MemEnv};
+use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, EnvThread, MemEnv, ThreadBody};
 use youdaheDB::{Engine, Scan};
 
 const DIR: &str = "/db";
@@ -127,6 +127,12 @@ impl Env for CountingEnv {
     }
     fn next_u64(&self) -> u64 {
         self.mem.next_u64()
+    }
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
+        self.mem.spawn(name, body)
+    }
+    fn sleep(&self, d: Duration) {
+        self.mem.sleep(d)
     }
 }
 

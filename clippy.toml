@@ -6,6 +6,9 @@ disallowed-types = [
     { path = "std::fs::OpenOptions", reason = "open files through crate::env::Env" },
     { path = "std::collections::hash_map::RandomState", reason = "randomness comes from Env::next_u64" },
     { path = "std::fs::DirBuilder", reason = "use Env::create_dir_all" },
+    { path = "std::net::TcpListener", reason = "listen through Env::listen (#19)" },
+    { path = "std::net::TcpStream", reason = "connect through Env::connect (#19)" },
+    { path = "std::net::UdpSocket", reason = "network access goes through Env (#19)" },
 ]
 disallowed-methods = [
     { path = "std::fs::read_dir", reason = "use Env::read_dir" },

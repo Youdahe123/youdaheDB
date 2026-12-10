@@ -48,8 +48,10 @@ mod memtable;
 mod merge;
 mod rate;
 mod record;
+pub mod server;
 mod sstable;
 mod wal;
+pub mod wire;
 
 pub use engine::{Engine, Scan, WriteBatch};
 pub use hash_ring::{HashRing, RingError};

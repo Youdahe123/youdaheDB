@@ -8,3 +8,7 @@ edition = "2021"
 rust-version = "1.89"
 
 [dependencies]
+
+[[bin]]
+name = "youdahedb-server"
+path = "src/bin/server.rs"

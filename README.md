@@ -117,6 +117,23 @@ Recovery is silent: startup replays the log segments in `data/` before the first
 
 That single guarantee is what the rest of the engine is built around.
 
+### Over the network
+
+`youdahedb-server` serves a data directory over TCP ([#19](https://github.com/Youdahe123/youdaheDB/issues/19)):
+
+```
+$ cargo run --release --bin youdahedb-server -- --dir ./data
+youdahedb-server: serving ./data on 127.0.0.1:7878
+```
+
+It speaks a small binary protocol, documented in [docs/protocol.md](docs/protocol.md) and implemented for clients in `youdaheDB::wire`:
+- **Framing:** every frame is a length, a kind, reserved flags and a request id. The first frame is a versioned Hello.
+- **Requests:** GET, PUT, DELETE, PING and a paged SCAN.
+- **SCAN:** it collects each page under the engine's read lock and releases the lock before writing to the socket, so a slow client never holds up writers.
+- **Limits and isolation:** every read and write has an absolute deadline, and connections and buffered bytes have caps. A malformed request gets an error frame instead of crashing the server.
+
+There is no authentication or encryption yet, so the server only listens on loopback unless started with `--allow-plaintext-remote`.
+
 ---
 
 ## Sharing the engine between threads
@@ -541,7 +558,8 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Batch writes — `WriteBatch`, one fsync per batch, atomic per engine | ✅ built | [#70](https://github.com/Youdahe123/youdaheDB/issues/70) [#36](https://github.com/Youdahe123/youdaheDB/issues/36) |
 | Background flush — no write does flush I/O; memory bounded at two memtables | ✅ built | [#16](https://github.com/Youdahe123/youdaheDB/issues/16) |
 | Background compaction — merges without the engine lock, rate limit, L0 stop | ✅ built | [#17](https://github.com/Youdahe123/youdaheDB/issues/17) |
-| Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
+| TCP server — versioned binary protocol, paged scans, deadlines, loopback-only until auth | ✅ built | [#19](https://github.com/Youdahe123/youdaheDB/issues/19) |
+| Configuration, client library, CLI, authentication | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
 ```bash
