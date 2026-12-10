@@ -432,7 +432,7 @@ fn bind_safety() {
     let try_bind = |addr: &str, allow: bool| {
         let cfg = ServerConfig {
             listen: addr.parse().unwrap(),
-            allow_remote: allow,
+            allow_plaintext_remote: allow,
             ..ServerConfig::default()
         };
         Server::start(engine.clone(), &std_env(), cfg)
@@ -448,7 +448,7 @@ fn bind_safety() {
             Err(e) => assert_ne!(e.kind(), io::ErrorKind::InvalidInput, "{a}: {e}"),
         }
     }
-    // unspecified with allow_remote: shutdown wakes accept and returns
+    // unspecified with allow_plaintext_remote: shutdown wakes accept and returns
     for a in ["0.0.0.0:0", "[::]:0"] {
         let s = try_bind(a, true).unwrap();
         let t = Instant::now();

@@ -37,7 +37,7 @@ pub struct ServerConfig {
     /// Listen on a non-loopback address even though there is no
     /// authentication or encryption yet: anyone who can reach the port can
     /// read and write everything.
-    pub allow_remote: bool,
+    pub allow_plaintext_remote: bool,
     /// Connections served at once; one more is told Busy and closed.
     pub max_connections: usize,
     /// Bytes all connections may hold at once for request bodies and SCAN
@@ -57,7 +57,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         ServerConfig {
             listen: SocketAddr::from(([127, 0, 0, 1], 7878)),
-            allow_remote: false,
+            allow_plaintext_remote: false,
             max_connections: 256,
             memory_budget: 512 << 20,
             handshake_timeout: Duration::from_secs(5),
@@ -66,6 +66,13 @@ impl Default for ServerConfig {
             write_timeout: Duration::from_secs(10),
         }
     }
+}
+
+/// Whether `addr` only accepts connections from this machine. The one check
+/// both [`Server::start`] and config validation use, so they can't disagree.
+/// `::ffff:127.0.0.1` counts (it is 127.0.0.1); `::ffff:10.0.0.1` doesn't.
+pub fn is_loopback_addr(addr: &SocketAddr) -> bool {
+    addr.ip().to_canonical().is_loopback()
 }
 
 /// A running server. Dropping it (or calling [`Server::shutdown`]) stops
@@ -104,14 +111,13 @@ impl Server {
     /// Binds `cfg.listen` and starts accepting connections on a background
     /// thread. Port 0 picks a free port; [`Server::local_addr`] says which.
     pub fn start(engine: Engine, env: &EnvRef, cfg: ServerConfig) -> io::Result<Server> {
-        // to_canonical: ::ffff:127.0.0.1 is loopback too
-        if !cfg.allow_remote && !cfg.listen.ip().to_canonical().is_loopback() {
+        if !cfg.allow_plaintext_remote && !is_loopback_addr(&cfg.listen) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
                     "refusing to listen on {}: the server has no authentication or \
                      encryption yet, so it only listens on loopback addresses unless \
-                     allow_remote is set",
+                     allow_plaintext_remote is set",
                     cfg.listen
                 ),
             ));

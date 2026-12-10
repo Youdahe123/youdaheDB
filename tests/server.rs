@@ -539,7 +539,7 @@ fn it_refuses_a_non_loopback_address_unless_allowed() {
         engine,
         &env(),
         ServerConfig {
-            allow_remote: true,
+            allow_plaintext_remote: true,
             ..cfg
         },
     )

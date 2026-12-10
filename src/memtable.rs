@@ -18,10 +18,14 @@ pub struct MemTable {
     max_size: usize,
 }
 
+/// The memtable size when none is configured (#22).
+pub const DEFAULT_SIZE: usize = 4 * 1024 * 1024;
+
 impl MemTable {
-    const MAXSIZE: usize = 4 * 1024 * 1024;
+    // tests; the engine sizes its memtable from lsm::Options (#22)
+    #[cfg(test)]
     pub fn new() -> Self {
-        Self::with_capacity(Self::MAXSIZE)
+        Self::with_capacity(DEFAULT_SIZE)
     }
     pub fn with_capacity(n: usize) -> Self {
         MemTable {

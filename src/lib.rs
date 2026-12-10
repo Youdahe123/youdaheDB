@@ -41,6 +41,7 @@
 //! ```
 
 mod bloom;
+pub mod config;
 mod engine;
 pub mod env;
 mod hash_ring;

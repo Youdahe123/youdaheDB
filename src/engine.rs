@@ -698,8 +698,19 @@ impl Engine {
         Self::open_with_options(env, dir, Options::default())
     }
 
+    /// Opens `cfg.storage.dir` with the configured memtable size,
+    /// compaction settings and rate limit (#22). Validates `cfg` first: an
+    /// out-of-range setting is an `InvalidInput` error, before anything on
+    /// disk is touched.
+    pub fn open_with_config(env: &EnvRef, cfg: &crate::config::Config) -> io::Result<Self> {
+        cfg.validate()?;
+        let db = Self::open_with_options(env, &cfg.storage.dir, cfg.lsm_options())?;
+        db.set_compaction_rate(cfg.compaction.rate_limit_per_sec);
+        Ok(db)
+    }
+
     // compaction settings other than the defaults: in-crate tests and the
-    // #17 benchmark (no public tuning API yet)
+    // #17 benchmark
     pub(crate) fn open_with_options(env: &EnvRef, dir: &str, opts: Options) -> io::Result<Self> {
         let tree = LsmTree::open_with_env(env, dir, opts)?;
         // levels may already be over target from before; asked only then,

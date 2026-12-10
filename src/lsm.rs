@@ -75,6 +75,9 @@ pub struct Options {
     /// Flushes wait while L0 holds this many tables, until compaction
     /// catches up (#17); writers then wait for room. Kept above l0_trigger.
     pub l0_stop: usize,
+    /// The memtable is frozen and flushed once its keys and values reach
+    /// this many bytes (#22). Used from open on, WAL replay included.
+    pub memtable_size: usize,
 }
 
 impl Default for Options {
@@ -85,6 +88,7 @@ impl Default for Options {
             level_multiplier: 10,
             table_target: 2 * 1024 * 1024,
             l0_stop: 12,
+            memtable_size: crate::memtable::DEFAULT_SIZE,
         }
     }
 }
@@ -386,6 +390,12 @@ impl LsmTree {
         Self::open_with(dir, Options::default())
     }
 
+    /// The settings in force, after open's clamps.
+    #[cfg(test)]
+    pub(crate) fn options(&self) -> Options {
+        self.opts
+    }
+
     #[cfg(test)]
     pub fn open_with(dir: &str, opts: Options) -> io::Result<LsmTree> {
         Self::open_with_env(&crate::env::std_env(), dir, opts)
@@ -514,7 +524,7 @@ impl LsmTree {
             logs.push(legacy.clone());
         }
         logs.extend(live_segments.iter().map(|&seq| dir.join(segment_name(seq))));
-        let mut memtable = MemTable::new();
+        let mut memtable = MemTable::with_capacity(opts.memtable_size.max(1));
         for (i, path) in logs.iter().enumerate() {
             for entry in Wal::replay_segment(env, utf8(path)?, i + 1 == logs.len())? {
                 match entry.value {
@@ -596,6 +606,7 @@ impl LsmTree {
                 level_multiplier: opts.level_multiplier.max(2),
                 table_target: opts.table_target.max(1),
                 l0_stop: opts.l0_stop.max(opts.l0_trigger.max(1).saturating_add(1)),
+                memtable_size: opts.memtable_size.max(1),
                 ..opts
             },
             compaction_paused: false,
@@ -1403,6 +1414,7 @@ mod tests {
             level_multiplier: 4,
             table_target: 2 * 1024,
             l0_stop: 6,
+            ..Options::default()
         }
     }
 
@@ -1731,6 +1743,7 @@ mod tests {
                 level_multiplier: 10,
                 table_target: 256 << 10,
                 l0_stop: 12,
+                ..Options::default()
             }
         } else {
             Options {
@@ -1739,6 +1752,7 @@ mod tests {
                 level_multiplier: 10,
                 table_target: u64::MAX,
                 l0_stop: usize::MAX,
+                ..Options::default()
             }
         };
         let mut db = LsmTree::open_with(dir.to_str().unwrap(), opts).unwrap();
