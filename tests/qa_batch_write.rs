@@ -246,6 +246,9 @@ impl Env for QaEnv {
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
         self.mem.spawn(name, body)
     }
+    fn sleep(&self, d: Duration) {
+        self.mem.sleep(d)
+    }
 }
 
 struct Rig {

@@ -400,6 +400,11 @@ impl SSTable {
         self.filter.as_ref().is_none_or(|f| f.may_contain(key))
     }
 
+    /// After the file was renamed (a flush re-ided past a compaction, #17).
+    pub(crate) fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

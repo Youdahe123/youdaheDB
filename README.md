@@ -215,8 +215,7 @@ If a writer panics while holding the thread lock, subsequent operations return
 an error identifying the poisoned lock. Ordinary I/O errors do not poison it
 and do not promise rollback: a failed write may already have reached the WAL
 or memory. Individual operations are synchronized; multiple calls are not a
-transaction. Flushes run on a background thread (#16); background compaction
-is roadmap work (#17).
+transaction. Flushes and compaction run on background threads (#16, #17).
 
 ### Contention measurement
 
@@ -271,9 +270,9 @@ before choosing finer locks or group commit.
         ack the client
 ```
 
-Every write is serialized and appended to the WAL, a sequential append-only file. Only once that write is confirmed durable is it applied to the in-memory MemTable. When the MemTable crosses its size threshold it is frozen, a fresh one takes over incoming writes, and the frozen one is flushed to disk as an immutable SSTable. The file is written without the engine's lock, so other threads keep reading and writing during a flush; only the short manifest commit at the end excludes them. With one writer driving four 4 MiB flushes, a concurrent reader's median `get` went from 18 ms to 24 µs and p99 from 1.06 s to 184 ms. The worst case is still about a second, because leveled compaction runs under the lock until background compaction lands ([#17](https://github.com/Youdahe123/youdaheDB/issues/17)). If a flush fails, the frozen memtable is kept (its data is still in the WAL) and writes are refused once the next memtable fills, until a flush succeeds.
+Every write is serialized and appended to the WAL, a sequential append-only file. Only once that write is confirmed durable is it applied to the in-memory MemTable. When the MemTable crosses its size threshold it is frozen, a fresh one takes over incoming writes, and the frozen one is flushed to disk as an immutable SSTable. The file is written without the engine's lock, so other threads keep reading and writing during a flush; only the short manifest commit at the end excludes them. With one writer driving four 4 MiB flushes, a concurrent reader's median `get` went from 18 ms to 24 µs and p99 from 1.06 s to 184 ms. Most of the remaining worst case was leveled compaction running under the lock; it now merges on its own thread ([#17](https://github.com/Youdahe123/youdaheDB/issues/17)). If a flush fails, the frozen memtable is kept (its data is still in the WAL) and writes are refused once the next memtable fills, until a flush succeeds.
 
-**Background flush** ([#16](https://github.com/Youdahe123/youdaheDB/issues/16)). No write does flush I/O anymore. The write that fills the memtable hands it to the engine's flush thread and returns; writes carry on into a fresh memtable. They wait only if that one fills too before the flush is done, so memory stays bounded at two memtables (plus one group or batch of overshoot). A failed or panicked flush turns into a write error once both are full, never a hang, and `flush()` or a reopen retries it. Dropping the last `Engine` clone makes one attempt at a frozen memtable and joins the thread; a full active memtable is simply replayed from the WAL on the next open. With 8 writers (40,000 × 1 KiB puts, 3 runs each, release build), throughput and p50 are unchanged at about 950 writes/s and 8 ms, while p99.9 put latency fell from 163–353 ms to 33–90 ms and the worst put from about 1.3 s to 0.55–0.83 s. With a single writer the fsync dominates and nothing moves beyond noise (p50 4 ms both ways). The worst puts that remain are the manifest commit and leveled compaction, which still hold the write lock; moving them off it is [#17](https://github.com/Youdahe123/youdaheDB/issues/17).
+**Background flush** ([#16](https://github.com/Youdahe123/youdaheDB/issues/16)). No write does flush I/O anymore. The write that fills the memtable hands it to the engine's flush thread and returns; writes carry on into a fresh memtable. They wait only if that one fills too before the flush is done, so memory stays bounded at two memtables (plus one group or batch of overshoot). A failed or panicked flush turns into a write error once both are full, never a hang, and `flush()` or a reopen retries it. Dropping the last `Engine` clone makes one attempt at a frozen memtable and joins the thread; a full active memtable is simply replayed from the WAL on the next open. With 8 writers (40,000 × 1 KiB puts, 3 runs each, release build), throughput and p50 are unchanged at about 950 writes/s and 8 ms, while p99.9 put latency fell from 163–353 ms to 33–90 ms and the worst put from about 1.3 s to 0.55–0.83 s. With a single writer the fsync dominates and nothing moves beyond noise (p50 4 ms both ways). The worst puts that remained were the manifest commit and leveled compaction under the write lock; [#17](https://github.com/Youdahe123/youdaheDB/issues/17) moved the compaction off it.
 
 ### The read path
 
@@ -368,7 +367,28 @@ In an LSM-tree, deleting data always makes the database bigger. It only gets sma
 
 ### Compaction
 
-As SSTables accumulate, every read miss searches more files and superseded values are never reclaimed. Leveled compaction ([#10](https://github.com/Youdahe123/youdaheDB/issues/10)) runs after every flush. L0 holds flushed tables, which may overlap; L1 to L3 hold sorted runs whose tables never overlap, each level 10x the size target of the one above (10 MiB, 100 MiB, then the bottom). When L0 reaches 4 tables, all of it merges into the L1 tables it overlaps. When a deeper level is over target, the table that would drag the fewest bytes below with it merges into the next level, or simply moves down if nothing there overlaps it. Output is cut into ~2 MiB tables with fresh Bloom filters and indexes. A tombstone is dropped only when no deeper level could still hold the key. Each compaction reserves its output ids in the MANIFEST before writing, then commits with one edit, so a crash leaves exactly one of inputs or outputs live. A compaction that fails deletes its partial output and pauses automatic compaction until the database is reopened. `compact()` still squashes everything into the bottom level on demand. Today compaction runs on the flush thread after each flush, but under the write lock, so writes wait for it; planned ([#17](https://github.com/Youdahe123/youdaheDB/issues/17)): a background thread with rate limiting so merging cannot stall foreground writes.
+As SSTables accumulate, every read miss searches more files and superseded values are never reclaimed. Leveled compaction ([#10](https://github.com/Youdahe123/youdaheDB/issues/10)) runs after every flush. L0 holds flushed tables, which may overlap; L1 to L3 hold sorted runs whose tables never overlap, each level 10x the size target of the one above (10 MiB, 100 MiB, then the bottom). When L0 reaches 4 tables, all of it merges into the L1 tables it overlaps. When a deeper level is over target, the table that would drag the fewest bytes below with it merges into the next level, or simply moves down if nothing there overlaps it. Output is cut into ~2 MiB tables with fresh Bloom filters and indexes. A tombstone is dropped only when no deeper level could still hold the key. Each compaction reserves its output ids in the MANIFEST before writing, then commits with one edit, so a crash leaves exactly one of inputs or outputs live. A compaction that fails deletes its partial output and pauses automatic compaction until the database is reopened. `compact()` squashes everything into the bottom level on demand.
+
+**Background compaction** ([#17](https://github.com/Youdahe123/youdaheDB/issues/17)). Compaction runs on its own thread, one job at a time. A job takes the write lock only to pick its inputs and reserve output ids, and again to commit; the merge itself (reading every input, writing and fsyncing every output) runs with no lock, so gets, puts and scans carry on. Inputs are unlinked after the lock is released. A flush whose table id fell behind a compaction's edit takes a fresh id before committing, so the two never refuse each other. `db.set_compaction_rate(bytes_per_sec)` caps the merge with a token bucket (100 ms refill; 0, the default, is unlimited); the change applies within 100 ms, even mid-job. If compaction falls behind and L0 reaches 12 tables, flushes wait for it, and writes then wait for room; if compaction has failed, L0 just grows instead. `compact()` makes a running background job stop at its next entry, and dropping the engine cancels it the same way; a cancelled job deletes what it wrote.
+
+Measured on a laptop SSD, release build, 3 runs each. The first table has 8 writers putting 1 KiB values plus a reader doing 1,000 gets/s, for 60 s, with each compaction setting:
+
+| compaction | writes/s | write p99.9 | write max | deepest L0 |
+|---|---|---|---|---|
+| off | 524–531 | 78–88 ms | 105–344 ms | 19 tables |
+| unlimited | 498–510 | 84–103 ms | 126–236 ms | 4 |
+| 32 MiB/s | 473–499 | 90–102 ms | 157–336 ms | 4 |
+| 4 MiB/s | 471–496 | 83–87 ms | 162–331 ms | 4 |
+
+Background compaction costs writes about 5% here, and it keeps L0 at 4 tables instead of 19. On this workload compaction averages about 1 MiB/s, so neither cap binds and the rate limit makes no measurable difference. It is there for disks where compaction bursts compete with WAL fsyncs. Gets wait about 6.5 ms (p50) with every setting: that is the engine's single lock ([#15](https://github.com/Youdahe123/youdaheDB/issues/15)), not compaction.
+
+The bigger change shows in the #16 benchmark, 8 writers × 5,000 × 1 KiB, now that a compaction no longer holds the write lock while it merges:
+
+| | before #16 | #16 | #17 |
+|---|---|---|---|
+| throughput | 875–957 w/s | 955–978 w/s | 990–998 w/s |
+| p99.9 | 163–353 ms | 33–90 ms | 29–30 ms |
+| max | 1.27–1.32 s | 0.55–0.83 s | 147–190 ms |
 
 A tombstone may only be dropped once **no older run can still hold that key**. Drop it early and the delete is undone.
 
@@ -520,6 +540,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Group commit — concurrent writers share one WAL frame and one fsync | ✅ built | [#18](https://github.com/Youdahe123/youdaheDB/issues/18) |
 | Batch writes — `WriteBatch`, one fsync per batch, atomic per engine | ✅ built | [#70](https://github.com/Youdahe123/youdaheDB/issues/70) [#36](https://github.com/Youdahe123/youdaheDB/issues/36) |
 | Background flush — no write does flush I/O; memory bounded at two memtables | ✅ built | [#16](https://github.com/Youdahe123/youdaheDB/issues/16) |
+| Background compaction — merges without the engine lock, rate limit, L0 stop | ✅ built | [#17](https://github.com/Youdahe123/youdaheDB/issues/17) |
 | Network server, client, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 

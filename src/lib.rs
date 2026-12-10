@@ -46,6 +46,7 @@ mod lsm;
 mod manifest;
 mod memtable;
 mod merge;
+mod rate;
 mod record;
 mod sstable;
 mod wal;

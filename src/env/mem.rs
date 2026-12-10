@@ -436,6 +436,12 @@ impl Env for MemEnv {
         Duration::from_nanos(self.clock_nanos.load(Ordering::SeqCst))
     }
 
+    // virtual time: the clock jumps, then the thread yields so others run
+    fn sleep(&self, d: Duration) {
+        self.advance(d);
+        std::thread::yield_now();
+    }
+
     // Real threads for now (deterministic scheduling is #29), each tagged with
     // the current crash epoch so a crash fences it off.
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
@@ -838,6 +844,9 @@ mod tests {
         ) -> io::Result<Box<dyn crate::env::EnvThread>> {
             self.0.mem.spawn(name, body)
         }
+        fn sleep(&self, d: Duration) {
+            self.0.mem.sleep(d)
+        }
     }
 
     const QA_KEYS: u64 = 40;
@@ -853,6 +862,21 @@ mod tests {
     /// Runs `steps` seeded operations; stops at the first error (= death).
     /// Returns true if it ran to completion.
     fn qa_workload(db: &Engine, rng: &mut u64, steps: u64, tag: &str, model: &mut Model) -> bool {
+        qa_workload_with(db, rng, steps, tag, model, false)
+    }
+
+    // `settle`: wait for the background flush and compaction a flush or
+    // compact() sets off (#16, #17) before the next step, so the order of
+    // file operations, and so a dying env's cut-off point, is the same on
+    // every run
+    fn qa_workload_with(
+        db: &Engine,
+        rng: &mut u64,
+        steps: u64,
+        tag: &str,
+        model: &mut Model,
+        settle: bool,
+    ) -> bool {
         for step in 0..steps {
             let r = qa_rng(rng);
             let key = format!("k{:03}", r % QA_KEYS);
@@ -875,6 +899,9 @@ mod tests {
                     db.compact()
                 }
             };
+            if settle {
+                db.wait_for_background();
+            }
             if res.is_err() {
                 return false;
             }
@@ -1248,14 +1275,19 @@ mod tests {
             let dying = Dying::new(&mem, budget);
             let envref: crate::env::EnvRef = Arc::new(DyingEnv(dying.clone()));
             if let Ok(db) = Engine::open_with_env(&envref, "db") {
-                qa_workload(&db, &mut rng, 100, &format!("c{cycle}"), &mut model);
+                db.wait_for_background();
+                qa_workload_with(&db, &mut rng, 100, &format!("c{cycle}"), &mut model, true);
+                db.wait_for_background();
             }
             if !dying.dead.load(Ordering::SeqCst) {
                 mem.crash();
             }
-            drop(qa_verify(&mem, &mut model, "determinism"));
+            // verify's open may start a compaction: let it finish, or where
+            // the drop cancels it would vary from run to run
+            qa_verify(&mem, &mut model, "determinism").wait_for_background();
         }
         let db = Engine::open_with_env(&as_ref(&mem), "db").unwrap();
+        db.wait_for_background();
         let scan = db.scan().unwrap();
         let rows = scan.iter().unwrap().map(|e| e.unwrap()).collect();
         drop(scan);
