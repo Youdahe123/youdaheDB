@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::env::{EnvLock, EnvRef};
 use crate::manifest::{self, Edit, Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::memtable::{Lookup, MemTable};
-use crate::merge::{memtable_source, EntryIter, MergeIter};
+use crate::merge::{memtable_source, memtable_source_from, EntryIter, MergeIter};
 use crate::sstable::{SSTable, TMP_SUFFIX};
 use crate::wal::Wal;
 
@@ -773,6 +773,32 @@ impl LsmTree {
         }
         for table in self.tables() {
             sources.push(Box::new(table.sst.iter_entries()?));
+        }
+        Ok(MergeIter::new(sources))
+    }
+
+    /// [`Self::scan_merge`] for a scan that starts at `start`: every source
+    /// begins at the block or entry that could hold it, and a table is opened
+    /// only if `overlaps(smallest, largest)` says its key range can hold keys
+    /// in the scan. A paged scan then reads each page's keys, not every key
+    /// before them. The caller still applies the bounds to the merge.
+    pub(crate) fn scan_merge_within(
+        &self,
+        start: Option<&str>,
+        overlaps: &dyn Fn(&str, &str) -> bool,
+    ) -> io::Result<MergeIter<'_>> {
+        let mut sources: Vec<EntryIter> = Vec::with_capacity(self.sstable_count() + 1);
+        sources.push(memtable_source_from(&self.memtable, start));
+        if let Some(f) = &self.frozen {
+            sources.push(memtable_source_from(&f.mem, start));
+        }
+        for table in self.tables() {
+            let (Some(lo), Some(hi)) = (table.sst.smallest(), table.sst.largest()) else {
+                continue; // empty
+            };
+            if overlaps(lo, hi) {
+                sources.push(Box::new(table.sst.iter_from(start)?));
+            }
         }
         Ok(MergeIter::new(sources))
     }

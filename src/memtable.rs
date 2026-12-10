@@ -83,6 +83,16 @@ impl MemTable {
         self.entries.iter()
     }
 
+    /// Entries from the first key at or after `start` (all of them for None).
+    pub fn iter_from(
+        &self,
+        start: Option<&str>,
+    ) -> impl Iterator<Item = (&String, &Option<String>)> {
+        use std::ops::Bound;
+        let lower = start.map_or(Bound::Unbounded, Bound::Included);
+        self.entries.range::<str, _>((lower, Bound::Unbounded))
+    }
+
     /// A new empty table with the same size limit.
     pub fn empty_like(&self) -> Self {
         Self::with_capacity(self.max_size)

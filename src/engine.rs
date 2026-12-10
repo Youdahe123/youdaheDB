@@ -599,11 +599,31 @@ impl Scan<'_> {
     /// Streams sorted live entries, retaining only the merge iterator's state.
     /// I/O errors can occur both when opening the sources and while iterating.
     pub fn iter(&self) -> io::Result<impl Iterator<Item = io::Result<(String, String)>> + '_> {
-        let merge = self.tree.scan_merge()?;
+        // each source seeks to the start and tables outside the bounds are
+        // skipped, so a scan costs the keys it returns (plus one block per
+        // table), not every key before its start
         Ok(match &self.selection {
-            Selection::All => merge,
-            Selection::Range { start, end } => merge.with_range(start.as_deref(), end.as_deref()),
-            Selection::Prefix(prefix) => merge.with_prefix(prefix),
+            Selection::All => self.tree.scan_merge()?,
+            Selection::Range { start, end } => {
+                let (start, end) = (start.as_deref(), end.as_deref());
+                let overlaps = |lo: &str, hi: &str| {
+                    start.is_none_or(|s| hi >= s) && end.is_none_or(|e| lo < e)
+                };
+                self.tree
+                    .scan_merge_within(start, &overlaps)?
+                    .with_range(start, end)
+            }
+            Selection::Prefix(p) => {
+                // keys with the prefix are one contiguous run starting at p, so
+                // a table overlaps it if it reaches p and does not start past
+                // the run
+                let overlaps = |lo: &str, hi: &str| {
+                    hi >= p.as_str() && (lo <= p.as_str() || lo.starts_with(p.as_str()))
+                };
+                self.tree
+                    .scan_merge_within(Some(p), &overlaps)?
+                    .with_prefix(p)
+            }
         }
         .live())
     }
