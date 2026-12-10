@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::{Env, EnvFile, EnvLock};
+use super::{Env, EnvFile, EnvLock, EnvThread, ThreadBody};
 
 #[derive(Default)]
 struct Inode {
@@ -61,6 +61,16 @@ pub struct MemEnv {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+thread_local! {
+    // the crash epoch a thread started with `MemEnv::spawn` belongs to: its
+    // process "died" in any later crash, so it is fenced off from the disk
+    static THREAD_EPOCH: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn crashed() -> io::Error {
+    io::Error::other("this thread's process was lost in a simulated crash")
 }
 
 fn not_found(path: &Path) -> io::Error {
@@ -187,8 +197,19 @@ impl MemEnv {
         out
     }
 
+    // The state, unless the calling thread belongs to a process lost in an
+    // earlier crash. Without this, an engine's background thread that outlived
+    // a crash() could delete or rename files in the recovered namespace.
+    fn live(&self) -> io::Result<MutexGuard<'_, State>> {
+        let state = lock(&self.state);
+        match THREAD_EPOCH.with(|e| e.get()) {
+            Some(epoch) if epoch != state.epoch => Err(crashed()),
+            _ => Ok(state),
+        }
+    }
+
     fn open(&self, path: &Path, mode: Mode) -> io::Result<Box<dyn EnvFile>> {
-        let mut state = lock(&self.state);
+        let mut state = self.live()?;
         let inode = match mode {
             Mode::Read | Mode::ReadWrite => state.lookup(path)?,
             Mode::Append | Mode::Truncate => state.lookup_or_create(path)?,
@@ -334,7 +355,7 @@ impl Env for MemEnv {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let (from_parent, from_name) = split(from)?;
         let (to_parent, to_name) = split(to)?;
-        let mut state = lock(&self.state);
+        let mut state = self.live()?;
         state.dir(&to_parent, to)?;
         let inode = state
             .dir(&from_parent, from)?
@@ -347,7 +368,7 @@ impl Env for MemEnv {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         let (parent, name) = split(path)?;
-        lock(&self.state)
+        self.live()?
             .dir(&parent, path)?
             .entries
             .remove(&name)
@@ -356,7 +377,7 @@ impl Env for MemEnv {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        let mut state = lock(&self.state);
+        let mut state = self.live()?;
         let dir = state.dirs.get_mut(path).ok_or_else(|| not_found(path))?;
         let mut names: Vec<PathBuf> = dir.entries.keys().map(|name| path.join(name)).collect();
         drop(state);
@@ -369,7 +390,7 @@ impl Env for MemEnv {
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        let mut state = lock(&self.state);
+        let mut state = self.live()?;
         let mut at = Some(path);
         while let Some(p) = at.filter(|p| !p.as_os_str().is_empty()) {
             state.dirs.entry(p.to_path_buf()).or_default();
@@ -379,20 +400,22 @@ impl Env for MemEnv {
     }
 
     fn exists(&self, path: &Path) -> bool {
-        let mut state = lock(&self.state);
+        let Ok(mut state) = self.live() else {
+            return false;
+        };
         state.dirs.contains_key(path) || state.lookup(path).is_ok()
     }
 
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         let (parent, _) = split(path)?;
-        let mut state = lock(&self.state);
+        let mut state = self.live()?;
         let dir = state.dir(&parent, path)?;
         dir.durable = dir.entries.clone();
         Ok(())
     }
 
     fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>> {
-        let mut state = lock(&self.state);
+        let mut state = self.live()?;
         state.lookup_or_create(path)?;
         let epoch = state.epoch;
         if state.locks.contains_key(path) {
@@ -411,6 +434,19 @@ impl Env for MemEnv {
 
     fn now(&self) -> Duration {
         Duration::from_nanos(self.clock_nanos.load(Ordering::SeqCst))
+    }
+
+    // Real threads for now (deterministic scheduling is #29), each tagged with
+    // the current crash epoch so a crash fences it off.
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
+        let epoch = lock(&self.state).epoch;
+        super::spawn_os_thread(
+            name,
+            Box::new(move || {
+                THREAD_EPOCH.with(|e| e.set(Some(epoch)));
+                body()
+            }),
+        )
     }
 
     // splitmix64
@@ -439,6 +475,46 @@ mod tests {
 
     fn as_ref(env: &Arc<MemEnv>) -> crate::env::EnvRef {
         env.clone()
+    }
+
+    // #16: a thread spawned before a crash belongs to the dead process; its
+    // path operations must fail, or it could delete or rename recovered files
+    #[test]
+    #[allow(clippy::disallowed_types)]
+    fn threads_from_before_a_crash_are_fenced_off() {
+        let env = env(16);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let mem = env.clone();
+        let zombie = env
+            .spawn(
+                "zombie",
+                Box::new(move || {
+                    wait.recv().unwrap();
+                    assert!(mem.create_truncate(Path::new("db/z")).is_err());
+                    assert!(mem.remove_file(Path::new("db/keep")).is_err());
+                    assert!(mem
+                        .rename(Path::new("db/keep"), Path::new("db/moved"))
+                        .is_err());
+                    assert!(!mem.exists(Path::new("db/keep")));
+                }),
+            )
+            .unwrap();
+        env.crash();
+        env.create_truncate(Path::new("db/keep")).unwrap();
+        go.send(()).unwrap();
+        zombie.join().unwrap();
+        assert!(env.exists(Path::new("db/keep")));
+        assert!(!env.exists(Path::new("db/z")));
+        // a thread spawned after the crash is live
+        let mem = env.clone();
+        env.spawn(
+            "fresh",
+            Box::new(move || mem.remove_file(Path::new("db/keep")).unwrap()),
+        )
+        .unwrap()
+        .join()
+        .unwrap();
+        assert!(!env.exists(Path::new("db/keep")));
     }
 
     #[test]
@@ -754,6 +830,13 @@ mod tests {
         }
         fn next_u64(&self) -> u64 {
             self.0.mem.next_u64()
+        }
+        fn spawn(
+            &self,
+            name: &str,
+            body: crate::env::ThreadBody,
+        ) -> io::Result<Box<dyn crate::env::EnvThread>> {
+            self.0.mem.spawn(name, body)
         }
     }
 

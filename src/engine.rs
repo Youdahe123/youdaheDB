@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::env::EnvRef;
+use crate::env::{EnvRef, EnvThread};
 use crate::lsm::{LsmTree, Options, Stats};
 
 /// A shared database: concurrent readers, one exclusive writer.
@@ -20,6 +20,13 @@ pub struct Engine {
     // leader) writes everything queued as one WAL frame with one fsync, then
     // wakes the rest. Never held while taking `flush_lock` or `inner`.
     commit: Arc<(Mutex<Queue>, Condvar)>,
+    // Background flush (#16): a write that fills the memtable only asks the
+    // flush thread to run, and a leader that finds the memtable full waits on
+    // `bg` for room. Its mutex is a leaf: nothing else is taken while it's held.
+    bg: Arc<Bg>,
+    // Shared by every clone; the last one dropped stops and joins the thread.
+    // The thread holds `inner`, `flush_lock` and `bg`, never this.
+    _flusher: Arc<Flusher>,
 }
 
 /// A group is everything queued when its leader starts, up to these caps
@@ -58,10 +65,6 @@ fn body_len(key: &str, value: Option<&str>) -> usize {
 
 struct Done {
     result: Result<(), Failure>,
-    // the group left the memtable full: every writer in it then tries the
-    // flush, so all of them wait on it as before (#12's backpressure), not
-    // just the leader
-    full: bool,
 }
 
 // io::Error isn't Clone, and every writer in a failed group gets the error
@@ -98,23 +101,22 @@ impl Failure {
 struct Leader<'a> {
     commit: &'a (Mutex<Queue>, Condvar),
     tickets: Vec<u64>,
-    result: Option<(Result<(), Failure>, bool)>,
+    result: Option<Result<(), Failure>>,
 }
 
 impl Leader<'_> {
-    fn finish(mut self, result: Result<(), Failure>, full: bool) {
-        self.result = Some((result, full));
+    fn finish(mut self, result: Result<(), Failure>) {
+        self.result = Some(result);
     }
 }
 
 impl Drop for Leader<'_> {
     fn drop(&mut self) {
-        let (result, full) = self.result.take().unwrap_or_else(|| {
-            let panicked = Failure {
+        let result = self.result.take().unwrap_or_else(|| {
+            Err(Failure {
                 kind: io::ErrorKind::Other,
                 msg: "the write's group commit panicked".into(),
-            };
-            (Err(panicked), false)
+            })
         });
         let (lock, cv) = self.commit;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -123,12 +125,277 @@ impl Drop for Leader<'_> {
                 ticket,
                 Done {
                     result: result.clone(),
-                    full,
                 },
             );
         }
         q.leading = false;
         cv.notify_all();
+    }
+}
+
+// ---- background flush (#16) ----
+
+#[derive(Default)]
+struct Bg {
+    state: Mutex<BgState>,
+    // to the flush thread: a flush was requested, or shutdown
+    wake: Condvar,
+    // to writers and tests: `generation` moved
+    room: Condvar,
+}
+
+#[derive(Default)]
+struct BgState {
+    requested: bool,
+    // the thread is running a requested flush
+    busy: bool,
+    shutdown: bool,
+    // the thread is gone (shut down, or died): waiting for it is an error
+    exited: bool,
+    // bumped whenever room may have appeared (a memtable froze, a flush or
+    // compaction finished or failed). A writer reads it before checking
+    // fullness and waits only while it is unchanged, so no wakeup is lost.
+    generation: u64,
+}
+
+fn flush_thread_gone() -> io::Error {
+    io::Error::other("the background flush thread has stopped; reopen the database")
+}
+
+impl Bg {
+    fn state(&self) -> MutexGuard<'_, BgState> {
+        // nothing panics while holding it, so poisoning carries no meaning
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn request(&self) {
+        self.state().requested = true;
+        self.wake.notify_one();
+    }
+
+    fn bump(&self) {
+        self.state().generation += 1;
+        self.room.notify_all();
+    }
+
+    fn generation(&self) -> io::Result<u64> {
+        let s = self.state();
+        if s.exited {
+            return Err(flush_thread_gone());
+        }
+        Ok(s.generation)
+    }
+
+    fn wait_room(&self, seen: u64) -> io::Result<()> {
+        let mut s = self.state();
+        while s.generation == seen && !s.exited {
+            s = self.room.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        if s.exited {
+            return Err(flush_thread_gone());
+        }
+        Ok(())
+    }
+}
+
+// Stops the flush thread when the last Engine clone goes away.
+struct Flusher {
+    bg: Arc<Bg>,
+    thread: Mutex<Option<Box<dyn EnvThread>>>,
+}
+
+impl Drop for Flusher {
+    fn drop(&mut self) {
+        self.bg.state().shutdown = true;
+        self.bg.wake.notify_all();
+        let thread = self
+            .thread
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(thread) = thread {
+            if thread.join().is_err() {
+                eprintln!("the background flush thread panicked");
+            }
+        }
+    }
+}
+
+// Sets `exited` however the thread ends, so writers waiting for room get an
+// error instead of waiting forever on a thread that is gone.
+struct Exiting<'a>(&'a Bg);
+
+impl Drop for Exiting<'_> {
+    fn drop(&mut self) {
+        let mut s = self.0.state();
+        s.exited = true;
+        s.busy = false;
+        s.generation += 1;
+        self.0.room.notify_all();
+    }
+}
+
+// What a flush needs, borrowed from an Engine or held by the flush thread.
+struct Parts<'a> {
+    inner: &'a RwLock<LsmTree>,
+    flush_lock: &'a Mutex<()>,
+    bg: &'a Bg,
+}
+
+impl<'a> Parts<'a> {
+    fn read(&self) -> io::Result<RwLockReadGuard<'a, LsmTree>> {
+        // wall-clock lock wait for the contention benchmark, not engine logic
+        #[cfg(test)]
+        #[allow(clippy::disallowed_methods)]
+        let start = std::time::Instant::now();
+        let result = self
+            .inner
+            .read()
+            .map_err(|_| io::Error::other("engine lock poisoned"));
+        #[cfg(test)]
+        benchmark::record_wait(start.elapsed());
+        result
+    }
+
+    fn write_lock(&self) -> io::Result<RwLockWriteGuard<'a, LsmTree>> {
+        // wall-clock lock wait for the contention benchmark, not engine logic
+        #[cfg(test)]
+        #[allow(clippy::disallowed_methods)]
+        let start = std::time::Instant::now();
+        let result = self
+            .inner
+            .write()
+            .map_err(|_| io::Error::other("engine lock poisoned"));
+        #[cfg(test)]
+        benchmark::record_wait(start.elapsed());
+        result
+    }
+
+    // a panic mid-flush leaves nothing inconsistent behind the lock (the
+    // frozen memtable stays and is retried), so poisoning is ignored
+    fn flush_guard(&self) -> MutexGuard<'a, ()> {
+        self.flush_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // One flush: freeze (or retry the frozen memtable), write the table
+    // without the write lock (#12), commit, then leveled compaction. Returns
+    // None if there was nothing to do, else whether it was a retry. The
+    // caller holds flush_lock. Room appears when the memtable freezes, and
+    // the flush ending (either way) is announced too.
+    fn flush_once(&self, force: bool) -> io::Result<Option<bool>> {
+        let Some(job) = self.write_lock()?.begin_flush(force)? else {
+            return Ok(None);
+        };
+        let retried = job.retry;
+        self.bg.bump();
+        let written = job.write();
+        let committed = self.write_lock().and_then(|mut db| {
+            let result = db.finish_flush(job, written);
+            if result.is_ok() {
+                db.auto_compact();
+            }
+            result
+        });
+        self.bg.bump();
+        committed.map(|()| Some(retried))
+    }
+
+    // Without `force`, only a full memtable is flushed (or a frozen one
+    // retried when no flush has failed). Forced: at most two passes, one for
+    // a memtable an earlier failed flush left frozen and one for the
+    // memtable as it was when this call started. Looping until the memtable
+    // is empty would never end while other threads keep writing.
+    fn flush_unlocked(&self, force: bool) -> io::Result<()> {
+        let _flushing = self.flush_guard();
+        let passes = if force { 2 } else { 1 };
+        let mut result = Ok(());
+        for _ in 0..passes {
+            match self.flush_once(force) {
+                Ok(Some(true)) => continue,
+                Ok(_) => break,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        // however it ended, room may have changed: waiting writers re-check
+        // (flush_once already bumps on its paths, but not when begin_flush
+        // fails)
+        self.bg.bump();
+        result
+    }
+}
+
+// The background flush thread (#16). Waits for a request, flushes, repeats.
+// A failed flush is not retried in a loop: flush_error is sticky, writers get
+// an error once the memtable fills again, and an explicit flush() or a reopen
+// retries. At shutdown it makes one attempt at a frozen memtable (the flush
+// that was pending) and exits whatever happens; a full active memtable is
+// left in the WAL, which replays it on open.
+fn flush_thread(inner: &RwLock<LsmTree>, flush_lock: &Mutex<()>, bg: &Bg) {
+    let _exiting = Exiting(bg);
+    let parts = Parts {
+        inner,
+        flush_lock,
+        bg,
+    };
+    loop {
+        {
+            let mut s = bg.state();
+            while !s.requested && !s.shutdown {
+                s = bg.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+            if s.shutdown {
+                break;
+            }
+            s.requested = false;
+            s.busy = true;
+        }
+        run_caught(&parts, |p| p.flush_unlocked(false));
+        // more to do if the memtable filled again during that flush
+        let again = parts
+            .read()
+            .map(|db| db.memtable_full() && !db.flush_failed())
+            .unwrap_or(false);
+        let mut s = bg.state();
+        s.busy = false;
+        if again {
+            s.requested = true;
+        }
+        s.generation += 1;
+        bg.room.notify_all();
+    }
+    let pending = parts.read().map(|db| db.has_frozen()).unwrap_or(false);
+    if pending {
+        run_caught(&parts, |p| {
+            let _flushing = p.flush_guard();
+            p.flush_once(true).map(drop)
+        });
+    }
+}
+
+// Runs a flush on the background thread. Errors are logged (flush_error is
+// already set); a panic becomes a flush error too, so writers stop with an
+// error once the memtable is full rather than wait for a flush that died.
+fn run_caught(parts: &Parts<'_>, f: impl FnOnce(&Parts<'_>) -> io::Result<()>) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(parts))) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("background flush failed, will retry on flush() or reopen: {e}"),
+        Err(panic) => {
+            let msg = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            eprintln!("background flush panicked: {msg}");
+            // a panic under the write lock poisoned it, and every later call
+            // already fails; otherwise record it as a failed flush
+            if let Ok(mut db) = parts.write_lock() {
+                db.set_flush_error(format!("background flush panicked: {msg}"));
+            }
+            parts.bg.bump();
+        }
     }
 }
 
@@ -225,6 +492,9 @@ impl WriteBatch {
 impl Engine {
     /// Exclusively opens a directory and replays its write-ahead log.
     /// The directory becomes available again when the last clone is dropped.
+    /// That drop stops the background flush thread (#16): it waits for a
+    /// flush in progress, makes one attempt at a memtable waiting to be
+    /// flushed, and leaves the rest in the log for the next open to replay.
     pub fn open(dir: &str) -> io::Result<Self> {
         Self::open_with_env(&crate::env::std_env(), dir)
     }
@@ -233,10 +503,25 @@ impl Engine {
     /// going through `env` instead of straight to the OS.
     pub fn open_with_env(env: &EnvRef, dir: &str) -> io::Result<Self> {
         let tree = LsmTree::open_with_env(env, dir, Options::default())?;
+        let inner = Arc::new(RwLock::new(tree));
+        let flush_lock = Arc::new(Mutex::new(()));
+        let bg = Arc::new(Bg::default());
+        let thread = {
+            let (inner, flush_lock, bg) = (inner.clone(), flush_lock.clone(), bg.clone());
+            env.spawn(
+                "youdahedb-flush",
+                Box::new(move || flush_thread(&inner, &flush_lock, &bg)),
+            )?
+        };
         Ok(Self {
-            inner: Arc::new(RwLock::new(tree)),
-            flush_lock: Arc::new(Mutex::new(())),
+            inner,
+            flush_lock,
             commit: Arc::default(),
+            _flusher: Arc::new(Flusher {
+                bg: bg.clone(),
+                thread: Mutex::new(Some(thread)),
+            }),
+            bg,
         })
     }
 
@@ -267,11 +552,6 @@ impl Engine {
         });
         loop {
             if let Some(done) = q.done.remove(&ticket) {
-                drop(q);
-                // every writer whose group filled the memtable tries the flush,
-                // after releasing everything; one runs it and the rest wait on
-                // flush_lock. The write itself is already durable.
-                self.flush_if_full(done.full);
                 return done.result.map_err(Failure::into_error);
             }
             if q.leading {
@@ -309,13 +589,9 @@ impl Engine {
                 .flat_map(|r| r.entries.iter())
                 .map(|(k, v)| (k.as_str(), v.as_deref()))
                 .collect();
-            let committed = self.write_lock().and_then(|mut db| {
-                db.commit_group(&entries)?;
-                Ok(db.memtable_full())
-            });
-            match committed {
-                Ok(full) => leader.finish(Ok(()), full),
-                Err(e) => leader.finish(Err(Failure::of(&e)), false),
+            match self.commit_with_room(&entries) {
+                Ok(()) => leader.finish(Ok(())),
+                Err(e) => leader.finish(Err(Failure::of(&e))),
             }
             q = lock.lock().unwrap_or_else(|e| e.into_inner());
         }
@@ -328,76 +604,49 @@ impl Engine {
         self.commit_entries(vec![(key.to_string(), value.map(str::to_string))], body)
     }
 
-    // a panic mid-flush leaves nothing inconsistent behind the lock (the
-    // frozen memtable stays and is retried), so poisoning is ignored
-    fn flush_guard(&self) -> MutexGuard<'_, ()> {
-        self.flush_lock.lock().unwrap_or_else(|e| e.into_inner())
+    fn parts(&self) -> Parts<'_> {
+        Parts {
+            inner: &self.inner,
+            flush_lock: &self.flush_lock,
+            bg: &self.bg,
+        }
     }
 
-    // Flushes without holding the write lock while the table file is written:
-    // other threads keep reading, and writing into the fresh memtable, until
-    // the short commit at the end (#12). Without `force`, only a full
-    // memtable is flushed.
-    fn flush_unlocked(&self, force: bool) -> io::Result<()> {
-        let _flushing = self.flush_guard();
-        // Forced: at most two passes, one for a memtable an earlier failed
-        // flush left frozen and one for the memtable as it was when this call
-        // started. Looping until the memtable is empty would never end while
-        // other threads keep writing.
-        let passes = if force { 2 } else { 1 };
-        for _ in 0..passes {
-            let Some(job) = self.write_lock()?.begin_flush(force)? else {
-                return Ok(());
-            };
-            let retried_frozen = job.retry;
-            let written = job.write();
+    // The leader's commit (#16). If the memtable is full, the group waits for
+    // room (the flush thread freezing it, or finishing the previous flush)
+    // instead of growing memory: active + frozen stay within 2 x (capacity +
+    // one group or batch). With a failed flush outstanding it doesn't wait:
+    // commit_group refuses with that error. A group that fills the memtable
+    // asks the flush thread to run and returns; no writer does flush I/O.
+    fn commit_with_room(&self, entries: &[(&str, Option<&str>)]) -> io::Result<()> {
+        loop {
+            let seen = self.bg.generation()?;
             let mut db = self.write_lock()?;
-            db.finish_flush(job, written)?;
-            db.auto_compact();
-            if !retried_frozen {
-                return Ok(());
+            if db.memtable_full() && !db.flush_failed() {
+                drop(db);
+                self.bg.request();
+                self.bg.wait_room(seen)?;
+                continue;
             }
+            db.commit_group(entries)?;
+            if db.memtable_full() {
+                drop(db);
+                self.bg.request();
+            }
+            return Ok(());
         }
-        Ok(())
     }
 
-    // the write is durable before this runs, so a failed flush is logged, not
-    // returned: the data is safe in the wal, and writes stop with an error
-    // once the next memtable fills too
-    fn flush_if_full(&self, full: bool) {
-        if full {
-            if let Err(e) = self.flush_unlocked(false) {
-                eprintln!("flush failed, will retry on the next flush or reopen: {e}");
-            }
-        }
+    fn flush_guard(&self) -> MutexGuard<'_, ()> {
+        self.parts().flush_guard()
     }
 
     fn read(&self) -> io::Result<RwLockReadGuard<'_, LsmTree>> {
-        // wall-clock lock wait for the contention benchmark, not engine logic
-        #[cfg(test)]
-        #[allow(clippy::disallowed_methods)]
-        let start = std::time::Instant::now();
-        let result = self
-            .inner
-            .read()
-            .map_err(|_| io::Error::other("engine lock poisoned"));
-        #[cfg(test)]
-        benchmark::record_wait(start.elapsed());
-        result
+        self.parts().read()
     }
 
     fn write_lock(&self) -> io::Result<RwLockWriteGuard<'_, LsmTree>> {
-        // wall-clock lock wait for the contention benchmark, not engine logic
-        #[cfg(test)]
-        #[allow(clippy::disallowed_methods)]
-        let start = std::time::Instant::now();
-        let result = self
-            .inner
-            .write()
-            .map_err(|_| io::Error::other("engine lock poisoned"));
-        #[cfg(test)]
-        benchmark::record_wait(start.elapsed());
-        result
+        self.parts().write_lock()
     }
 
     /// Reads the newest value, or `None` for a missing or deleted key.
@@ -405,9 +654,10 @@ impl Engine {
         self.read()?.get(key)
     }
 
-    /// Writes durably before returning. If this write fills the memtable, this
-    /// call also flushes it, but without blocking other readers and writers
-    /// while the table file is written (#12).
+    /// Writes durably before returning. A write that fills the memtable hands
+    /// it to the background flush thread and returns (#16). If the next
+    /// memtable fills before that flush is done, writes wait for it; if a
+    /// flush has failed, they return its error instead.
     /// An I/O error does not guarantee that the write was rolled back.
     ///
     /// Concurrent writers share fsyncs (#18): writes that arrive while one
@@ -553,7 +803,7 @@ impl Engine {
     /// Flushes the memtable (and retries one a failed flush left frozen), then
     /// runs leveled compaction (#10) if a level is over target.
     pub fn flush(&self) -> io::Result<()> {
-        self.flush_unlocked(true)
+        self.parts().flush_unlocked(true)
     }
 
     /// Merges every disk table into the bottom level, holding the write lock
@@ -561,7 +811,20 @@ impl Engine {
     /// compaction is #17.
     pub fn compact(&self) -> io::Result<()> {
         let _flushing = self.flush_guard();
-        self.write_lock()?.compact()
+        let result = self.write_lock().and_then(|mut db| db.compact());
+        self.bg.bump();
+        result
+    }
+
+    /// Waits until the background flush thread has nothing requested or
+    /// running. For tests that check what a flush did after the writes that
+    /// triggered it returned.
+    #[doc(hidden)]
+    pub fn wait_for_background(&self) {
+        let mut s = self.bg.state();
+        while (s.requested || s.busy) && !s.exited {
+            s = self.bg.room.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
     }
 
     /// Requests (single writes or whole batches) queued for the next group

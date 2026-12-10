@@ -652,6 +652,7 @@ fn qa_lvl_engine_put_loop_triggers_auto_compaction() {
             }
         }
     }
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     let stats = db.stats().unwrap();
     assert!(stats.flushes >= 5, "flushes {}", stats.flushes);
     assert!(stats.compactions >= 1, "no auto compaction ran: {stats:?}");
@@ -741,6 +742,7 @@ fn concurrent_writers_flush_full_tables_and_readers_never_miss_an_acked_write() 
     done.store(true, Ordering::Release);
     assert!(reader.join().unwrap() > 0);
 
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     let s = db.stats().unwrap();
     assert!(
         s.flushes >= 3,
@@ -892,6 +894,7 @@ fn qa12_mixed_ops_with_flush_and_compact_match_a_model_and_survive_reopen() {
         .collect::<BTreeMap<_, _>>()
         .into_iter()
         .collect();
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(db.stats().unwrap().flushes > 5);
     assert_eq!(rows(&db), expected, "live state != model");
     drop(db);
@@ -938,6 +941,7 @@ fn qa12_scan_held_while_puts_fill_the_memtable_blocks_then_proceeds() {
     qa12_within(60, "writer after scan dropped", move || {
         writer.join().unwrap()
     });
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(db.stats().unwrap().flushes >= 3);
     assert_eq!(rows(&db).len(), 430);
 }
@@ -1014,6 +1018,7 @@ fn qa12_delete_only_workload_fills_flushes_and_stays_hidden() {
     for h in hs {
         h.join().unwrap();
     }
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(
         db.stats().unwrap().flushes > flushes + 10,
         "delete-only workload never flushed"

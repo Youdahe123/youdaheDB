@@ -33,6 +33,15 @@ pub trait EnvFile: Read + Write + Seek + Send + Sync {
 /// A held advisory lock. Dropping it releases the lock.
 pub trait EnvLock: Send + Sync {}
 
+/// A thread started with [`Env::spawn`].
+pub trait EnvThread: Send {
+    /// Waits for the thread to finish. `Err` carries its panic payload.
+    fn join(self: Box<Self>) -> std::thread::Result<()>;
+}
+
+/// The body of a thread started with [`Env::spawn`].
+pub type ThreadBody = Box<dyn FnOnce() + Send + 'static>;
+
 pub trait Env: Send + Sync + 'static {
     /// Open an existing file read-only. NotFound if it is missing.
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
@@ -58,6 +67,26 @@ pub trait Env: Send + Sync + 'static {
     /// Monotonic time since an arbitrary fixed origin.
     fn now(&self) -> Duration;
     fn next_u64(&self) -> u64;
+    /// Starts a named background thread (#16). Wrappers must forward to the
+    /// environment they wrap, so a simulated one controls every thread.
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>>;
+}
+
+struct StdThread(std::thread::JoinHandle<()>);
+
+impl EnvThread for StdThread {
+    fn join(self: Box<Self>) -> std::thread::Result<()> {
+        self.0.join()
+    }
+}
+
+/// An OS thread: what [`StdEnv::spawn`] does, for environments that run real
+/// threads (MemEnv, for now).
+pub fn spawn_os_thread(name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
+    let handle = std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(body)?;
+    Ok(Box::new(StdThread(handle)))
 }
 
 pub type EnvRef = Arc<dyn Env>;
@@ -210,6 +239,10 @@ impl Env for StdEnv {
 
     fn now(&self) -> Duration {
         self.origin.elapsed()
+    }
+
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
+        spawn_os_thread(name, body)
     }
 
     fn next_u64(&self) -> u64 {

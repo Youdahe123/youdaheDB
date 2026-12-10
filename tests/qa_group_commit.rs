@@ -16,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
-use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, MemEnv};
+use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, EnvThread, MemEnv, ThreadBody};
 use youdaheDB::Engine;
 
 const DIR: &str = "/db";
@@ -224,6 +224,9 @@ impl Env for QaEnv {
     }
     fn next_u64(&self) -> u64 {
         self.mem.next_u64()
+    }
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
+        self.mem.spawn(name, body)
     }
 }
 
@@ -917,6 +920,7 @@ fn qa_group_straddles_a_memtable_fill() {
     for rx in &rxs {
         wait(rx, "writer").unwrap().unwrap();
     }
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(
         db.sstable_count().unwrap() >= 1,
         "the group that filled the memtable didn't flush"

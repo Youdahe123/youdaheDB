@@ -233,6 +233,7 @@ fn readers_see_all_of_a_batch_or_none_of_it() {
     for r in readers {
         assert!(r.join().unwrap() > 0);
     }
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(db.sstable_count().unwrap() > 0);
 }
 
@@ -329,6 +330,7 @@ fn a_batch_bigger_than_the_memtable_commits_and_flushes() {
         batch.put(&format!("m{i}"), &mib);
     }
     db.write(batch).unwrap();
+    db.wait_for_background(); // the flush runs on its own thread (#16)
     assert!(
         db.sstable_count().unwrap() > 0,
         "a 6 MiB batch fills the 4 MiB memtable"

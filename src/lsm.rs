@@ -592,6 +592,23 @@ impl LsmTree {
         self.memtable.is_full()
     }
 
+    /// A flush failed and hasn't succeeded since (#16: the room check fails
+    /// writers instead of waiting on a flush that keeps failing).
+    pub(crate) fn flush_failed(&self) -> bool {
+        self.flush_error.is_some()
+    }
+
+    /// A memtable is frozen, waiting for (or retrying) its flush.
+    pub(crate) fn has_frozen(&self) -> bool {
+        self.frozen.is_some()
+    }
+
+    /// Records a flush failure that didn't come back as an error (a panic on
+    /// the background flush thread).
+    pub(crate) fn set_flush_error(&mut self, msg: String) {
+        self.flush_error = Some(msg);
+    }
+
     // Deleted has to stop the search. Falling through to an older layer that
     // still holds the key brings the deleted value back.
     pub fn get(&self, key: &str) -> io::Result<Option<String>> {
