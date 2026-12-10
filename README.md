@@ -387,6 +387,30 @@ Fall through one into an older layer and deleted keys resurrect.
 **4. The hash must be stable across restarts.**
 Rust's default `HashMap` hasher is seeded per process. A Bloom filter written today would reject its own keys tomorrow — a silent read failure no single-process test can catch. The same rule governs shard routing: an unstable hash relocates every key on restart.
 
+### How it's tested
+
+Every pull request runs, on Linux and macOS:
+- **The test suite** (`ci.yml`): unit and integration tests, including the model-checked crash tests on the simulated `MemEnv` and the `crash_writer` tests that kill a real process mid-write and check every acknowledged write.
+- **Clippy and rustfmt** (`ci.yml`). Clippy bans direct OS calls in engine code.
+- **Guards** (`qa.yml`):
+  - the engine has no dependencies (`cargo tree` lists only itself);
+  - it has no `unsafe` (`forbid(unsafe_code)`);
+  - the docs build without warnings.
+- **A one-minute fuzz smoke test** (`qa.yml`) of each [cargo-fuzz](https://rust-fuzz.github.io/book/) target in `fuzz/`:
+  - `open_damaged` edits one file of a real database (WAL, MANIFEST or a table) and then opens, reads, writes, flushes, compacts and reopens it. Every outcome must be an error, never a panic, hang or memory blowup.
+  - `ops_model` runs operation sequences, with crashes and reopens, against a `BTreeMap` model.
+
+  Checksums pass when built for fuzzing (`cfg(fuzzing)`), so the fuzzer reaches the parsers behind them. A malicious file can carry valid checksums anyway.
+
+Every night (`qa-nightly.yml`), each fuzz target runs for 10 minutes on a corpus that grows from night to night. Every Sunday, [cargo-mutants](https://mutants.rs) mutates the on-disk format code to find what the tests don't check. The fuzz crate is its own workspace, so the engine never builds against libFuzzer.
+
+Run them locally:
+
+```
+cargo +nightly fuzz run ops_model -- -max_total_time=60     # needs: cargo install cargo-fuzz
+cargo mutants --file src/record.rs -- --lib                 # needs: cargo install cargo-mutants
+```
+
 ---
 
 ## Beyond the storage engine

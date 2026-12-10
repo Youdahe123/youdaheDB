@@ -80,7 +80,7 @@ pub fn parse_header_any(
     if header.len() < HEADER_LEN as usize {
         return Err(Corruption::error(file, 0, Damage::UnknownFormat));
     }
-    if crc32(&header[..12]) != u32_at(header, 12) {
+    if !crc_matches(u32_at(header, 12), crc32(&header[..12])) {
         return Err(Corruption::error(file, 0, Damage::Checksum));
     }
     Ok((magic, u32_at(header, 8)))
@@ -181,6 +181,13 @@ fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
     })
 }
 
+/// Whether a stored checksum matches the computed one. Under `cfg(fuzzing)`
+/// (set by cargo-fuzz) every checksum passes, so the fuzzer reaches the
+/// parsing behind it: a crafted file can carry valid checksums anyway.
+pub(crate) fn crc_matches(stored: u32, computed: u32) -> bool {
+    cfg!(fuzzing) || stored == computed
+}
+
 fn salted_crc(salt: u32, bytes: &[u8]) -> u32 {
     !crc32_update(crc32_update(!0, &salt.to_le_bytes()), bytes)
 }
@@ -224,7 +231,7 @@ pub fn read(
     r.read_exact(&mut head)?;
     // the lengths are trusted only after their own crc passes, so garbage at
     // any offset is rejected after 16 bytes: the torn-tail scan stays linear
-    if salted_crc(salt, &head[4..]) != u32_at(&head, 0) {
+    if !crc_matches(u32_at(&head, 0), salted_crc(salt, &head[4..])) {
         return Err(corrupt(Damage::Checksum));
     }
     let key_len = u32_at(&head, 4) as usize;
@@ -243,7 +250,7 @@ pub fn read(
     }
     let mut body = vec![0u8; key_len + value_len];
     r.read_exact(&mut body)?;
-    if salted_crc(salt, &body) != u32_at(&head, 12) {
+    if !crc_matches(u32_at(&head, 12), salted_crc(salt, &body)) {
         return Err(corrupt(Damage::Checksum));
     }
 
@@ -371,7 +378,7 @@ pub fn read_batch(
     }
     let mut head = [0u8; RECORD_HEAD as usize];
     r.read_exact(&mut head)?;
-    if salted_crc(salt, &head[4..]) != u32_at(&head, 0) {
+    if !crc_matches(u32_at(&head, 0), salted_crc(salt, &head[4..])) {
         return Err(corrupt(Damage::Checksum));
     }
     let count = u32_at(&head, 4) as usize;
@@ -388,7 +395,7 @@ pub fn read_batch(
     }
     let mut body = vec![0u8; body_len];
     r.read_exact(&mut body)?;
-    if salted_crc(salt, &body) != u32_at(&head, 12) {
+    if !crc_matches(u32_at(&head, 12), salted_crc(salt, &body)) {
         return Err(corrupt(Damage::Checksum));
     }
 

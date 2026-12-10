@@ -1,0 +1,32 @@
+# Fuzz harness (cargo-fuzz). A separate workspace, so the engine itself keeps
+# zero dependencies: libfuzzer-sys is only ever built here.
+#   cargo +nightly fuzz run open_damaged -- -max_total_time=60
+[package]
+name = "youdahedb-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+youdaheDB = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "open_damaged"
+path = "fuzz_targets/open_damaged.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ops_model"
+path = "fuzz_targets/ops_model.rs"
+test = false
+doc = false
+bench = false
