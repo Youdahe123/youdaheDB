@@ -386,3 +386,18 @@ fn the_client_says_when_the_server_is_too_old() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_page_filled_by_one_document_still_has_a_cursor() {
+    let srv = start();
+    let mut c = Client::connect(srv.server.local_addr()).unwrap();
+    // id + text right at the 4 MiB page budget
+    let near = format!(r#"{{"x":"{}"}}"#, "a".repeat(4 * 1024 * 1024 - 9));
+    c.upsert("big", "a", &near).unwrap();
+    c.upsert("big", "b", "{}").unwrap();
+    let p = c.doc_page("big", None, 1000).unwrap();
+    assert_eq!(p.rows.len(), 1);
+    assert_eq!(p.next.as_deref(), Some("a"), "more rows follow");
+    let ids: Vec<String> = c.docs("big").map(|r| r.unwrap().0).collect();
+    assert_eq!(ids, ["a", "b"]);
+}

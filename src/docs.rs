@@ -313,8 +313,8 @@ impl Engine {
     }
 
     /// Documents as stored (normalized JSON), in id order after `after`:
-    /// at most `limit`, and once their ids and text pass `max_bytes`, no
-    /// more. At least one if any remain.
+    /// at most `limit`, and once their ids and text reach `max_bytes`, one
+    /// more and no further. At least one if any remain.
     pub(crate) fn doc_scan_text(
         &self,
         coll: &str,
@@ -333,9 +333,18 @@ impl Engine {
         let scan = self.scan_range_system(Some(&start), Some(&end))?;
         let mut out = Vec::new();
         let mut bytes = 0usize;
+        // once the budget is reached, one more row is read: it tells the
+        // caller there is more, even when a single document fills the page
+        let mut past_budget = false;
         for entry in scan.iter()? {
-            if out.len() >= limit || bytes >= max_bytes {
+            if out.len() >= limit {
                 break;
+            }
+            if bytes >= max_bytes {
+                if past_budget {
+                    break;
+                }
+                past_budget = true;
             }
             let (k, v) = entry?;
             let id = k[prefix.len()..].to_string();
