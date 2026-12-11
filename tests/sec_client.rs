@@ -701,7 +701,13 @@ fn pool_never_leaks_slots_or_deadlocks_under_a_hostile_server() {
     let held: Vec<_> = (0..3)
         .map(|_| {
             let mut c = pool.checkout().expect("a slot leaked");
-            c.ping().unwrap();
+            // an idle connection from the hostile phase still runs its old
+            // script: its error (not transient) drops it, and the next
+            // ping reconnects to the now-good server
+            if c.ping().is_err() {
+                assert!(!c.is_connected());
+                c.ping().unwrap();
+            }
             c
         })
         .collect();
