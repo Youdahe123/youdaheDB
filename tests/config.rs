@@ -266,3 +266,19 @@ fn the_docs_show_the_real_defaults() {
     let end = start + doc[start..].find("```").unwrap();
     assert_eq!(&doc[start..end], Config::default().to_toml());
 }
+
+#[test]
+fn the_server_prints_its_version() {
+    // the release workflow checks this against the tag (#124)
+    for flag in ["--version", "-V"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_youdahedb-server"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flag}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("youdahedb-server {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
