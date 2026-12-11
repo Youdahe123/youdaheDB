@@ -97,7 +97,8 @@ impl Pool {
 
     /// A connection for this thread's exclusive use, returned to the pool
     /// when dropped. Waits up to the checkout timeout for one to be free,
-    /// then fails with [`Error::PoolExhausted`].
+    /// then fails with [`Error::PoolExhausted`]. Opening a new connection
+    /// (with its retries) isn't counted against that timeout.
     pub fn checkout(&self) -> Result<PooledClient> {
         let inner = &self.inner;
         let env = &inner.opts.env;

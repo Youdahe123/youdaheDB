@@ -587,11 +587,11 @@ fn a_panic_while_checked_out_closes_the_connection() {
 #[test]
 fn an_idle_connection_past_max_idle_is_replaced() {
     let f = fake(|_, mut s| serve(&mut s, 100));
-    let pool = Pool::new(f.addr, fast().max_idle(Duration::from_millis(20)), 1).unwrap();
+    let pool = Pool::new(f.addr, fast().max_idle(Duration::from_secs(1)), 1).unwrap();
     pool.ping().unwrap();
     pool.ping().unwrap();
     assert_eq!(f.accepts(), 1);
-    std::thread::sleep(Duration::from_millis(60));
+    std::thread::sleep(Duration::from_millis(1500));
     pool.ping().unwrap();
     assert_eq!(f.accepts(), 2);
     assert_eq!(pool.open(), 1);
@@ -630,4 +630,54 @@ fn a_login_against_a_server_without_users_is_auth_failed() {
         let e = Client::connect_with(srv.addr(), fast().login("alice", PASSWORD)).unwrap_err();
         assert_eq!(e.code(), Some(ErrorCode::AUTH_FAILED), "{e:?}");
     }
+}
+
+#[test]
+fn min_iterations_refuses_a_cheap_count() {
+    let f = fake(|_, mut s| {
+        let _hello = read_req(&mut s).unwrap();
+        let (id, Request::Auth { data }) = read_req(&mut s).unwrap() else {
+            panic!()
+        };
+        let cnonce = data.split("r=").nth(1).unwrap().to_string();
+        let salt = base64_encode(&[7u8; 16]);
+        send(
+            &mut s,
+            id,
+            Response::AuthReply {
+                data: format!("r={cnonce}x,s={salt},i=4096"),
+            },
+        );
+        // a proof here would be crackable at 4096 iterations
+        assert!(read_req(&mut s).is_none(), "the client sent its proof");
+    });
+    let opts = fast().login("alice", PASSWORD).min_iterations(100_000);
+    let e = Client::connect_with(f.addr, opts).unwrap_err();
+    assert!(protocol(e).contains("fewer iterations"));
+}
+
+#[test]
+fn any_error_with_id_0_drops_the_connection() {
+    let f = fake(|n, mut s| {
+        if n == 0 {
+            welcome(&mut s);
+            let _ = read_req(&mut s).unwrap();
+            send(
+                &mut s,
+                0,
+                Response::Error {
+                    code: ErrorCode::BAD_REQUEST,
+                    message: "about the connection".into(),
+                },
+            );
+            std::thread::sleep(Duration::from_secs(2));
+        } else {
+            serve(&mut s, 1);
+        }
+    });
+    let mut c = Client::connect_with(f.addr, fast()).unwrap();
+    assert_eq!(c.ping().unwrap_err().code(), Some(ErrorCode::BAD_REQUEST));
+    assert!(!c.is_connected());
+    c.ping().unwrap();
+    assert_eq!(f.accepts(), 2);
 }

@@ -158,9 +158,9 @@ let pool = Pool::new("127.0.0.1:7878", Options::new().login("alice", &password),
 pool.put("k", "v")?;          // any thread; at most 8 connections
 ```
 
-- **Errors** are typed: `Network`, `Protocol`, `Server { code, .. }` and `InvalidInput`.
+- **Errors** are typed: `Network`, `Protocol`, `Server { code, .. }`, `InvalidInput` and `PoolExhausted`.
 - **Retries:** network failures, `BUSY` and `SHUTTING_DOWN` are retried on a fresh connection, after a random wait that doubles each time. Every operation is idempotent. Still, a PUT whose answer was lost may be written twice, and the second write can overwrite a newer value.
-- **Logins:** the client checks the server's signature before it trusts the login, and refuses more than 1,000,000 PBKDF2 iterations. A pool runs PBKDF2 once and caches the result.
+- **Logins:** the client checks the server's signature before it trusts the login, and refuses more than 1,000,000 PBKDF2 iterations. With no TLS, an impersonating server can test password guesses against the client's proof; `Options::min_iterations` stops it from asking for a cheap count. A pool runs PBKDF2 once and caches the result.
 
 ### Configuration
 

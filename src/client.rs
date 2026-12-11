@@ -51,7 +51,7 @@ use std::time::Duration;
 
 use crate::crypto::{base64_encode, pbkdf2_hmac_sha256, DIGEST_LEN};
 use crate::env::{std_env, EnvRef, EnvStream};
-use crate::scram::{AuthError, ClientSession, MECHANISM};
+use crate::scram::{AuthError, ClientSession, MECHANISM, MIN_ITERATIONS};
 use crate::wire::{
     self, kind, ErrorCode, Request, Response, MAX_KEY_LEN, MAX_RESPONSE_FRAME, MAX_SCAN_ROWS,
     MAX_VALUE_LEN, VERSION,
@@ -59,6 +59,7 @@ use crate::wire::{
 
 /// What went wrong.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Connecting, reading or writing failed or timed out, or the server
     /// closed the connection. Transient: retried.
@@ -175,8 +176,10 @@ impl Retry {
 impl Default for Retry {
     fn default() -> Retry {
         Retry {
-            attempts: 3,
-            base: Duration::from_millis(50),
+            // waits of up to 0.1, 0.2, 0.4 and 0.8 s: rides out a restart
+            // of about a second and a half
+            attempts: 5,
+            base: Duration::from_millis(100),
             max: Duration::from_secs(2),
         }
     }
@@ -189,6 +192,7 @@ pub struct Options {
     login: Option<Arc<Login>>,
     connect_timeout: Duration,
     io_timeout: Duration,
+    min_iterations: u32,
     max_iterations: u32,
     retry: Retry,
     checkout_timeout: Duration,
@@ -215,6 +219,7 @@ impl fmt::Debug for Options {
             .field("user", &self.login.as_ref().map(|l| &l.user))
             .field("connect_timeout", &self.connect_timeout)
             .field("io_timeout", &self.io_timeout)
+            .field("min_iterations", &self.min_iterations)
             .field("max_iterations", &self.max_iterations)
             .field("retry", &self.retry)
             .field("checkout_timeout", &self.checkout_timeout)
@@ -236,6 +241,7 @@ impl Options {
             login: None,
             connect_timeout: Duration::from_secs(5),
             io_timeout: Duration::from_secs(10),
+            min_iterations: MIN_ITERATIONS,
             max_iterations: 1_000_000,
             retry: Retry::default(),
             checkout_timeout: Duration::from_secs(5),
@@ -273,6 +279,15 @@ impl Options {
     /// make the client spin.
     pub fn max_iterations(mut self, n: u32) -> Options {
         self.max_iterations = n;
+        self
+    }
+
+    /// Fewest PBKDF2 iterations to accept (4096, the RFC's floor). Without
+    /// TLS an impersonating server sees the client's proof and can guess
+    /// passwords against it offline, at whatever count it asked for:
+    /// raise this to the count your server's users file uses.
+    pub fn min_iterations(mut self, n: u32) -> Options {
+        self.min_iterations = n;
         self
     }
 
@@ -429,8 +444,14 @@ impl Client {
         if limit == 0 {
             return Err(Error::InvalidInput("scan limit must be at least 1".into()));
         }
-        for k in start.iter().chain(end.iter()) {
-            check_key(k)?;
+        // not check_key: the server's cursor is a key plus one byte, and a
+        // bound needn't be a key at all; just keep the frame well under
+        // the server's limit
+        let bounds = start.map_or(0, str::len) + end.map_or(0, str::len);
+        if bounds > MAX_VALUE_LEN {
+            return Err(Error::InvalidInput(format!(
+                "scan bounds are {bounds} bytes; the limit is {MAX_VALUE_LEN}"
+            )));
         }
         let req = Request::Scan {
             start: start.map(str::to_string),
@@ -505,6 +526,10 @@ impl Client {
         };
         t.write_all(&req.encode(id))?;
         let (got, resp) = read_response(&mut t)?;
+        if got == 0 {
+            // about the whole connection, whatever the code: done with it
+            self.disconnect();
+        }
         match resp {
             // id 0: the server refused the connection itself
             Response::Error { code, message } if got == id || got == 0 => {
@@ -536,26 +561,35 @@ impl Client {
                     self.stream = Some(s);
                     self.next_id = 1;
                     let deadline = self.opts.env.now() + self.opts.io_timeout;
-                    return match self.handshake(deadline) {
-                        Ok(()) => Ok(()),
+                    match self.handshake(deadline) {
+                        Ok(()) => return Ok(()),
                         Err(e) => {
                             self.disconnect();
-                            Err(e)
+                            // another address may be a live server; an
+                            // answer from this one (an error, a bad login)
+                            // stands
+                            if !matches!(e, Error::Network(_)) {
+                                return Err(e);
+                            }
+                            last = Some(e);
                         }
-                    };
+                    }
                 }
-                Err(e) => last = Some(e),
+                Err(e) => last = Some(Error::Network(e)),
             }
         }
-        Err(Error::Network(last.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "no address to connect to")
-        })))
+        Err(last.unwrap_or_else(|| {
+            Error::Network(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no address to connect to",
+            ))
+        }))
     }
 
     fn handshake(&mut self, deadline: Duration) -> Result<()> {
         let env = self.opts.env.clone();
         let login = self.opts.login.clone();
-        let max_iterations = self.opts.max_iterations;
+        let (min_iterations, max_iterations) = (self.opts.min_iterations, self.opts.max_iterations);
         let hello_id = self.take_id();
         let hello = Request::Hello {
             min_version: VERSION,
@@ -590,6 +624,9 @@ impl Client {
             let client_final = s.respond_with(&server_first, |salt, iterations| {
                 if iterations > max_iterations {
                     return Err(AuthError("server asks for more iterations than allowed"));
+                }
+                if iterations < min_iterations {
+                    return Err(AuthError("server asks for fewer iterations than allowed"));
                 }
                 Ok(salted(&l, salt, iterations))
             })?;
@@ -797,6 +834,35 @@ impl ScanRange for RangeFull {
     }
 }
 
+// A page must move forward: rows in order from `start`, and a cursor past
+// the last of them. Otherwise a broken or hostile server could keep the
+// iterator going forever, or repeat rows.
+fn check_progress(start: Option<&str>, p: &Page) -> Result<()> {
+    let mut prev = start;
+    for (i, (k, _)) in p.rows.iter().enumerate() {
+        let ok = match prev {
+            None => true,
+            Some(s) if i == 0 => k.as_str() >= s,
+            Some(s) => k.as_str() > s,
+        };
+        if !ok {
+            return Err(Error::Protocol("scan rows out of order".into()));
+        }
+        prev = Some(k);
+    }
+    if let Some(n) = &p.next {
+        match p.rows.last() {
+            Some((last, _)) if n > last => {}
+            _ => {
+                return Err(Error::Protocol(
+                    "scan cursor doesn't move past the page".into(),
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Rows of a scan, fetched a page at a time. See [`Client::scan`].
 pub struct Scan<'c> {
     client: &'c mut Client,
@@ -822,6 +888,10 @@ impl Iterator for Scan<'_> {
                     .scan_page(self.next.as_deref(), self.end.as_deref(), MAX_SCAN_ROWS);
             match page {
                 Ok(p) => {
+                    if let Err(e) = check_progress(self.next.as_deref(), &p) {
+                        self.done = true;
+                        return Some(Err(e));
+                    }
                     self.rows.extend(p.rows);
                     self.done = p.next.is_none();
                     self.next = p.next;
