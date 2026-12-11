@@ -593,3 +593,87 @@ fn a_script_whose_reader_goes_away_fails() {
     );
     assert_eq!(run(&srv, &["get", "k19999"]).code, 1, "the script stopped");
 }
+
+// ---- documents (#127) ----
+
+#[test]
+fn documents_from_the_command_line() {
+    let srv = start(false);
+    let addr = srv.addr();
+    assert_eq!(
+        ok(&run(
+            &srv,
+            &["doc", "insert", "users", "ada", r#"{ "name": "Ada" }"#]
+        )),
+        "OK\n"
+    );
+    let dup = run(&srv, &["doc", "insert", "users", "ada", "{}"]);
+    assert_eq!(dup.code, 7, "{}", dup.stderr);
+    assert_eq!(
+        ok(&run(&srv, &["doc", "get", "users", "ada"])),
+        "{\"name\":\"Ada\"}\n"
+    );
+    assert_eq!(run(&srv, &["doc", "get", "users", "nobody"]).code, 1);
+    assert_eq!(
+        ok(&run(
+            &srv,
+            &["doc", "patch", "users", "ada", r#"{"age":36}"#]
+        )),
+        "{\"name\":\"Ada\",\"age\":36}\n"
+    );
+    assert_eq!(run(&srv, &["doc", "replace", "users", "zed", "{}"]).code, 1);
+    assert_eq!(run(&srv, &["doc", "patch", "users", "zed", "{}"]).code, 1);
+    // the JSON from stdin, with a string that needs escapes
+    let o = cli(
+        &[
+            "--addr",
+            &addr,
+            "--no-retry",
+            "doc",
+            "upsert",
+            "users",
+            "zed",
+            "-",
+        ],
+        "{\"bio\":\"line1\\nline2 \u{202e}evil\"}",
+    );
+    assert_eq!(ok(&o), "OK\n");
+    // still JSON, with the bidi override escaped
+    assert_eq!(
+        ok(&run(&srv, &["doc", "get", "users", "zed"])),
+        "{\"bio\":\"line1\\nline2 \\u202eevil\"}\n"
+    );
+    assert_eq!(
+        ok(&run(&srv, &["doc", "list", "users"])),
+        "ada\t{\"name\":\"Ada\",\"age\":36}\nzed\t{\"bio\":\"line1\\nline2 \\u202eevil\"}\n"
+    );
+    assert_eq!(
+        ok(&run(&srv, &["doc", "list", "--limit", "1", "users"])),
+        "ada\t{\"name\":\"Ada\",\"age\":36}\n"
+    );
+    assert_eq!(ok(&run(&srv, &["collections"])), "users\n");
+    assert_eq!(
+        ok(&run(&srv, &["--json", "doc", "get", "users", "ada"])),
+        "{\"collection\":\"users\",\"id\":\"ada\",\"doc\":{\"name\":\"Ada\",\"age\":36}}\n"
+    );
+    assert_eq!(
+        ok(&run(&srv, &["--json", "collections"])),
+        "{\"collection\":\"users\"}\n"
+    );
+    assert_eq!(ok(&run(&srv, &["doc", "delete", "users", "zed"])), "OK\n");
+    assert_eq!(run(&srv, &["doc", "delete", "users", "zed"]).code, 1);
+    // bad input
+    let bad = run(&srv, &["doc", "insert", "users", "x", "[1]"]);
+    assert_eq!(bad.code, 5, "{}", bad.stderr);
+    assert!(bad.stderr.contains("object"), "{}", bad.stderr);
+    assert_eq!(run(&srv, &["doc", "insert", "bad name", "x", "{}"]).code, 2);
+    assert_eq!(run(&srv, &["doc"]).code, 2);
+    assert_eq!(run(&srv, &["doc", "frob", "a"]).code, 2);
+    assert_eq!(run(&srv, &["doc", "get", "users"]).code, 2);
+    // interactive
+    let o = cli(
+        &["--addr", &addr, "--no-retry"],
+        "doc insert notes n1 \"{\\\"t\\\":1}\"\ndoc get notes n1\ndoc get notes n2\ncollections\n",
+    );
+    assert_eq!(ok(&o), "OK\n{\"t\":1}\n(nil)\nnotes\nusers\n");
+}
