@@ -54,7 +54,7 @@ use crate::env::{std_env, EnvRef, EnvStream};
 use crate::scram::{AuthError, ClientSession, MECHANISM, MIN_ITERATIONS};
 use crate::wire::{
     self, kind, ErrorCode, Request, Response, MAX_KEY_LEN, MAX_RESPONSE_FRAME, MAX_SCAN_ROWS,
-    MAX_VALUE_LEN, VERSION,
+    MAX_VALUE_LEN, MIN_VERSION, VERSION,
 };
 
 /// What went wrong.
@@ -326,6 +326,8 @@ pub struct Client {
     // set from writing a request until its whole answer is read: a client
     // dropped (or panicking) in between holds a stream mid-answer
     in_flight: bool,
+    // the protocol version of the current connection
+    version: u16,
 }
 
 impl fmt::Debug for Client {
@@ -359,6 +361,135 @@ impl Client {
             stream: None,
             next_id: 1,
             in_flight: false,
+            version: 0,
+        }
+    }
+
+    /// The protocol version of the open connection, 0 when not connected.
+    /// Documents need version 2.
+    pub fn protocol_version(&self) -> u16 {
+        if self.stream.is_some() {
+            self.version
+        } else {
+            0
+        }
+    }
+
+    /// Adds a JSON document (an object) to a collection; the server answers
+    /// once it's durable. Fails with [`ErrorCode::CONFLICT`] if the id
+    /// exists. Unlike the other calls, an insert is never sent twice: after a
+    /// network error it may or may not have happened, so read it back.
+    pub fn insert(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
+        check_doc(coll, Some(id), Some(json))?;
+        let req = Request::DocInsert {
+            coll: coll.into(),
+            id: id.into(),
+            doc: json.into(),
+        };
+        self.with_retry(|c| c.ensure_connected())?;
+        self.call_once(&req, kind::OK).map(|_| ())
+    }
+
+    /// A document's JSON, or `None`.
+    pub fn get_doc(&mut self, coll: &str, id: &str) -> Result<Option<String>> {
+        check_doc(coll, Some(id), None)?;
+        let req = Request::DocGet {
+            coll: coll.into(),
+            id: id.into(),
+        };
+        match self.call(&req, kind::VALUE)? {
+            Response::Value(v) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Replaces a document; [`ErrorCode::NOT_FOUND`] if it doesn't exist.
+    pub fn replace(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
+        check_doc(coll, Some(id), Some(json))?;
+        let req = Request::DocReplace {
+            coll: coll.into(),
+            id: id.into(),
+            doc: json.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// Writes a document whether or not it exists.
+    pub fn upsert(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
+        check_doc(coll, Some(id), Some(json))?;
+        let req = Request::DocUpsert {
+            coll: coll.into(),
+            id: id.into(),
+            doc: json.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// Applies an RFC 7396 merge patch (a JSON object) and returns the
+    /// patched document. A merge patch applied twice gives the same result,
+    /// so a retry is safe.
+    pub fn patch(&mut self, coll: &str, id: &str, patch: &str) -> Result<String> {
+        check_doc(coll, Some(id), Some(patch))?;
+        let req = Request::DocPatch {
+            coll: coll.into(),
+            id: id.into(),
+            patch: patch.into(),
+        };
+        match self.call(&req, kind::VALUE)? {
+            Response::Value(Some(v)) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Deletes a document; `false` if it didn't exist. After a retry,
+    /// `false` can also mean the first attempt deleted it.
+    pub fn delete_doc(&mut self, coll: &str, id: &str) -> Result<bool> {
+        check_doc(coll, Some(id), None)?;
+        let req = Request::DocDelete {
+            coll: coll.into(),
+            id: id.into(),
+        };
+        match self.call(&req, kind::OK) {
+            Ok(_) => Ok(true),
+            Err(Error::Server { code, .. }) if code == ErrorCode::NOT_FOUND => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// One page of at most `limit` documents (capped at 1000) after the id
+    /// `after`, as (id, JSON) rows. Pass [`Page::next`] as the next `after`.
+    pub fn doc_page(&mut self, coll: &str, after: Option<&str>, limit: u32) -> Result<Page> {
+        check_doc(coll, after, None)?;
+        if limit == 0 {
+            return Err(Error::InvalidInput("scan limit must be at least 1".into()));
+        }
+        let req = Request::DocScan {
+            coll: coll.into(),
+            after: after.map(str::to_string),
+            limit,
+        };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, next } => Ok(Page { rows, next }),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Every document in a collection, in id order, a page at a time.
+    pub fn docs(&mut self, coll: &str) -> Docs<'_> {
+        Docs {
+            client: self,
+            coll: coll.to_string(),
+            after: None,
+            rows: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// Every collection that has had a document.
+    pub fn collections(&mut self) -> Result<Vec<String>> {
+        match self.call(&Request::Collections, kind::ROWS)? {
+            Response::Rows { rows, .. } => Ok(rows.into_iter().map(|(n, _)| n).collect()),
+            r => Err(unexpected(&r)),
         }
     }
 
@@ -593,7 +724,7 @@ impl Client {
         let (min_iterations, max_iterations) = (self.opts.min_iterations, self.opts.max_iterations);
         let hello_id = self.take_id();
         let hello = Request::Hello {
-            min_version: VERSION,
+            min_version: MIN_VERSION,
             max_version: VERSION,
             capabilities: 0,
             mechanism: if login.is_some() { MECHANISM } else { "NONE" }.to_string(),
@@ -637,11 +768,12 @@ impl Client {
         }
         match read_response(&mut t)? {
             (id, Response::Welcome { version, .. }) if id == hello_id => {
-                if version != VERSION {
+                if !(MIN_VERSION..=VERSION).contains(&version) {
                     return Err(Error::Protocol(format!(
-                        "server picked version {version}; we offered only {VERSION}"
+                        "server picked version {version}; we offered {MIN_VERSION} to {VERSION}"
                     )));
                 }
+                self.version = version;
                 Ok(())
             }
             (id, Response::Error { code, message }) if id == hello_id || id == 0 => {
@@ -720,6 +852,23 @@ fn resolve(addr: impl ToSocketAddrs) -> Result<Vec<SocketAddr>> {
         return Err(Error::InvalidInput("address resolved to nothing".into()));
     }
     Ok(addrs)
+}
+
+// the server's rules, checked before anything is sent
+fn check_doc(coll: &str, id: Option<&str>, json: Option<&str>) -> Result<()> {
+    crate::docs::check_collection(coll).map_err(|e| Error::InvalidInput(e.to_string()))?;
+    if let Some(id) = id {
+        crate::docs::check_id(id).map_err(|e| Error::InvalidInput(e.to_string()))?;
+    }
+    if let Some(j) = json {
+        if j.len() > MAX_VALUE_LEN {
+            return Err(Error::InvalidInput(format!(
+                "the document is {} bytes; the limit is {MAX_VALUE_LEN}",
+                j.len()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_key(key: &str) -> Result<()> {
@@ -921,6 +1070,61 @@ impl Iterator for Scan<'_> {
                     self.rows.extend(p.rows);
                     self.done = p.next.is_none();
                     self.next = p.next;
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+/// Documents of a collection as (id, JSON), fetched a page at a time. See
+/// [`Client::docs`]. After an error the iterator ends.
+pub struct Docs<'c> {
+    client: &'c mut Client,
+    coll: String,
+    after: Option<String>,
+    rows: VecDeque<(String, String)>,
+    done: bool,
+}
+
+impl Iterator for Docs<'_> {
+    type Item = Result<(String, String)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(row) = self.rows.pop_front() {
+                return Some(Ok(row));
+            }
+            if self.done {
+                return None;
+            }
+            match self
+                .client
+                .doc_page(&self.coll, self.after.as_deref(), MAX_SCAN_ROWS)
+            {
+                Ok(p) => {
+                    // ids must climb past the cursor, or a bad server could
+                    // loop us forever
+                    let mut last = self.after.clone();
+                    for (id, _) in &p.rows {
+                        if last.as_deref().is_some_and(|l| id.as_str() <= l) {
+                            self.done = true;
+                            return Some(Err(Error::Protocol("document ids out of order".into())));
+                        }
+                        last = Some(id.clone());
+                    }
+                    if p.next.is_some() && (p.rows.is_empty() || p.next != last) {
+                        self.done = true;
+                        return Some(Err(Error::Protocol(
+                            "a document page's cursor doesn't follow its rows".into(),
+                        )));
+                    }
+                    self.rows.extend(p.rows);
+                    self.done = p.next.is_none();
+                    self.after = p.next;
                 }
                 Err(e) => {
                     self.done = true;

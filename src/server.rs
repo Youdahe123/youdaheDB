@@ -28,7 +28,7 @@ use crate::scram::{ServerSession, MECHANISM};
 use crate::users::UsersFile;
 use crate::wire::{
     self, kind, ErrorCode, Request, Response, WireError, HEADER_LEN, MAX_FRAME, MAX_HELLO_FRAME,
-    MAX_RESPONSE_FRAME, MAX_SCAN_BYTES, MAX_SCAN_ROWS, ROW_OVERHEAD, VERSION,
+    MAX_RESPONSE_FRAME, MAX_SCAN_BYTES, MAX_SCAN_ROWS, MIN_VERSION, ROW_OVERHEAD, VERSION,
 };
 
 /// How long shutdown lets requests in progress send their answers before
@@ -474,6 +474,7 @@ impl Conn {
                 ),
             );
         }
+        let version: u16;
         match Request::decode(frame.kind, &frame.body) {
             Ok(Request::Hello {
                 min_version,
@@ -481,18 +482,21 @@ impl Conn {
                 mechanism,
                 ..
             }) => {
-                if min_version > VERSION || max_version < VERSION {
+                // the newest version both sides speak
+                let picked = max_version.min(VERSION);
+                if picked < min_version || picked < MIN_VERSION {
                     return self.fatal(
                         frame.id,
                         WireError::new(
                             ErrorCode::UNSUPPORTED_VERSION,
                             format!(
-                                "server speaks version {VERSION} only; client asked for \
-                                 {min_version} to {max_version}"
+                                "server speaks versions {MIN_VERSION} to {VERSION}; client \
+                                 asked for {min_version} to {max_version}"
                             ),
                         ),
                     );
                 }
+                version = picked;
                 match &cfg.users {
                     None if mechanism != "NONE" => {
                         return self.fatal(
@@ -523,7 +527,7 @@ impl Conn {
             Err(e) => return self.fatal(frame.id, e),
         }
         let welcome = Response::Welcome {
-            version: VERSION,
+            version,
             capabilities: 0,
         };
         self.send(frame.id, &welcome, cfg.write_timeout)?;
@@ -564,6 +568,17 @@ impl Conn {
                 (error(e), None)
             } else {
                 match Request::decode(frame.kind, &frame.body) {
+                    Ok(req) if req.since() > version => {
+                        let e = WireError::new(
+                            ErrorCode::BAD_REQUEST,
+                            format!(
+                                "this request needs protocol version {}; the connection \
+                                 speaks {version}",
+                                req.since()
+                            ),
+                        );
+                        (error(e), None)
+                    }
                     Ok(req) => {
                         drop(frame.body);
                         execute(shared, req)
@@ -764,6 +779,57 @@ fn engine_error(e: io::Error) -> Response {
     error(WireError::new(code, e.to_string()))
 }
 
+fn doc_error(e: crate::docs::DocError) -> Response {
+    use crate::docs::DocError;
+    let code = match &e {
+        DocError::Invalid(_) => ErrorCode::INVALID_DOCUMENT,
+        DocError::TooLarge(_) => ErrorCode::TOO_LARGE,
+        DocError::Conflict => ErrorCode::CONFLICT,
+        DocError::NotFound => ErrorCode::NOT_FOUND,
+        DocError::Io(e) => return engine_error(io::Error::new(e.kind(), e.to_string())),
+    };
+    error(WireError::new(code, e.to_string()))
+}
+
+// a Value response, charged to the budget until sent
+fn value_response(shared: &Shared, v: String) -> (Response, Option<Reserved<'_>>) {
+    let Some(reserved) = shared.reserve(2 * (v.len() + 64)) else {
+        return (busy(), None);
+    };
+    (Response::Value(Some(v)), Some(reserved))
+}
+
+// One page of documents, as Scan's pages: up to `limit` rows within
+// MAX_SCAN_BYTES, with `next` (the last id) when there may be more.
+fn doc_page(
+    db: &Engine,
+    coll: &str,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<(Response, usize), crate::docs::DocError> {
+    // one past the page tells whether there may be more
+    let docs = db.doc_scan(coll, after, limit as usize + 1)?;
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    let mut more = false;
+    for (id, v) in docs {
+        let text = v.to_json();
+        let size = id.len() + text.len() + ROW_OVERHEAD;
+        if rows.len() == limit as usize || (!rows.is_empty() && bytes + size > MAX_SCAN_BYTES) {
+            more = true;
+            break;
+        }
+        bytes += size;
+        rows.push((id, text));
+    }
+    let next = if more {
+        rows.last().map(|(id, _)| id.clone())
+    } else {
+        None
+    };
+    Ok((Response::Rows { rows, next }, bytes))
+}
+
 fn busy() -> Response {
     error(WireError::new(
         ErrorCode::BUSY,
@@ -800,6 +866,62 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
             .put(&key, &value)
             .map_or_else(engine_error, |()| Response::Ok),
         Request::Delete { key } => db.delete(&key).map_or_else(engine_error, |()| Response::Ok),
+        Request::DocInsert { coll, id, doc } => {
+            match crate::docs::parse_document(&doc).and_then(|d| db.doc_insert(&coll, &id, &d)) {
+                Ok(()) => Response::Ok,
+                Err(e) => doc_error(e),
+            }
+        }
+        Request::DocReplace { coll, id, doc } => {
+            match crate::docs::parse_document(&doc).and_then(|d| db.doc_replace(&coll, &id, &d)) {
+                Ok(()) => Response::Ok,
+                Err(e) => doc_error(e),
+            }
+        }
+        Request::DocUpsert { coll, id, doc } => {
+            match crate::docs::parse_document(&doc).and_then(|d| db.doc_upsert(&coll, &id, &d)) {
+                Ok(()) => Response::Ok,
+                Err(e) => doc_error(e),
+            }
+        }
+        Request::DocDelete { coll, id } => match db.doc_delete(&coll, &id) {
+            Ok(true) => Response::Ok,
+            Ok(false) => error(WireError::new(
+                ErrorCode::NOT_FOUND,
+                "no document with that id",
+            )),
+            Err(e) => doc_error(e),
+        },
+        Request::DocGet { coll, id } => match db.doc_get(&coll, &id) {
+            Ok(Some(v)) => return value_response(shared, v.to_json()),
+            Ok(None) => Response::Value(None),
+            Err(e) => doc_error(e),
+        },
+        Request::DocPatch { coll, id, patch } => {
+            match crate::docs::parse_document(&patch).and_then(|p| db.doc_patch(&coll, &id, &p)) {
+                Ok(v) => return value_response(shared, v.to_json()),
+                Err(e) => doc_error(e),
+            }
+        }
+        Request::DocScan { coll, after, limit } => {
+            let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
+                return (busy(), None);
+            };
+            return match doc_page(db, &coll, after.as_deref(), limit.min(MAX_SCAN_ROWS)) {
+                Ok((response, bytes)) => {
+                    reserved.shrink_to(2 * (bytes + 64));
+                    (response, Some(reserved))
+                }
+                Err(e) => (doc_error(e), None),
+            };
+        }
+        Request::Collections => match db.collections() {
+            Ok(names) => Response::Rows {
+                rows: names.into_iter().map(|n| (n, String::new())).collect(),
+                next: None,
+            },
+            Err(e) => doc_error(e),
+        },
         Request::Scan { start, end, limit } => {
             // while collecting: the page and the one row read past it
             let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {

@@ -1,0 +1,301 @@
+//! JSON documents (#127) over the wire: protocol v2 negotiation, every
+//! document request, and the Rust client against a real server.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use youdaheDB::client::{Client, Error};
+use youdaheDB::env::std_env;
+use youdaheDB::server::{Server, ServerConfig};
+use youdaheDB::wire::{self, kind, ErrorCode, Request, Response, MAX_RESPONSE_FRAME};
+use youdaheDB::Engine;
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+struct Running {
+    server: Server,
+    dir: PathBuf,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.server.shutdown();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn start() -> Running {
+    let dir = std::env::temp_dir().join(format!(
+        "ydb-docs-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let engine = Engine::open(dir.join("db").to_str().unwrap()).unwrap();
+    let cfg = ServerConfig {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        ..ServerConfig::default()
+    };
+    Running {
+        server: Server::start(engine, &std_env(), cfg).unwrap(),
+        dir,
+    }
+}
+
+// a raw connection that says Hello with a version range
+fn raw(addr: SocketAddr, min: u16, max: u16) -> (TcpStream, Response) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let hello = Request::Hello {
+        min_version: min,
+        max_version: max,
+        capabilities: 0,
+        mechanism: "NONE".into(),
+    };
+    s.write_all(&hello.encode(1)).unwrap();
+    let r = read(&mut s);
+    (s, r)
+}
+
+fn read(s: &mut TcpStream) -> Response {
+    let f = wire::read_frame(s, MAX_RESPONSE_FRAME).unwrap();
+    Response::decode(f.kind, &f.body).unwrap()
+}
+
+fn call(s: &mut TcpStream, id: u32, req: &Request) -> Response {
+    s.write_all(&req.encode(id)).unwrap();
+    read(s)
+}
+
+fn code(r: &Response) -> ErrorCode {
+    match r {
+        Response::Error { code, .. } => *code,
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_server_picks_the_newest_common_version() {
+    let srv = start();
+    let addr = srv.server.local_addr();
+    for (min, max, want) in [(1, 1, 1), (1, 2, 2), (2, 2, 2), (1, 9, 2), (2, 9, 2)] {
+        let (_s, r) = raw(addr, min, max);
+        assert!(
+            matches!(r, Response::Welcome { version, .. } if version == want),
+            "{min}..{max}: {r:?}"
+        );
+    }
+    for (min, max) in [(3, 9), (0, 0)] {
+        let (mut s, r) = raw(addr, min, max);
+        assert_eq!(code(&r), ErrorCode::UNSUPPORTED_VERSION, "{min}..{max}");
+        // and the server closes
+        let mut b = [0u8; 1];
+        assert!(matches!(s.read(&mut b), Ok(0) | Err(_)));
+    }
+}
+
+#[test]
+fn a_version_1_session_refuses_documents_but_keeps_going() {
+    let srv = start();
+    let (mut s, _) = raw(srv.server.local_addr(), 1, 1);
+    let r = call(&mut s, 2, &Request::Collections);
+    assert_eq!(code(&r), ErrorCode::BAD_REQUEST);
+    assert!(matches!(&r, Response::Error { message, .. } if message.contains("version 2")));
+    assert_eq!(call(&mut s, 3, &Request::Ping), Response::Pong);
+}
+
+#[test]
+fn every_document_request_over_the_wire() {
+    let srv = start();
+    let (mut s, _) = raw(srv.server.local_addr(), 1, 2);
+    let ins = |id: &str, doc: &str| Request::DocInsert {
+        coll: "users".into(),
+        id: id.into(),
+        doc: doc.into(),
+    };
+    assert_eq!(
+        call(&mut s, 2, &ins("1", r#" { "name" : "Ada" } "#)),
+        Response::Ok
+    );
+    assert_eq!(code(&call(&mut s, 3, &ins("1", "{}"))), ErrorCode::CONFLICT);
+    assert_eq!(
+        code(&call(&mut s, 4, &ins("2", "[1]"))),
+        ErrorCode::INVALID_DOCUMENT
+    );
+    let r = call(&mut s, 5, &ins("2", r#"{"a":1,}"#));
+    assert!(
+        matches!(&r, Response::Error { code, message } if *code == ErrorCode::INVALID_DOCUMENT && message.contains("byte")),
+        "{r:?}"
+    );
+    let get = |id: &str| Request::DocGet {
+        coll: "users".into(),
+        id: id.into(),
+    };
+    assert_eq!(
+        call(&mut s, 6, &get("1")),
+        Response::Value(Some(r#"{"name":"Ada"}"#.into())),
+        "stored normalized"
+    );
+    assert_eq!(call(&mut s, 7, &get("9")), Response::Value(None));
+    let patch = Request::DocPatch {
+        coll: "users".into(),
+        id: "1".into(),
+        patch: r#"{"age":36}"#.into(),
+    };
+    assert_eq!(
+        call(&mut s, 8, &patch),
+        Response::Value(Some(r#"{"name":"Ada","age":36}"#.into()))
+    );
+    let rep = Request::DocReplace {
+        coll: "users".into(),
+        id: "9".into(),
+        doc: "{}".into(),
+    };
+    assert_eq!(code(&call(&mut s, 9, &rep)), ErrorCode::NOT_FOUND);
+    let up = Request::DocUpsert {
+        coll: "users".into(),
+        id: "9".into(),
+        doc: "{}".into(),
+    };
+    assert_eq!(call(&mut s, 10, &up), Response::Ok);
+    let bad_coll = Request::DocGet {
+        coll: "no spaces".into(),
+        id: "1".into(),
+    };
+    assert_eq!(
+        code(&call(&mut s, 11, &bad_coll)),
+        ErrorCode::INVALID_DOCUMENT
+    );
+    let scan = |after: Option<&str>, limit| Request::DocScan {
+        coll: "users".into(),
+        after: after.map(Into::into),
+        limit,
+    };
+    match call(&mut s, 12, &scan(None, 1)) {
+        Response::Rows { rows, next } => {
+            assert_eq!(
+                rows,
+                vec![("1".into(), r#"{"name":"Ada","age":36}"#.into())]
+            );
+            assert_eq!(next.as_deref(), Some("1"));
+        }
+        r => panic!("{r:?}"),
+    }
+    match call(&mut s, 13, &scan(Some("1"), 5)) {
+        Response::Rows { rows, next } => {
+            assert_eq!(rows, vec![("9".into(), "{}".into())]);
+            assert_eq!(next, None);
+        }
+        r => panic!("{r:?}"),
+    }
+    let del = Request::DocDelete {
+        coll: "users".into(),
+        id: "9".into(),
+    };
+    assert_eq!(call(&mut s, 14, &del), Response::Ok);
+    assert_eq!(code(&call(&mut s, 15, &del)), ErrorCode::NOT_FOUND);
+    assert_eq!(
+        call(&mut s, 16, &Request::Collections),
+        Response::Rows {
+            rows: vec![("users".into(), String::new())],
+            next: None
+        }
+    );
+    // the key-value API can't see or touch them
+    let kv = call(
+        &mut s,
+        17,
+        &Request::Scan {
+            start: None,
+            end: None,
+            limit: 100,
+        },
+    );
+    assert_eq!(
+        kv,
+        Response::Rows {
+            rows: vec![],
+            next: None
+        }
+    );
+    let sneaky = Request::Put {
+        key: "\0d\0users\u{0}1".into(),
+        value: "{}".into(),
+    };
+    assert_eq!(code(&call(&mut s, 18, &sneaky)), ErrorCode::BAD_REQUEST);
+    assert_eq!(call(&mut s, 19, &Request::Ping), Response::Pong);
+}
+
+#[test]
+fn malformed_document_bodies_are_refused() {
+    let srv = start();
+    let (mut s, _) = raw(srv.server.local_addr(), 2, 2);
+    for (k, body) in [
+        (kind::DOC_INSERT, vec![]),
+        (kind::DOC_GET, vec![1, 0, 0, 0, b'a']),
+        (kind::DOC_SCAN, vec![1, 0, 0, 0, b'a', 0, 0, 0, 0, 0]),
+        (kind::DOC_SCAN, vec![1, 0, 0, 0, b'a', 7]),
+        (kind::COLLECTIONS, vec![0]),
+    ] {
+        let mut f = Vec::new();
+        f.extend(((6 + body.len()) as u32).to_le_bytes());
+        f.push(k);
+        f.push(0);
+        f.extend(9u32.to_le_bytes());
+        f.extend(&body);
+        s.write_all(&f).unwrap();
+        assert_eq!(code(&read(&mut s)), ErrorCode::BAD_REQUEST, "kind {k:#x}");
+    }
+    assert_eq!(call(&mut s, 2, &Request::Ping), Response::Pong);
+}
+
+#[test]
+fn the_client_does_documents() {
+    let srv = start();
+    let mut c = Client::connect(srv.server.local_addr()).unwrap();
+    assert_eq!(c.protocol_version(), 2);
+    c.insert("users", "ada", r#"{"name":"Ada"}"#).unwrap();
+    let e = c.insert("users", "ada", "{}").unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::CONFLICT));
+    assert!(!e.is_transient());
+    assert_eq!(
+        c.get_doc("users", "ada").unwrap().as_deref(),
+        Some(r#"{"name":"Ada"}"#)
+    );
+    assert_eq!(c.get_doc("users", "nobody").unwrap(), None);
+    assert_eq!(
+        c.patch("users", "ada", r#"{"lang":"en"}"#).unwrap(),
+        r#"{"name":"Ada","lang":"en"}"#
+    );
+    assert_eq!(
+        c.replace("users", "zed", "{}").unwrap_err().code(),
+        Some(ErrorCode::NOT_FOUND)
+    );
+    c.upsert("users", "zed", r#"{"z":1}"#).unwrap();
+    for i in 0..2500 {
+        c.insert("many", &format!("{i:05}"), &format!(r#"{{"i":{i}}}"#))
+            .unwrap();
+    }
+    let ids: Vec<String> = c.docs("many").map(|r| r.unwrap().0).collect();
+    assert_eq!(ids.len(), 2500, "pages across the 1000-row cap");
+    assert!(ids.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(c.collections().unwrap(), ["many", "users"]);
+    assert!(c.delete_doc("users", "zed").unwrap());
+    assert!(!c.delete_doc("users", "zed").unwrap());
+    // checked before sending
+    assert!(matches!(
+        c.insert("bad name", "1", "{}"),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        c.get_doc("users", ""),
+        Err(Error::InvalidInput(_))
+    ));
+    // plain keys and documents don't mix
+    c.put("users", "a plain key").unwrap();
+    assert_eq!(c.get("users").unwrap().as_deref(), Some("a plain key"));
+}
