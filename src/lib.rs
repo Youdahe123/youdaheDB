@@ -44,6 +44,7 @@ mod bloom;
 pub mod client;
 pub mod config;
 pub mod crypto;
+pub mod docs;
 mod engine;
 pub mod env;
 mod hash_ring;
