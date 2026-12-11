@@ -82,6 +82,27 @@ Five layers, each owning one concern in the data lifecycle. The storage layer is
 
 ---
 
+## Install
+
+No Rust needed: every [release](https://github.com/Youdahe123/youdaheDB/releases) has the server and the CLI for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64, fully static) and Windows.
+
+```
+# pick your platform from the release page, e.g. Apple Silicon:
+curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.0/youdahedb-0.1.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.0/SHA256SUMS
+shasum -a 256 --ignore-missing -c SHA256SUMS     # Linux: sha256sum --ignore-missing -c SHA256SUMS
+tar xzf youdahedb-0.1.0-aarch64-apple-darwin.tar.gz
+cd youdahedb-0.1.0-aarch64-apple-darwin
+
+./youdahedb-server &
+./youdahedb-cli put greeting "hello world"
+./youdahedb-cli get greeting
+```
+
+The binaries aren't signed. On macOS, a downloaded binary is quarantined: clear it with `xattr -d com.apple.quarantine youdahedb-server youdahedb-cli`, or allow it in System Settings → Privacy & Security. On Windows, unzip and choose More info → Run anyway if SmartScreen asks.
+
+Building from source works too: `cargo build --release` (no dependencies to download).
+
 ## Try it
 
 ```
