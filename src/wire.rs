@@ -51,7 +51,7 @@ pub mod kind {
     pub const PUT: u8 = 0x04;
     pub const DELETE: u8 = 0x05;
     pub const SCAN: u8 = 0x06;
-    /// Reserved for authentication (SCRAM-SHA-256), not yet accepted.
+    /// One SCRAM-SHA-256 message from the client, during the handshake (#117).
     pub const AUTH: u8 = 0x07;
     /// Reserved for upgrading the connection to TLS, not yet accepted.
     pub const STARTTLS: u8 = 0x7F;
@@ -61,6 +61,8 @@ pub mod kind {
     pub const VALUE: u8 = 0x83;
     pub const OK: u8 = 0x84;
     pub const ROWS: u8 = 0x86;
+    /// One SCRAM-SHA-256 message from the server, during the handshake.
+    pub const AUTH_REPLY: u8 = 0x87;
     pub const ERROR: u8 = 0xFF;
 }
 
@@ -119,6 +121,11 @@ pub enum Request {
         end: Option<String>,
         limit: u32,
     },
+    /// A SCRAM message (client-first or client-final), only between Hello
+    /// and Welcome.
+    Auth {
+        data: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +144,10 @@ pub enum Response {
     Rows {
         rows: Vec<(String, String)>,
         next: Option<String>,
+    },
+    /// A SCRAM message (server-first or server-final), answering an Auth.
+    AuthReply {
+        data: String,
     },
     Error {
         code: ErrorCode,
@@ -355,6 +366,10 @@ impl Request {
                 w.opt(end.as_deref());
                 w.u32(*limit);
             }
+            Request::Auth { data } => {
+                w = Writer::frame(kind::AUTH, id);
+                w.str(data);
+            }
         }
         w.finish()
     }
@@ -401,6 +416,9 @@ impl Request {
                 }
                 Request::Scan { start, end, limit }
             }
+            kind::AUTH => Request::Auth {
+                data: r.str("data")?,
+            },
             other => return Err(WireError::bad(format!("unknown request kind {other:#04x}"))),
         };
         r.end()?;
@@ -435,6 +453,10 @@ impl Response {
                     w.str(v);
                 }
                 w.opt(next.as_deref());
+            }
+            Response::AuthReply { data } => {
+                w = Writer::frame(kind::AUTH_REPLY, id);
+                w.str(data);
             }
             Response::Error { code, message } => {
                 w = Writer::frame(kind::ERROR, id);
@@ -471,6 +493,9 @@ impl Response {
                     next: r.opt("next")?,
                 }
             }
+            kind::AUTH_REPLY => Response::AuthReply {
+                data: r.str("data")?,
+            },
             kind::ERROR => Response::Error {
                 code: ErrorCode(r.u16("code")?),
                 message: r.str("message")?,
@@ -586,7 +611,7 @@ mod tests {
         assert!(Request::decode(kind::SCAN, &[2, 0, 1, 0, 0, 0]).is_err());
         // limit 0, unknown kinds, the reserved ones, a response kind
         assert!(Request::decode(kind::SCAN, &[0, 0, 0, 0, 0, 0]).is_err());
-        for k in [0x00, kind::AUTH, 0x42, kind::STARTTLS, kind::PONG] {
+        for k in [0x00, 0x42, kind::STARTTLS, kind::PONG] {
             assert_eq!(
                 Request::decode(k, &[]).unwrap_err().code,
                 ErrorCode::BAD_REQUEST

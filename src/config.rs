@@ -108,6 +108,10 @@ pub struct ServerSettings {
     /// `IP:PORT` or `localhost:PORT`; kept as written.
     pub listen: String,
     pub allow_plaintext_remote: bool,
+    /// Path of the users file; empty means no authentication.
+    pub users_file: String,
+    pub max_unauthenticated: u64,
+    pub max_unauthenticated_per_ip: u64,
     pub max_connections: u64,
     pub memory_budget: u64,
     pub handshake_timeout: Duration,
@@ -122,6 +126,9 @@ impl Default for ServerSettings {
         ServerSettings {
             listen: s.listen.to_string(),
             allow_plaintext_remote: s.allow_plaintext_remote,
+            users_file: String::new(),
+            max_unauthenticated: s.max_unauthenticated as u64,
+            max_unauthenticated_per_ip: s.max_unauthenticated_per_ip as u64,
             max_connections: s.max_connections as u64,
             memory_budget: s.memory_budget as u64,
             handshake_timeout: s.handshake_timeout,
@@ -221,7 +228,29 @@ const KEYS: &[Key] = &[
         "server",
         "allow_plaintext_remote",
         Kind::Bool,
-        "listen on a non-loopback address without TLS; until #117 also without auth",
+        "listen on a non-loopback address without TLS (traffic and sessions can be \
+         read and taken over on the path)",
+    ),
+    key(
+        "server",
+        "users_file",
+        Kind::Str,
+        "users who must log in with SCRAM-SHA-256 (made with --add-user; mode 0600); \
+         \"\" means no authentication",
+    ),
+    key(
+        "server",
+        "max_unauthenticated",
+        Kind::Count,
+        "with users: connections still logging in, at most (1..=8192; max_connections \
+         still applies)",
+    ),
+    key(
+        "server",
+        "max_unauthenticated_per_ip",
+        Kind::Count,
+        "with users: connections logging in from one IPv4 address or IPv6 /64 \
+         (1..=8192; the lower cap applies)",
     ),
     key(
         "server",
@@ -483,6 +512,11 @@ impl Config {
                     v => return Err(format!("expected true or false, found {}", describe(&v))),
                 }
             }
+            ("server", "users_file") => self.server.users_file = string(v)?,
+            ("server", "max_unauthenticated") => self.server.max_unauthenticated = count(v)?,
+            ("server", "max_unauthenticated_per_ip") => {
+                self.server.max_unauthenticated_per_ip = count(v)?
+            }
             ("server", "max_connections") => self.server.max_connections = count(v)?,
             ("server", "memory_budget") => self.server.memory_budget = size(v)?,
             ("server", "handshake_timeout") => self.server.handshake_timeout = duration(v)?,
@@ -510,6 +544,11 @@ impl Config {
             },
             ("server", "listen") => quote(&self.server.listen),
             ("server", "allow_plaintext_remote") => self.server.allow_plaintext_remote.to_string(),
+            ("server", "users_file") => quote(&self.server.users_file),
+            ("server", "max_unauthenticated") => self.server.max_unauthenticated.to_string(),
+            ("server", "max_unauthenticated_per_ip") => {
+                self.server.max_unauthenticated_per_ip.to_string()
+            }
             ("server", "max_connections") => self.server.max_connections.to_string(),
             ("server", "memory_budget") => render_size(self.server.memory_budget),
             ("server", "handshake_timeout") => render_duration(self.server.handshake_timeout),
@@ -578,6 +617,7 @@ impl Config {
         for (name, v) in [
             ("storage.dir", &s.dir),
             ("server.listen", &self.server.listen),
+            ("server.users_file", &self.server.users_file),
         ] {
             if v.chars().any(|c| c.is_control() && c != '\t' && c != '\n') {
                 fail(name, "must not contain control characters".into())?;
@@ -651,14 +691,29 @@ impl Config {
             )?,
             Some(addr) if !v.allow_plaintext_remote && !is_loopback_addr(&addr) => fail(
                 "server.listen",
-                "is not a loopback address; the server has no TLS (and until #117 no \
-                 authentication), so set server.allow_plaintext_remote = true \
-                 (--allow-plaintext-remote) to listen on it anyway"
+                "is not a loopback address; the server has no TLS, so set \
+                 server.allow_plaintext_remote = true (--allow-plaintext-remote) to listen \
+                 on it anyway (and set server.users_file, or anyone who reaches the port \
+                 can read and write everything)"
                     .into(),
             )?,
             Some(_) => {}
         }
         range("server.max_connections", v.max_connections, 1, 8192, num)?;
+        range(
+            "server.max_unauthenticated",
+            v.max_unauthenticated,
+            1,
+            8192,
+            num,
+        )?;
+        range(
+            "server.max_unauthenticated_per_ip",
+            v.max_unauthenticated_per_ip,
+            1,
+            8192,
+            num,
+        )?;
         let min_budget = 2 * MAX_RESPONSE_FRAME as u64 + MIB;
         range(
             "server.memory_budget",
@@ -721,13 +776,30 @@ impl Config {
         }
     }
 
-    /// The server's settings, validating first.
+    /// The users file named by `server.users_file`, loaded and checked;
+    /// None when it is empty (no authentication).
+    pub fn load_users(
+        &self,
+        env: &crate::env::EnvRef,
+    ) -> std::io::Result<Option<std::sync::Arc<crate::users::UsersFile>>> {
+        if self.server.users_file.is_empty() {
+            return Ok(None);
+        }
+        let path = std::path::Path::new(&self.server.users_file);
+        crate::users::UsersFile::load(env, path).map(|u| Some(std::sync::Arc::new(u)))
+    }
+
+    /// The server's settings, validating first. `users` is left empty: see
+    /// [`Config::load_users`].
     pub fn server_config(&self) -> Result<ServerConfig, ConfigError> {
         self.validate()?;
         let v = &self.server;
         Ok(ServerConfig {
             listen: parse_listen(&v.listen).expect("validated"),
             allow_plaintext_remote: v.allow_plaintext_remote,
+            users: None,
+            max_unauthenticated: v.max_unauthenticated as usize,
+            max_unauthenticated_per_ip: v.max_unauthenticated_per_ip as usize,
             max_connections: v.max_connections as usize,
             memory_budget: v.memory_budget as usize,
             handshake_timeout: v.handshake_timeout,

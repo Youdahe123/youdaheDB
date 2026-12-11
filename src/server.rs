@@ -8,8 +8,10 @@
 //! holding the engine's read lock and releases it before writing, so writers
 //! never wait on a slow client's socket.
 //!
-//! There is no authentication or encryption yet, so by default the server
-//! refuses to listen on anything but a loopback address.
+//! With a users file the server authenticates every connection with
+//! SCRAM-SHA-256 (#117); without one it offers only the `NONE` mechanism.
+//! There is no encryption either way, so by default the server refuses to
+//! listen on anything but a loopback address.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -19,8 +21,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::crypto::base64_encode;
 use crate::engine::Engine;
 use crate::env::{EnvListener, EnvRef, EnvStream, EnvThread};
+use crate::scram::{ServerSession, MECHANISM};
+use crate::users::UsersFile;
 use crate::wire::{
     self, kind, ErrorCode, Request, Response, WireError, HEADER_LEN, MAX_FRAME, MAX_HELLO_FRAME,
     MAX_RESPONSE_FRAME, MAX_SCAN_BYTES, MAX_SCAN_ROWS, ROW_OVERHEAD, VERSION,
@@ -30,14 +35,28 @@ use crate::wire::{
 /// it closes every connection outright.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
+/// How long a failed login waits before it is answered (#117).
+pub const AUTH_FAILURE_DELAY: Duration = Duration::from_secs(1);
+
 /// Server settings. [`ServerConfig::default`] listens on 127.0.0.1:7878.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
-    /// Listen on a non-loopback address even though there is no
-    /// authentication or encryption yet: anyone who can reach the port can
-    /// read and write everything.
+    /// Listen on a non-loopback address even though there is no encryption:
+    /// anyone on the path can read the traffic and take over a session after
+    /// login, and without `users` anyone who can reach the port can read and
+    /// write everything.
     pub allow_plaintext_remote: bool,
+    /// Who may log in (#117). With users, every connection must
+    /// authenticate with SCRAM-SHA-256 and `NONE` is refused; without, only
+    /// `NONE` is offered.
+    pub users: Option<Arc<UsersFile>>,
+    /// With users: connections still logging in, at most. One more is told
+    /// Busy and closed.
+    pub max_unauthenticated: usize,
+    /// With users: connections still logging in from one IPv4 address or
+    /// one IPv6 /64, at most.
+    pub max_unauthenticated_per_ip: usize,
     /// Connections served at once; one more is told Busy and closed.
     pub max_connections: usize,
     /// Bytes all connections may hold at once for request bodies and SCAN
@@ -58,6 +77,9 @@ impl Default for ServerConfig {
         ServerConfig {
             listen: SocketAddr::from(([127, 0, 0, 1], 7878)),
             allow_plaintext_remote: false,
+            users: None,
+            max_unauthenticated: 64,
+            max_unauthenticated_per_ip: 8,
             max_connections: 256,
             memory_budget: 512 << 20,
             handshake_timeout: Duration::from_secs(5),
@@ -92,6 +114,47 @@ struct Shared {
     accept_exited: AtomicBool,
     conns: Mutex<Conns>,
     budget: Mutex<usize>,
+    // taken after `conns` when both are held; a slot's drop takes only this
+    unauth: Mutex<Unauth>,
+}
+
+/// Connections still logging in, in all and per address group.
+#[derive(Default)]
+struct Unauth {
+    total: usize,
+    by_ip: BTreeMap<IpAddr, usize>,
+}
+
+/// One connection's place among those still logging in. Given back when
+/// it drops: after Welcome, or however the connection ends (an early
+/// return, a timeout, a panic).
+struct UnauthSlot {
+    shared: Arc<Shared>,
+    group: IpAddr,
+}
+
+impl Drop for UnauthSlot {
+    fn drop(&mut self) {
+        let mut u = lock(&self.shared.unauth);
+        u.total -= 1;
+        if let Some(n) = u.by_ip.get_mut(&self.group) {
+            *n -= 1;
+            if *n == 0 {
+                u.by_ip.remove(&self.group);
+            }
+        }
+    }
+}
+
+// IPv4 addresses one by one; IPv6 by /64, the block one host usually gets
+fn ip_group(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
+    }
 }
 
 #[derive(Default)]
@@ -115,12 +178,15 @@ impl Server {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "refusing to listen on {}: the server has no authentication or \
-                     encryption yet, so it only listens on loopback addresses unless \
-                     allow_plaintext_remote is set",
+                    "refusing to listen on {}: the server has no encryption, so it only \
+                     listens on loopback addresses unless allow_plaintext_remote is set",
                     cfg.listen
                 ),
             ));
+        }
+        if cfg.users.is_some() {
+            // nonces need it; find out now, not at the first login
+            env.fill_secure_random(&mut [0u8; 8])?;
         }
         let listener = env.listen(cfg.listen)?;
         let addr = listener.local_addr()?;
@@ -132,6 +198,7 @@ impl Server {
             stop: AtomicBool::new(false),
             accept_exited: AtomicBool::new(false),
             conns: Mutex::new(Conns::default()),
+            unauth: Mutex::new(Unauth::default()),
         });
         let s = shared.clone();
         let accept = env.spawn("ydb-accept", Box::new(move || accept_loop(&s, listener)))?;
@@ -150,6 +217,11 @@ impl Server {
     /// Connections open right now.
     pub fn connections(&self) -> usize {
         lock(&self.shared.conns).open.len()
+    }
+
+    /// Connections still logging in right now (always 0 without users).
+    pub fn unauthenticated(&self) -> usize {
+        lock(&self.shared.unauth).total
     }
 
     /// Stops the server: no new connections, every open one closed once its
@@ -213,14 +285,14 @@ fn accept_loop(shared: &Arc<Shared>, listener: Box<dyn EnvListener>) {
             return;
         }
         match accepted {
-            Ok((stream, _peer)) => admit(shared, stream),
+            Ok((stream, peer)) => admit(shared, stream, peer),
             // out of file descriptors and the like: back off, don't spin
             Err(_) => shared.env.sleep(Duration::from_millis(50)),
         }
     }
 }
 
-fn admit(shared: &Arc<Shared>, stream: Box<dyn EnvStream>) {
+fn admit(shared: &Arc<Shared>, stream: Box<dyn EnvStream>, peer: SocketAddr) {
     let finished = {
         let mut conns = lock(&shared.conns);
         // threads whose connection is gone have exited or are about to
@@ -233,15 +305,41 @@ fn admit(shared: &Arc<Shared>, stream: Box<dyn EnvStream>) {
             refuse(stream, ErrorCode::BUSY, "too many connections");
             return join_all(done);
         }
+        let slot = if shared.cfg.users.is_some() {
+            let group = ip_group(peer.ip());
+            let mut u = lock(&shared.unauth);
+            let here = u.by_ip.get(&group).copied().unwrap_or(0);
+            if u.total >= shared.cfg.max_unauthenticated
+                || here >= shared.cfg.max_unauthenticated_per_ip
+            {
+                drop(u);
+                drop(conns);
+                refuse(
+                    stream,
+                    ErrorCode::BUSY,
+                    "too many connections logging in; retry with backoff",
+                );
+                return join_all(done);
+            }
+            u.total += 1;
+            *u.by_ip.entry(group).or_insert(0) += 1;
+            Some(UnauthSlot {
+                shared: shared.clone(),
+                group,
+            })
+        } else {
+            None
+        };
         let Ok(handle) = stream.try_clone() else {
             drop(conns);
+            drop(slot);
             return join_all(done);
         };
         let id = conns.next_id;
         conns.next_id += 1;
         conns.open.insert(id, handle);
         let s = shared.clone();
-        let body = Box::new(move || serve(&s, id, stream));
+        let body = Box::new(move || serve(&s, id, stream, slot));
         match shared.env.spawn("ydb-conn", body) {
             Ok(t) => conns.threads.push((id, t)),
             Err(_) => {
@@ -271,10 +369,11 @@ fn refuse(mut stream: Box<dyn EnvStream>, code: ErrorCode, message: &str) {
     let _ = stream.shutdown();
 }
 
-fn serve(shared: &Arc<Shared>, id: u64, stream: Box<dyn EnvStream>) {
+fn serve(shared: &Arc<Shared>, id: u64, stream: Box<dyn EnvStream>, slot: Option<UnauthSlot>) {
     let mut conn = Conn {
         stream,
         env: shared.env.clone(),
+        unauth: slot,
     };
     // A panic is a bug, but it closes only this connection. One inside an
     // engine call that held the engine's lock poisons it, and every later
@@ -284,6 +383,8 @@ fn serve(shared: &Arc<Shared>, id: u64, stream: Box<dyn EnvStream>) {
         eprintln!("youdaheDB server: a connection panicked and was closed");
     }
     let _ = conn.stream.shutdown();
+    // a panic mid-login gives its slot back here
+    conn.unauth = None;
     lock(&shared.conns).open.remove(&id);
 }
 
@@ -323,6 +424,8 @@ impl Drop for Reserved<'_> {
 struct Conn {
     stream: Box<dyn EnvStream>,
     env: EnvRef,
+    // held until Welcome
+    unauth: Option<UnauthSlot>,
 }
 
 // A connection ends: the client left, a deadline passed, the server is
@@ -390,14 +493,30 @@ impl Conn {
                         ),
                     );
                 }
-                if mechanism != "NONE" {
-                    return self.fatal(
-                        frame.id,
-                        WireError::new(
-                            ErrorCode::AUTH_FAILED,
-                            format!("mechanism {mechanism:?} is not offered; only NONE"),
-                        ),
-                    );
+                match &cfg.users {
+                    None if mechanism != "NONE" => {
+                        return self.fatal(
+                            frame.id,
+                            WireError::new(
+                                ErrorCode::AUTH_FAILED,
+                                format!("mechanism {mechanism:?} is not offered; only NONE"),
+                            ),
+                        );
+                    }
+                    None => {}
+                    Some(_) if mechanism != MECHANISM => {
+                        return self.fatal(
+                            frame.id,
+                            WireError::new(
+                                ErrorCode::AUTH_FAILED,
+                                format!(
+                                    "mechanism {mechanism:?} is not offered; this server \
+                                     requires {MECHANISM}"
+                                ),
+                            ),
+                        );
+                    }
+                    Some(users) => self.scram(shared, users, deadline)?,
                 }
             }
             Ok(_) => unreachable!("a HELLO frame decodes to Hello"),
@@ -408,6 +527,7 @@ impl Conn {
             capabilities: 0,
         };
         self.send(frame.id, &welcome, cfg.write_timeout)?;
+        self.unauth = None;
 
         loop {
             if shared.stop.load(Ordering::SeqCst) {
@@ -547,9 +667,83 @@ impl Conn {
     }
 
     // answers with the error, then closes
-    fn fatal(&mut self, id: u32, e: WireError) -> Result<(), Closed> {
+    fn fatal<T>(&mut self, id: u32, e: WireError) -> Result<T, Closed> {
         let _ = self.send(id, &error(e), Duration::from_secs(1));
         Err(Closed)
+    }
+
+    /// The SCRAM-SHA-256 exchange between Hello and Welcome, all within the
+    /// handshake deadline. Every failure gets the same answer, a second
+    /// late, and closes.
+    fn scram(
+        &mut self,
+        shared: &Shared,
+        users: &UsersFile,
+        deadline: Duration,
+    ) -> Result<(), Closed> {
+        let (id, client_first) = self.auth_frame(shared, deadline)?;
+        let mut raw = [0u8; 24];
+        if self.env.fill_secure_random(&mut raw).is_err() {
+            return self.auth_failed(id);
+        }
+        let Ok((session, server_first)) = ServerSession::start(
+            &client_first,
+            |name| users.lookup(name),
+            &base64_encode(&raw),
+        ) else {
+            return self.auth_failed(id);
+        };
+        let write = shared.cfg.write_timeout;
+        self.send(id, &Response::AuthReply { data: server_first }, write)?;
+        let (id, client_final) = self.auth_frame(shared, deadline)?;
+        match session.finish(&client_final) {
+            Ok(server_final) => {
+                self.send(id, &Response::AuthReply { data: server_final }, write)?;
+                Ok(())
+            }
+            Err(_) => self.auth_failed(id),
+        }
+    }
+
+    // the next frame, which must be an AUTH, by the handshake deadline
+    fn auth_frame(&mut self, shared: &Shared, deadline: Duration) -> Result<(u32, String), Closed> {
+        let mut first = [0u8; 1];
+        self.read_by(&mut first, deadline)?;
+        let (frame, _reserved) =
+            match self.read_frame(first[0], MAX_HELLO_FRAME, deadline, shared)? {
+                Ok(f) => f,
+                Err(e) => return self.fatal(0, e),
+            };
+        if frame.kind != kind::AUTH {
+            return self.fatal(
+                frame.id,
+                WireError::new(ErrorCode::HANDSHAKE_REQUIRED, "finish logging in first"),
+            );
+        }
+        if frame.flags != 0 {
+            return self.fatal(
+                frame.id,
+                WireError::new(
+                    ErrorCode::BAD_REQUEST,
+                    format!("flags {:#04x}: none are defined", frame.flags),
+                ),
+            );
+        }
+        match Request::decode(frame.kind, &frame.body) {
+            Ok(Request::Auth { data }) => Ok((frame.id, data)),
+            Ok(_) => unreachable!("an AUTH frame decodes to Auth"),
+            Err(e) => self.fatal(frame.id, e),
+        }
+    }
+
+    // a wrong password and an unknown user look the same, and each guess
+    // costs a second while the connection keeps its login slot
+    fn auth_failed<T>(&mut self, id: u32) -> Result<T, Closed> {
+        self.env.sleep(AUTH_FAILURE_DELAY);
+        self.fatal(
+            id,
+            WireError::new(ErrorCode::AUTH_FAILED, "authentication failed"),
+        )
     }
 }
 
@@ -580,6 +774,10 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
         Request::Hello { .. } => error(WireError::new(
             ErrorCode::BAD_REQUEST,
             "Hello only opens a connection",
+        )),
+        Request::Auth { .. } => error(WireError::new(
+            ErrorCode::BAD_REQUEST,
+            "Auth only during the handshake, between Hello and Welcome",
         )),
         Request::Ping => Response::Pong,
         Request::Get { key } => match db.get(&key) {

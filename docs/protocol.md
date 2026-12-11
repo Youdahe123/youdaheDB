@@ -34,12 +34,52 @@ A body with a field cut short, a string length past the end, invalid UTF-8, a pr
    - `min_version: u16`, `max_version: u16`, the range of versions the client speaks
    - `capabilities: u32`, reserved, send 0
    - `mechanism: str`, how the client will authenticate
-2. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak. With no version in common it answers `UNSUPPORTED_VERSION` and closes.
-3. Any request before a Welcome is answered `HANDSHAKE_REQUIRED`, and the server closes. Every error during the handshake closes the connection, `BAD_REQUEST` included (a bad magic, a truncated Hello, flags set).
+2. If the mechanism is `SCRAM-SHA-256`, the client logs in with AUTH frames (see [Logging in](#logging-in)).
+3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
+4. Any request other than AUTH before a Welcome is answered `HANDSHAKE_REQUIRED`, and the server closes. Every error during the handshake closes the connection, `BAD_REQUEST` included (a bad magic, a truncated Hello, flags set).
 
-Version 1 servers offer one mechanism, `NONE`. Asking for any other is answered `AUTH_FAILED`, and the server closes. Authentication (SCRAM-SHA-256) will arrive as a new mechanism and the reserved `AUTH` kind, with no change to framing.
+A server offers exactly one mechanism:
+- **`NONE`**, when it has no users file. Nobody logs in.
+- **`SCRAM-SHA-256`**, when it has one. `NONE` is then refused.
 
-The whole Hello must arrive within 5 s of connecting.
+Asking for the mechanism the server doesn't offer is answered `AUTH_FAILED`, and the server closes.
+
+The whole handshake, the login included, must finish within 5 s of connecting.
+
+## Logging in
+
+SCRAM-SHA-256 ([RFC 5802](https://www.rfc-editor.org/rfc/rfc5802), [RFC 7677](https://www.rfc-editor.org/rfc/rfc7677)) is the mechanism Postgres uses. The server stores only verifiers, never passwords. Both sides prove they know the password: the client with its proof, the server with its signature.
+
+```
+C: HELLO      {mechanism: "SCRAM-SHA-256"}
+C: AUTH       n,,n=<user>,r=<client nonce>                  client-first
+S: AUTH_REPLY r=<client nonce><server nonce>,s=<salt>,i=<iterations>
+C: AUTH       c=biws,r=<both nonces>,p=<proof>              client-final
+S: AUTH_REPLY v=<server signature>                          server-final
+S: WELCOME
+```
+
+- **Pipelining:** the client may send the Hello and the first AUTH together.
+- **Frame ids:** each AUTH_REPLY carries its AUTH's id. The WELCOME carries the Hello's.
+- **Message bodies:** each AUTH and AUTH_REPLY body is one `str`, the SCRAM message, at most 4 KiB per frame.
+
+**What this server accepts.** It is stricter than the RFC:
+- **No channel binding.** The gs2 header must be exactly `n,,`, so `c=` is always `biws`. `y,,` is refused as well; that's a deliberate deviation, because a server without channel binding should accept it. An authorization identity (`a=`) and extensions (`m=`, or any attribute past the ones shown) are refused too.
+- **User names** are `[A-Za-z0-9_.-]`, 1 to 64 bytes, so they never need escaping. Passwords are printable ASCII. So no SASLprep is needed.
+- **The client nonce** is 18 to 256 printable ASCII bytes without `,`. The server appends 32 of its own (24 random bytes, base64).
+- **Iterations:** one count for every user, set when the users file is created; 100,000 by default. A client should refuse a count below 4096, and above what it is willing to compute.
+
+**When a login fails** for any reason (wrong password, unknown user, a malformed or tampered message, a replay), the answer is the same `AUTH_FAILED` "authentication failed", sent after 1 s, and the connection closes.
+- An unknown user gets a made-up salt. That salt stays the same for the same name across restarts, and it has the file's iteration count.
+- So neither the answer nor its timing tells whether a name exists.
+
+**The client must check `v=`** before it trusts the Welcome. A client that asked for SCRAM-SHA-256 and gets a WELCOME without a verified `v=` must treat it as an attack and close. Otherwise a fake server could simply skip the login.
+
+**Limits.** With users configured, the server caps the connections still logging in:
+- 64 in all;
+- 8 from one IPv4 address or IPv6 /64.
+
+One more is answered `BUSY` and closed. Retry with backoff.
 
 ## Requests
 
@@ -51,7 +91,7 @@ The whole Hello must arrive within 5 s of connecting.
 | `0x04` | PUT | `key: str`, `value: str` | OK |
 | `0x05` | DELETE | `key: str` | OK |
 | `0x06` | SCAN | `start: opt str`, `end: opt str`, `limit: u32` | ROWS |
-| `0x07` | AUTH | reserved | – |
+| `0x07` | AUTH | `data: str`, a SCRAM message; only between Hello and Welcome (afterwards `BAD_REQUEST`) | AUTH_REPLY |
 | `0x7F` | STARTTLS | reserved | – |
 
 Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
@@ -67,6 +107,7 @@ PUT and DELETE are acknowledged once the write is durable: in the write-ahead lo
 | `0x83` | VALUE | `value: opt str` (absent: no live value) |
 | `0x84` | OK | – |
 | `0x86` | ROWS | `count: u32`, then `count` × (`key: str`, `value: str`), then `next: opt str` |
+| `0x87` | AUTH_REPLY | `data: str`, a SCRAM message |
 | `0xFF` | ERROR | `code: u16`, `message: str` |
 
 ## Scanning
@@ -116,6 +157,13 @@ When the server stops, it shuts the reading side of every connection. A connecti
 
 ## Security
 
-Version 1 has **no authentication and no encryption**. Anyone who can reach the port can read and write everything. So by default the server only listens on a loopback address and refuses to start on any other. `--allow-plaintext-remote` overrides that.
+Version 1 has **no encryption**.
+- **Without a users file** there is no authentication either: anyone who can reach the port can read and write everything.
+- **With a users file**, every connection logs in with SCRAM-SHA-256.
+  - The password never crosses the wire, and the login proves both sides know it.
+  - It does not protect the session afterwards: someone on the network path can read the traffic or take over the connection after login.
+  - The client's check of `v=` stops a fake server. It does not stop a man in the middle.
 
-To reach it from another machine, put it behind an encrypted tunnel ([stunnel](https://www.stunnel.org/), [spiped](https://www.tarsnap.com/spiped.html), WireGuard or SSH) and keep it bound to loopback.
+So by default the server only listens on a loopback address and refuses to start on any other. `--allow-plaintext-remote` overrides that.
+
+To reach it from another machine, put it behind an encrypted tunnel ([stunnel](https://www.stunnel.org/), [spiped](https://www.tarsnap.com/spiped.html), WireGuard or SSH) and keep it bound to loopback. Use a users file as well.

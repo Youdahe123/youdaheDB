@@ -20,6 +20,7 @@ The library takes the same settings: `Engine::open_with_config(&env, &config)` a
 | `--listen IP:PORT` | `server.listen` |
 | `--allow-plaintext-remote` | `server.allow_plaintext_remote = true` |
 | `--max-connections N` | `server.max_connections` |
+| `--users-file PATH` | `server.users_file` |
 | `--memory-budget SIZE` | `server.memory_budget` |
 
 Any other setting goes in the file.
@@ -69,8 +70,14 @@ rate_limit_per_sec = "unlimited"
 [server]
 # IP:PORT or localhost:PORT; port 0 picks a free one
 listen = "127.0.0.1:7878"
-# listen on a non-loopback address without TLS; until #117 also without auth
+# listen on a non-loopback address without TLS (traffic and sessions can be read and taken over on the path)
 allow_plaintext_remote = false
+# users who must log in with SCRAM-SHA-256 (made with --add-user; mode 0600); "" means no authentication
+users_file = ""
+# with users: connections still logging in, at most (1..=8192; max_connections still applies)
+max_unauthenticated = 64
+# with users: connections logging in from one IPv4 address or IPv6 /64 (1..=8192; the lower cap applies)
+max_unauthenticated_per_ip = 8
 # connections served at once, one thread each (1..=8192)
 max_connections = 256
 # bytes all connections may hold for requests and SCAN pages (at least two SCAN pages, about 9.3MiB; at most 64GiB); memtables are not counted
@@ -96,4 +103,19 @@ write_timeout = "10s"
 - **fsync:** every acknowledged write is fsynced. There is no setting to skip it, because that would silently give up durability.
 - **WAL segment size and group-commit caps:** fixed.
 - **Block size:** part of the on-disk format.
-- **Passwords:** when authentication lands ([#117](https://github.com/Youdahe123/youdaheDB/issues/117)), the config will name a users file. It will never hold secrets itself, so `--print-config` is always safe to share.
+- **Passwords:** the config only names the users file ([#117](https://github.com/Youdahe123/youdaheDB/issues/117)). It never holds secrets itself, so `--print-config` is always safe to share.
+- **Iterations:** every user shares one count, fixed when the users file is created (`--iterations`, 100,000 by default), so the count can't reveal which names exist.
+
+## Users
+
+```
+$ printf '%s\n' "$PASSWORD" | youdahedb-server --users-file users --add-user alice
+$ youdahedb-server --users-file users --remove-user alice
+```
+
+- **The password** is the first line of stdin. std can't turn off terminal echo, so pipe it in rather than typing it.
+- **Iterations:** the first `--add-user` creates the file. `--iterations N` sets its count then; 100,000 is the default.
+- **Writes** go to a private temp file, then fsync and rename, so a crash never leaves a half-written file.
+- **The server reads the file once**, at start. Restart it to pick up changes.
+- **It refuses to start** if group or others can read the file (anything other than `chmod 600`). Its verifiers plus one sniffed login are enough to impersonate a user.
+- **No users:** a users file with none means nobody can log in.
