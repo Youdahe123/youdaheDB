@@ -173,7 +173,7 @@ fn every_command_in_json() {
 }
 
 #[test]
-fn control_characters_are_escaped_unless_raw_or_json() {
+fn control_characters_are_escaped_unless_raw() {
     let srv = start(false);
     let nasty = "a\u{1b}[2Jb\tc\nd\\e\u{0}f\u{202e}g";
     // a NUL can't go through argv: send the value on stdin
@@ -189,7 +189,7 @@ fn control_characters_are_escaped_unless_raw_or_json() {
     assert_eq!(ok(&run(&srv, &["get", "--raw", "k"])), nasty);
     assert_eq!(
         ok(&run(&srv, &["--json", "get", "k"])),
-        "{\"key\":\"k\",\"value\":\"a\\u001b[2Jb\\tc\\nd\\\\e\\u0000f\u{202e}g\"}\n"
+        "{\"key\":\"k\",\"value\":\"a\\u001b[2Jb\\tc\\nd\\\\e\\u0000f\\u202eg\"}\n"
     );
 }
 

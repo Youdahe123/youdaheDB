@@ -127,7 +127,10 @@ fn numbers_compare_by_value() {
     assert!(n("-10") < n("-9"));
     assert!(n("-1") < n("0"));
     assert!(n("0") < n("0.0001"));
-    assert!(n("1e99999999999999999999") > n("1e300"));
+    // exponents up to 18 significant digits, compared exactly
+    assert!(n("1e999999999999999999") > n("1e300"));
+    assert!(n("1e999999999999999999") > n("9e999999999999999998"));
+    assert!(Number::parse("1e1000000000000000000").is_none());
     assert!(n("123456789012345678901234567890") > n("123456789012345678901234567889"));
     assert_eq!(n("2.5").as_str(), "2.5", "the literal is kept");
     assert!(Number::parse("01").is_none());
