@@ -41,6 +41,7 @@
 //! ```
 
 mod bloom;
+pub mod client;
 pub mod config;
 pub mod crypto;
 mod engine;
