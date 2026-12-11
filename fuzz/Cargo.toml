@@ -44,3 +44,10 @@ path = "fuzz_targets/scram_server.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "parse_json"
+path = "fuzz_targets/parse_json.rs"
+test = false
+doc = false
+bench = false

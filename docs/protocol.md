@@ -1,6 +1,6 @@
-# youdaheDB wire protocol, version 1
+# youdaheDB wire protocol, versions 1 and 2
 
-The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
+The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)); everything else is the same in both. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
 
 ## Frames
 
@@ -35,7 +35,7 @@ A body with a field cut short, a string length past the end, invalid UTF-8, a pr
    - `capabilities: u32`, reserved, send 0
    - `mechanism: str`, how the client will authenticate
 2. If the mechanism is `SCRAM-SHA-256`, the client logs in with AUTH frames (see [Logging in](#logging-in)).
-3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
+3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak: `min(max_version, 2)`, if that is at least `min_version` and at least 1. The connection speaks that version until it closes. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
 4. Any request other than AUTH before a Welcome is answered `HANDSHAKE_REQUIRED`, and the server closes. Every error during the handshake closes the connection, `BAD_REQUEST` included (a bad magic, a truncated Hello, flags set).
 
 A server offers exactly one mechanism:
@@ -92,9 +92,19 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x05` | DELETE | `key: str` | OK |
 | `0x06` | SCAN | `start: opt str`, `end: opt str`, `limit: u32` | ROWS |
 | `0x07` | AUTH | `data: str`, a SCRAM message; only between Hello and Welcome (afterwards `BAD_REQUEST`) | AUTH_REPLY |
+| `0x10` | DOC_INSERT | `collection: str`, `id: str`, `doc: str` | OK |
+| `0x11` | DOC_GET | `collection: str`, `id: str` | VALUE |
+| `0x12` | DOC_REPLACE | `collection: str`, `id: str`, `doc: str` | OK |
+| `0x13` | DOC_UPSERT | `collection: str`, `id: str`, `doc: str` | OK |
+| `0x14` | DOC_PATCH | `collection: str`, `id: str`, `patch: str` | VALUE (the patched document) |
+| `0x15` | DOC_DELETE | `collection: str`, `id: str` | OK |
+| `0x16` | DOC_SCAN | `collection: str`, `after: opt str`, `limit: u32` | ROWS |
+| `0x17` | COLLECTIONS | – | ROWS |
 | `0x7F` | STARTTLS | reserved | – |
 
-Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
+Kinds `0x10`–`0x17` need version 2; on a version 1 connection they are answered `BAD_REQUEST`, and the connection stays open.
+
+Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
 
 PUT and DELETE are acknowledged once the write is durable: in the write-ahead log and fsynced. If the connection drops before the answer arrives, the client cannot know whether the write happened. Both are idempotent, so retrying is safe.
 
@@ -118,6 +128,29 @@ When there are more rows, ROWS carries `next`, an opaque cursor (today the last 
 
 The server collects a page while holding the engine's read lock, and releases it before writing to the socket. Writers never wait on a slow reader. As a result, **pages are not a snapshot**: a write that lands between two pages may or may not appear in the later one.
 
+## Documents
+
+Version 2 stores JSON documents in named collections. A collection exists once a document is written to it, and stays listed after its documents are deleted.
+
+- **Collection names** are 1 to 64 characters from `A-Z a-z 0-9 _ -`.
+- **Ids** are 1 to 512 bytes of UTF-8 without a zero byte. They sort like keys.
+- **Documents** are JSON objects ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259), strictly: no comments, trailing commas, duplicate keys or lone surrogates), nested at most 64 deep with at most 100,000 items in all. The server stores them normalized: no whitespace, the shortest escapes, numbers exactly as written, keys in the order sent. The normalized text must be at most 4 MiB, or the request is answered `TOO_LARGE`.
+
+What each request does:
+
+- **DOC_INSERT** adds a document. If the id exists: `CONFLICT`.
+- **DOC_GET** answers the document's JSON, or an absent VALUE.
+- **DOC_REPLACE** swaps the whole document. If it doesn't exist: `NOT_FOUND`.
+- **DOC_UPSERT** writes it whether or not it exists.
+- **DOC_PATCH** applies an [RFC 7396](https://www.rfc-editor.org/rfc/rfc7396) merge patch, which must be an object: `null` removes a field, an object merges, anything else replaces. It answers the patched document. If it doesn't exist: `NOT_FOUND`.
+- **DOC_DELETE** removes it. If it doesn't exist: `NOT_FOUND`.
+- **DOC_SCAN** answers documents as ROWS of (id, JSON), in id order, starting after `after` (absent: from the first). Pages follow the [Scanning](#scanning) rules for size. `next`, when present, is the last id of the page: send it as the next `after`.
+- **COLLECTIONS** answers ROWS of (name, empty string), in name order, without `next`.
+
+Each write is atomic and acknowledged once durable, like PUT. Writes to one document are serialized, so two inserts of one id can't both succeed and concurrent patches don't lose each other's changes. A malformed name, id, document or patch is answered `INVALID_DOCUMENT`, with a message giving the byte offset of a JSON error.
+
+Retrying after a dropped connection: replace, upsert and patch give the same result twice. A retried insert may answer `CONFLICT` for its own first attempt, and a retried delete `NOT_FOUND`; read the document to tell. The Rust client never resends an insert.
+
 ## Errors
 
 | code | name | server closes? | meaning |
@@ -131,6 +164,9 @@ The server collects a page while holding the engine's read lock, and releases it
 | 7 | ENGINE | no | the engine returned an error; `message` has it |
 | 8 | BUSY | on connect, or a request body over the memory budget | too many connections, or out of memory budget |
 | 9 | SHUTTING_DOWN | yes | the server is stopping; sent to connections waiting between requests |
+| 10 | CONFLICT | no | version 2: DOC_INSERT of an id that exists |
+| 11 | NOT_FOUND | no | version 2: DOC_REPLACE, DOC_PATCH or DOC_DELETE of a document that doesn't exist |
+| 12 | INVALID_DOCUMENT | no | version 2: a bad collection name, id, document or patch |
 
 A client must treat a code it doesn't know as a generic failure: new codes can arrive without a new version.
 
@@ -157,7 +193,7 @@ When the server stops, it shuts the reading side of every connection. A connecti
 
 ## Security
 
-Version 1 has **no encryption**.
+Neither version has **encryption**.
 - **Without a users file** there is no authentication either: anyone who can reach the port can read and write everything.
 - **With a users file**, every connection logs in with SCRAM-SHA-256.
   - The password never crosses the wire, and the login proves both sides know it.

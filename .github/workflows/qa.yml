@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [open_damaged, ops_model, parse_config, scram_server]
+        target: [open_damaged, ops_model, parse_config, parse_json, scram_server]
     steps:
       - uses: actions/checkout@v7
 
