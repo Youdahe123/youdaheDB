@@ -381,18 +381,19 @@ impl Client {
     /// network error it may or may not have happened, so read it back.
     pub fn insert(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
         check_doc(coll, Some(id), Some(json))?;
+        self.need_v2()?;
         let req = Request::DocInsert {
             coll: coll.into(),
             id: id.into(),
             doc: json.into(),
         };
-        self.with_retry(|c| c.ensure_connected())?;
         self.call_once(&req, kind::OK).map(|_| ())
     }
 
     /// A document's JSON, or `None`.
     pub fn get_doc(&mut self, coll: &str, id: &str) -> Result<Option<String>> {
         check_doc(coll, Some(id), None)?;
+        self.need_v2()?;
         let req = Request::DocGet {
             coll: coll.into(),
             id: id.into(),
@@ -406,6 +407,7 @@ impl Client {
     /// Replaces a document; [`ErrorCode::NOT_FOUND`] if it doesn't exist.
     pub fn replace(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
         check_doc(coll, Some(id), Some(json))?;
+        self.need_v2()?;
         let req = Request::DocReplace {
             coll: coll.into(),
             id: id.into(),
@@ -417,6 +419,7 @@ impl Client {
     /// Writes a document whether or not it exists.
     pub fn upsert(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
         check_doc(coll, Some(id), Some(json))?;
+        self.need_v2()?;
         let req = Request::DocUpsert {
             coll: coll.into(),
             id: id.into(),
@@ -430,6 +433,7 @@ impl Client {
     /// so a retry is safe.
     pub fn patch(&mut self, coll: &str, id: &str, patch: &str) -> Result<String> {
         check_doc(coll, Some(id), Some(patch))?;
+        self.need_v2()?;
         let req = Request::DocPatch {
             coll: coll.into(),
             id: id.into(),
@@ -445,6 +449,7 @@ impl Client {
     /// `false` can also mean the first attempt deleted it.
     pub fn delete_doc(&mut self, coll: &str, id: &str) -> Result<bool> {
         check_doc(coll, Some(id), None)?;
+        self.need_v2()?;
         let req = Request::DocDelete {
             coll: coll.into(),
             id: id.into(),
@@ -460,6 +465,7 @@ impl Client {
     /// `after`, as (id, JSON) rows. Pass [`Page::next`] as the next `after`.
     pub fn doc_page(&mut self, coll: &str, after: Option<&str>, limit: u32) -> Result<Page> {
         check_doc(coll, after, None)?;
+        self.need_v2()?;
         if limit == 0 {
             return Err(Error::InvalidInput("scan limit must be at least 1".into()));
         }
@@ -485,12 +491,50 @@ impl Client {
         }
     }
 
-    /// Every collection that has had a document.
+    /// Every collection that has had a document, in name order.
     pub fn collections(&mut self) -> Result<Vec<String>> {
-        match self.call(&Request::Collections, kind::ROWS)? {
-            Response::Rows { rows, .. } => Ok(rows.into_iter().map(|(n, _)| n).collect()),
-            r => Err(unexpected(&r)),
+        self.need_v2()?;
+        let mut out: Vec<String> = Vec::new();
+        loop {
+            let req = Request::Collections {
+                after: out.last().cloned(),
+                limit: MAX_SCAN_ROWS,
+            };
+            let (rows, next) = match self.call(&req, kind::ROWS)? {
+                Response::Rows { rows, next } => (rows, next),
+                r => return Err(unexpected(&r)),
+            };
+            // names must climb, and the cursor must be the last one, or a
+            // bad server could loop us forever
+            for (name, _) in rows {
+                if out.last().is_some_and(|l| name <= *l) {
+                    return Err(Error::Protocol("collection names out of order".into()));
+                }
+                out.push(name);
+            }
+            match next {
+                None => return Ok(out),
+                Some(n) if Some(&n) == out.last() => {}
+                Some(_) => {
+                    return Err(Error::Protocol(
+                        "a collections page's cursor doesn't follow its rows".into(),
+                    ))
+                }
+            }
         }
+    }
+
+    // documents need protocol version 2: say so, rather than send a
+    // request a version 1 server calls unknown
+    fn need_v2(&mut self) -> Result<()> {
+        self.with_retry(|c| c.ensure_connected())?;
+        if self.version < 2 {
+            return Err(Error::Protocol(format!(
+                "the server speaks protocol version {}; documents need version 2",
+                self.version
+            )));
+        }
+        Ok(())
     }
 
     /// Whether this client holds an open connection with no answer pending.

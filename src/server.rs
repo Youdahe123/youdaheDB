@@ -807,13 +807,13 @@ fn doc_page(
     after: Option<&str>,
     limit: u32,
 ) -> Result<(Response, usize), crate::docs::DocError> {
-    // one past the page tells whether there may be more
-    let docs = db.doc_scan(coll, after, limit as usize + 1)?;
+    // stored text is already normalized JSON: sent as is. Read up to the
+    // byte cap plus one row, which tells whether there may be more
+    let docs = db.doc_scan_text(coll, after, limit as usize + 1, MAX_SCAN_BYTES)?;
     let mut rows = Vec::new();
     let mut bytes = 0;
     let mut more = false;
-    for (id, v) in docs {
-        let text = v.to_json();
+    for (id, text) in docs {
         let size = id.len() + text.len() + ROW_OVERHEAD;
         if rows.len() == limit as usize || (!rows.is_empty() && bytes + size > MAX_SCAN_BYTES) {
             more = true;
@@ -915,13 +915,22 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
                 Err(e) => (doc_error(e), None),
             };
         }
-        Request::Collections => match db.collections() {
-            Ok(names) => Response::Rows {
-                rows: names.into_iter().map(|n| (n, String::new())).collect(),
-                next: None,
-            },
-            Err(e) => doc_error(e),
-        },
+        Request::Collections { after, limit } => {
+            let limit = limit.min(MAX_SCAN_ROWS) as usize;
+            match db.collections_after(after.as_deref(), limit + 1) {
+                Ok(mut names) => {
+                    // at most 1000 names of 64 bytes: well inside a frame
+                    let more = names.len() > limit;
+                    names.truncate(limit);
+                    let next = if more { names.last().cloned() } else { None };
+                    Response::Rows {
+                        rows: names.into_iter().map(|n| (n, String::new())).collect(),
+                        next,
+                    }
+                }
+                Err(e) => doc_error(e),
+            }
+        }
         Request::Scan { start, end, limit } => {
             // while collecting: the page and the one row read past it
             let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {

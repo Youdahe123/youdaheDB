@@ -99,12 +99,12 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x14` | DOC_PATCH | `collection: str`, `id: str`, `patch: str` | VALUE (the patched document) |
 | `0x15` | DOC_DELETE | `collection: str`, `id: str` | OK |
 | `0x16` | DOC_SCAN | `collection: str`, `after: opt str`, `limit: u32` | ROWS |
-| `0x17` | COLLECTIONS | – | ROWS |
+| `0x17` | COLLECTIONS | `after: opt str`, `limit: u32` | ROWS |
 | `0x7F` | STARTTLS | reserved | – |
 
 Kinds `0x10`–`0x17` need version 2; on a version 1 connection they are answered `BAD_REQUEST`, and the connection stays open.
 
-Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
+Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. Upgrading: a database written before #127 that holds such keys keeps them on disk, but they can no longer be read through the key-value API. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
 
 PUT and DELETE are acknowledged once the write is durable: in the write-ahead log and fsynced. If the connection drops before the answer arrives, the client cannot know whether the write happened. Both are idempotent, so retrying is safe.
 
@@ -142,10 +142,10 @@ What each request does:
 - **DOC_GET** answers the document's JSON, or an absent VALUE.
 - **DOC_REPLACE** swaps the whole document. If it doesn't exist: `NOT_FOUND`.
 - **DOC_UPSERT** writes it whether or not it exists.
-- **DOC_PATCH** applies an [RFC 7396](https://www.rfc-editor.org/rfc/rfc7396) merge patch, which must be an object: `null` removes a field, an object merges, anything else replaces. It answers the patched document. If it doesn't exist: `NOT_FOUND`.
+- **DOC_PATCH** applies an [RFC 7396](https://www.rfc-editor.org/rfc/rfc7396) merge patch, which must be an object: `null` removes a field, an object merges, anything else replaces. It answers the patched document. If it doesn't exist: `NOT_FOUND`. A patch whose result would pass the limits above is refused (`TOO_LARGE` or `INVALID_DOCUMENT`) and changes nothing.
 - **DOC_DELETE** removes it. If it doesn't exist: `NOT_FOUND`.
-- **DOC_SCAN** answers documents as ROWS of (id, JSON), in id order, starting after `after` (absent: from the first). Pages follow the [Scanning](#scanning) rules for size. `next`, when present, is the last id of the page: send it as the next `after`.
-- **COLLECTIONS** answers ROWS of (name, empty string), in name order, without `next`.
+- **DOC_SCAN** answers documents as ROWS of (id, JSON), in id order, starting after `after` (absent: from the first). Pages follow the [Scanning](#scanning) rules for size: at most `min(limit, 1000)` documents and 4 MiB, but always at least one. `next`, when present, is the last id of the page: send it as the next `after`.
+- **COLLECTIONS** answers ROWS of (name, empty string), in name order after `after`, at most `min(limit, 1000)`. `next`, when present, is the last name: send it as the next `after`.
 
 Each write is atomic and acknowledged once durable, like PUT. Writes to one document are serialized, so two inserts of one id can't both succeed and concurrent patches don't lose each other's changes. A malformed name, id, document or patch is answered `INVALID_DOCUMENT`, with a message giving the byte offset of a JSON error.
 

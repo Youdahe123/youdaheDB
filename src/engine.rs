@@ -1131,15 +1131,6 @@ impl Engine {
         })
     }
 
-    /// A prefix scan that includes reserved keys, for youdaheDB's own data.
-    pub(crate) fn scan_prefix_system(&self, prefix: &str) -> io::Result<Scan<'_>> {
-        Ok(Scan {
-            tree: self.read()?,
-            selection: Selection::Prefix(prefix.to_owned()),
-            hide_system: false,
-        })
-    }
-
     /// A range scan that includes reserved keys, for youdaheDB's own data.
     pub(crate) fn scan_range_system(
         &self,

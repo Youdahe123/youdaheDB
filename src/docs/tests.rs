@@ -314,3 +314,67 @@ fn qa_a_crash_at_every_write_leaves_each_operation_whole() {
     }
     panic!("the workload never ran to completion: raise the budget");
 }
+
+fn wide(prefix: &str, n: usize) -> Value {
+    Value::Object(
+        (0..n)
+            .map(|i| {
+                (
+                    format!("{prefix}{i}"),
+                    Value::Number(json::Number::from_i64(0)),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_patch_that_would_pass_the_item_limit_is_refused() {
+    // each half fits; together they'd be unreadable
+    let (_m, e) = db(11);
+    e.doc_upsert("c", "w", &wide("a", 99_000)).unwrap();
+    assert!(matches!(
+        e.doc_patch("c", "w", &wide("b", 99_000)),
+        Err(DocError::TooLarge(_))
+    ));
+    let Value::Object(m) = e.doc_get("c", "w").unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(m.len(), 99_000, "unchanged");
+    assert_eq!(e.doc_scan("c", None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_wide_patch_is_not_quadratic() {
+    let (_m, e) = db(12);
+    e.doc_upsert("c", "w", &wide("a", 50_000)).unwrap();
+    // half overwrite existing keys, half are new
+    let mut patch = wide("a", 25_000);
+    let Value::Object(m) = &mut patch else {
+        panic!()
+    };
+    m.extend(match wide("b", 25_000) {
+        Value::Object(n) => n,
+        _ => unreachable!(),
+    });
+    let t = std::time::Instant::now();
+    e.doc_patch("c", "w", &patch).unwrap();
+    // quadratic took tens of seconds at this size; generous for debug builds
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn shape_counts_like_the_parser() {
+    for (text, want) in [
+        ("{}", (1, 0)),
+        ("[]", (1, 0)),
+        ("1", (0, 0)),
+        (r#"{"a":[1,2,{"b":null}]}"#, (3, 5)),
+    ] {
+        assert_eq!(j(text).shape(), want, "{text}");
+    }
+}

@@ -188,8 +188,13 @@ pub enum Request {
         after: Option<String>,
         limit: u32,
     },
-    /// Version 2. Answered with Rows of (collection name, ""), no `next`.
-    Collections,
+    /// Version 2. Collection names after `after`, at most `limit` (capped
+    /// like Scan). Answered with Rows of (name, ""); `next` is the last name
+    /// when there may be more, to send as the next `after`.
+    Collections {
+        after: Option<String>,
+        limit: u32,
+    },
 }
 
 impl Request {
@@ -203,7 +208,7 @@ impl Request {
             | Request::DocPatch { .. }
             | Request::DocDelete { .. }
             | Request::DocScan { .. }
-            | Request::Collections => 2,
+            | Request::Collections { .. } => 2,
             _ => 1,
         }
     }
@@ -522,7 +527,11 @@ impl Request {
                 w.opt(after.as_deref());
                 w.u32(*limit);
             }
-            Request::Collections => w = Writer::frame(kind::COLLECTIONS, id),
+            Request::Collections { after, limit } => {
+                w = Writer::frame(kind::COLLECTIONS, id);
+                w.opt(after.as_deref());
+                w.u32(*limit);
+            }
         }
         w.finish()
     }
@@ -614,7 +623,23 @@ impl Request {
                 }
                 Request::DocScan { coll, after, limit }
             }
-            kind::COLLECTIONS => Request::Collections,
+            kind::COLLECTIONS => {
+                let after = r.opt("after")?;
+                if after
+                    .as_ref()
+                    .is_some_and(|a| a.len() > crate::docs::MAX_COLLECTION_LEN)
+                {
+                    return Err(WireError::new(
+                        ErrorCode::TOO_LARGE,
+                        "after is over the collection name limit",
+                    ));
+                }
+                let limit = r.u32("limit")?;
+                if limit == 0 {
+                    return Err(WireError::bad("collections limit 0"));
+                }
+                Request::Collections { after, limit }
+            }
             other => return Err(WireError::bad(format!("unknown request kind {other:#04x}"))),
         };
         r.end()?;

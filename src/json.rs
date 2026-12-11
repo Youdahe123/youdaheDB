@@ -527,20 +527,66 @@ impl Value {
         let Value::Object(target) = self else {
             unreachable!()
         };
+        // an index of the target's keys, so a patch costs O((n + m) log n),
+        // not O(n * m): a 100k-key patch on a 100k-key document is fast
+        let mut index: std::collections::BTreeMap<String, usize> = target
+            .iter()
+            .enumerate()
+            .map(|(i, (k, _))| (k.clone(), i))
+            .collect();
+        let mut removed = vec![false; target.len()];
         for (key, pv) in pm {
-            let at = target.iter().position(|(k, _)| k == key);
-            match (pv, at) {
+            match (pv, index.get(key).copied()) {
                 (Value::Null, Some(i)) => {
-                    target.remove(i);
+                    removed[i] = true;
+                    index.remove(key);
                 }
                 (Value::Null, None) => {}
                 (pv, Some(i)) => target[i].1.merge_patch(pv),
                 (pv, None) => {
                     let mut v = Value::Null;
                     v.merge_patch(pv);
+                    index.insert(key.clone(), target.len());
+                    removed.push(false);
                     target.push((key.clone(), v));
                 }
             }
+        }
+        if removed.iter().any(|&r| r) {
+            let mut i = 0;
+            target.retain(|_| {
+                i += 1;
+                !removed[i - 1]
+            });
+        }
+    }
+
+    /// How deep the nesting goes (an object or array is 1) and how many
+    /// array elements and object members there are in all: what
+    /// [`Limits`] bounds when parsing.
+    pub fn shape(&self) -> (usize, usize) {
+        match self {
+            Value::Array(items) => {
+                let mut depth = 0;
+                let mut count = items.len();
+                for v in items {
+                    let (d, n) = v.shape();
+                    depth = depth.max(d);
+                    count += n;
+                }
+                (depth + 1, count)
+            }
+            Value::Object(members) => {
+                let mut depth = 0;
+                let mut count = members.len();
+                for (_, v) in members {
+                    let (d, n) = v.shape();
+                    depth = depth.max(d);
+                    count += n;
+                }
+                (depth + 1, count)
+            }
+            _ => (0, 0),
         }
     }
 }

@@ -102,7 +102,14 @@ fn the_server_picks_the_newest_common_version() {
 fn a_version_1_session_refuses_documents_but_keeps_going() {
     let srv = start();
     let (mut s, _) = raw(srv.server.local_addr(), 1, 1);
-    let r = call(&mut s, 2, &Request::Collections);
+    let r = call(
+        &mut s,
+        2,
+        &Request::Collections {
+            after: None,
+            limit: 10,
+        },
+    );
     assert_eq!(code(&r), ErrorCode::BAD_REQUEST);
     assert!(matches!(&r, Response::Error { message, .. } if message.contains("version 2")));
     assert_eq!(call(&mut s, 3, &Request::Ping), Response::Pong);
@@ -199,7 +206,14 @@ fn every_document_request_over_the_wire() {
     assert_eq!(call(&mut s, 14, &del), Response::Ok);
     assert_eq!(code(&call(&mut s, 15, &del)), ErrorCode::NOT_FOUND);
     assert_eq!(
-        call(&mut s, 16, &Request::Collections),
+        call(
+            &mut s,
+            16,
+            &Request::Collections {
+                after: None,
+                limit: 10
+            }
+        ),
         Response::Rows {
             rows: vec![("users".into(), String::new())],
             next: None
@@ -240,6 +254,7 @@ fn malformed_document_bodies_are_refused() {
         (kind::DOC_SCAN, vec![1, 0, 0, 0, b'a', 0, 0, 0, 0, 0]),
         (kind::DOC_SCAN, vec![1, 0, 0, 0, b'a', 7]),
         (kind::COLLECTIONS, vec![0]),
+        (kind::COLLECTIONS, vec![0, 0, 0, 0, 0]),
     ] {
         let mut f = Vec::new();
         f.extend(((6 + body.len()) as u32).to_le_bytes());
@@ -298,4 +313,76 @@ fn the_client_does_documents() {
     // plain keys and documents don't mix
     c.put("users", "a plain key").unwrap();
     assert_eq!(c.get("users").unwrap().as_deref(), Some("a plain key"));
+}
+
+#[test]
+fn doc_pages_stop_at_the_byte_cap() {
+    let srv = start();
+    let mut c = Client::connect(srv.server.local_addr()).unwrap();
+    let big = format!(r#"{{"s":"{}"}}"#, "a".repeat(1_500_000));
+    for id in ["1", "2", "3", "4", "5"] {
+        c.insert("big", id, &big).unwrap();
+    }
+    let p = c.doc_page("big", None, 1000).unwrap();
+    // 4 MiB a page: two 1.5 MB documents fit, a third doesn't
+    assert_eq!(p.rows.len(), 2);
+    assert_eq!(p.next.as_deref(), Some("2"));
+    assert_eq!(p.rows[0].1, big);
+    assert_eq!(c.docs("big").count(), 5);
+}
+
+#[test]
+fn collections_page() {
+    let srv = start();
+    let mut c = Client::connect(srv.server.local_addr()).unwrap();
+    for i in 0..1100 {
+        c.insert(&format!("c{i:04}"), "1", "{}").unwrap();
+    }
+    let all = c.collections().unwrap();
+    assert_eq!(all.len(), 1100, "past one 1000-name page");
+    assert!(all.windows(2).all(|w| w[0] < w[1]));
+    let (mut s, _) = raw(srv.server.local_addr(), 2, 2);
+    match call(
+        &mut s,
+        2,
+        &Request::Collections {
+            after: Some("c0997".into()),
+            limit: 2,
+        },
+    ) {
+        Response::Rows { rows, next } => {
+            let names: Vec<_> = rows.into_iter().map(|(n, _)| n).collect();
+            assert_eq!(names, ["c0998", "c0999"]);
+            assert_eq!(next.as_deref(), Some("c0999"));
+        }
+        r => panic!("{r:?}"),
+    }
+}
+
+#[test]
+fn the_client_says_when_the_server_is_too_old() {
+    // a server that only speaks version 1: welcome with 1, then answer
+    // anything with BAD_REQUEST
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let f = wire::read_frame(&mut s, 1 << 20).unwrap();
+        s.write_all(
+            &Response::Welcome {
+                version: 1,
+                capabilities: 0,
+            }
+            .encode(f.id),
+        )
+        .unwrap();
+        let mut b = [0u8; 64];
+        let _ = s.read(&mut b);
+    });
+    let mut c = Client::connect(addr).unwrap();
+    assert_eq!(c.protocol_version(), 1);
+    match c.get_doc("users", "1") {
+        Err(Error::Protocol(m)) => assert!(m.contains("version 2"), "{m}"),
+        other => panic!("{other:?}"),
+    }
 }

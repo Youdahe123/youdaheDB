@@ -38,7 +38,8 @@ pub enum DocError {
     /// A bad collection name or id, an invalid document, or a patch that
     /// isn't an object.
     Invalid(String),
-    /// The normalized document is over [`MAX_DOC_LEN`].
+    /// The normalized document is over [`MAX_DOC_LEN`] bytes (or has more
+    /// than the parser's item limit of members and elements).
     TooLarge(usize),
     /// Insert of an id that already exists.
     Conflict,
@@ -52,9 +53,14 @@ impl std::fmt::Display for DocError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DocError::Invalid(m) => f.write_str(m),
-            DocError::TooLarge(n) => write!(
+            DocError::TooLarge(n) if *n > MAX_DOC_LEN => write!(
                 f,
                 "the document is {n} bytes as stored, over the limit of {MAX_DOC_LEN}"
+            ),
+            DocError::TooLarge(n) => write!(
+                f,
+                "the document has {n} members and elements, over the limit of {}",
+                Limits::default().max_items
             ),
             DocError::Conflict => f.write_str("a document with that id already exists"),
             DocError::NotFound => f.write_str("no document with that id"),
@@ -148,10 +154,22 @@ fn coll_key(coll: &str) -> String {
     format!("{COLL}{coll}")
 }
 
-// the stored text, checked against the size limit
+// the stored text, checked against the limits a read parses it with: a
+// merge patch can join two documents that each fit into one that doesn't
 fn stored(doc: &Value) -> DocResult<String> {
     if !matches!(doc, Value::Object(_)) {
         return Err(DocError::Invalid("a document must be a JSON object".into()));
+    }
+    let limits = Limits::default();
+    let (depth, items) = doc.shape();
+    if depth > limits.max_depth {
+        return Err(DocError::Invalid(format!(
+            "the document nests {depth} deep, over the limit of {}",
+            limits.max_depth
+        )));
+    }
+    if items > limits.max_items {
+        return Err(DocError::TooLarge(items));
     }
     let text = doc.to_json();
     if text.len() > MAX_DOC_LEN {
@@ -161,8 +179,15 @@ fn stored(doc: &Value) -> DocResult<String> {
 }
 
 fn load(text: &str) -> DocResult<Value> {
-    // stored text was written by us; failing to parse it is damage
-    json::parse(text, Limits::default()).map_err(|e| {
+    // stored text was written by us; failing to parse it is damage. Looser
+    // than the write checks, so tightening a limit never strands a
+    // document already stored
+    let read = Limits {
+        max_depth: Limits::default().max_depth,
+        max_bytes: usize::MAX,
+        max_items: usize::MAX,
+    };
+    json::parse(text, read).map_err(|e| {
         DocError::Io(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("a stored document doesn't parse: {e}"),
@@ -177,7 +202,10 @@ impl Engine {
             .transpose()
     }
 
-    // writes a document, registering its collection if this is the first one
+    // Writes a document, registering its collection if this is the first
+    // one. The check outside the registry lock is safe only because
+    // registry keys are never deleted: a future drop-collection must take
+    // the registry lock and recheck.
     fn doc_write(&self, coll: &str, id: &str, text: String) -> DocResult<()> {
         let mut batch = WriteBatch::new();
         batch.put(&doc_key(coll, id), &text);
@@ -278,6 +306,22 @@ impl Engine {
         after: Option<&str>,
         limit: usize,
     ) -> DocResult<Vec<(String, Value)>> {
+        self.doc_scan_text(coll, after, limit, usize::MAX)?
+            .into_iter()
+            .map(|(id, t)| Ok((id, load(&t)?)))
+            .collect()
+    }
+
+    /// Documents as stored (normalized JSON), in id order after `after`:
+    /// at most `limit`, and once their ids and text pass `max_bytes`, no
+    /// more. At least one if any remain.
+    pub(crate) fn doc_scan_text(
+        &self,
+        coll: &str,
+        after: Option<&str>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> DocResult<Vec<(String, String)>> {
         check_collection(coll)?;
         let prefix = format!("{DOC}{coll}\0");
         // the first key strictly after `after` is `after` + NUL
@@ -288,21 +332,38 @@ impl Engine {
         let end = format!("{DOC}{coll}\u{1}");
         let scan = self.scan_range_system(Some(&start), Some(&end))?;
         let mut out = Vec::new();
+        let mut bytes = 0usize;
         for entry in scan.iter()? {
-            if out.len() >= limit {
+            if out.len() >= limit || bytes >= max_bytes {
                 break;
             }
             let (k, v) = entry?;
-            out.push((k[prefix.len()..].to_string(), load(&v)?));
+            let id = k[prefix.len()..].to_string();
+            bytes = bytes.saturating_add(id.len() + v.len());
+            out.push((id, v));
         }
         Ok(out)
     }
 
     /// Every collection that has had a document, in name order.
     pub fn collections(&self) -> DocResult<Vec<String>> {
-        let scan = self.scan_prefix_system(COLL)?;
+        self.collections_after(None, usize::MAX)
+    }
+
+    /// Up to `limit` collection names after `after`, in name order.
+    pub fn collections_after(&self, after: Option<&str>, limit: usize) -> DocResult<Vec<String>> {
+        // names have no NUL, so the first key after `after` is `after` + NUL
+        let start = match after {
+            Some(a) => format!("{COLL}{a}\0"),
+            None => COLL.to_string(),
+        };
+        let end = "\0c\u{1}";
+        let scan = self.scan_range_system(Some(&start), Some(end))?;
         let mut out = Vec::new();
         for entry in scan.iter()? {
+            if out.len() >= limit {
+                break;
+            }
             let (k, _) = entry?;
             out.push(k[COLL.len()..].to_string());
         }
