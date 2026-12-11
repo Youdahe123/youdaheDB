@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use youdaheDB::env::{Env, EnvRef, MemEnv};
+use youdaheDB::env::{EnvRef, MemEnv};
 use youdaheDB::raft::{Entry, HardState, RaftStorage};
 
 const DIR: &str = "/raft";
