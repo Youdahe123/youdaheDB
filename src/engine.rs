@@ -28,6 +28,9 @@ pub struct Engine {
     bg: Arc<Bg>,
     // Background compaction (#17): its own thread, lock, rate and cancel.
     comp: Arc<Compactor>,
+    // Document stripe locks (#127): leaves, taken before any engine lock
+    // and released after the write that follows.
+    docs: Arc<crate::docs::Locks>,
     // Shared by every clone; the last one dropped stops and joins the
     // threads. They hold `inner`, `flush_lock`, `bg` and `comp`, never this.
     _flusher: Arc<Flusher>,
@@ -584,7 +587,33 @@ fn run_caught(
 pub struct Scan<'a> {
     tree: RwLockReadGuard<'a, LsmTree>,
     selection: Selection,
+    // public scans skip the reserved range (see SYSTEM_PREFIX)
+    hide_system: bool,
 }
+
+/// Keys starting with NUL belong to youdaheDB itself: documents (#127), and
+/// later indexes and the graph. The public key-value API refuses to write
+/// them and scans skip them, so a user's `put` can never overwrite a
+/// document. The range is exactly `["\0", "\u{1}")`: the empty key and
+/// everything from `"\u{1}"` on stay ordinary keys.
+pub const SYSTEM_PREFIX: char = '\0';
+const SYSTEM_END: &str = "\u{1}";
+
+pub(crate) fn is_system_key(key: &str) -> bool {
+    key.starts_with(SYSTEM_PREFIX)
+}
+
+fn check_user_key(key: &str) -> io::Result<()> {
+    if is_system_key(key) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "keys starting with a NUL byte are reserved for youdaheDB's own data",
+        ));
+    }
+    Ok(())
+}
+
+type Rows<'a> = Box<dyn Iterator<Item = io::Result<(String, String)>> + 'a>;
 
 enum Selection {
     All,
@@ -599,33 +628,81 @@ impl Scan<'_> {
     /// Streams sorted live entries, retaining only the merge iterator's state.
     /// I/O errors can occur both when opening the sources and while iterating.
     pub fn iter(&self) -> io::Result<impl Iterator<Item = io::Result<(String, String)>> + '_> {
+        if !self.hide_system {
+            return self.iter_raw();
+        }
+        // the reserved range is skipped, not clamped: [start, "\0") then
+        // ["\u{1}", end), both from the same locked view
+        let (start, end) = match &self.selection {
+            Selection::All => (None, None),
+            Selection::Range { start, end } => (start.as_deref(), end.as_deref()),
+            // a prefix that isn't empty can't reach the reserved range
+            // unless it starts with NUL, and then nothing matches
+            Selection::Prefix(p) if is_system_key(p) => {
+                return Ok(Box::new(std::iter::empty()) as Rows<'_>)
+            }
+            Selection::Prefix(p) if !p.is_empty() => return self.iter_raw(),
+            Selection::Prefix(_) => (None, None),
+        };
+        let below = match end {
+            Some(e) if e <= "\0" => end,
+            _ => Some("\0"),
+        };
+        let above = match start {
+            Some(s) if s >= SYSTEM_END => start,
+            _ => Some(SYSTEM_END),
+        };
+        let mut rows: Rows<'_> = Box::new(std::iter::empty());
+        if start.is_none_or(|s| s < "\0") {
+            rows = Box::new(rows.chain(self.range(start, below)?));
+        }
+        if end.is_none_or(|e| e > SYSTEM_END) {
+            rows = Box::new(rows.chain(self.range(above, end)?));
+        }
+        Ok(rows)
+    }
+
+    fn range(&self, start: Option<&str>, end: Option<&str>) -> io::Result<Rows<'_>> {
+        let overlaps =
+            |lo: &str, hi: &str| start.is_none_or(|s| hi >= s) && end.is_none_or(|e| lo < e);
+        Ok(Box::new(
+            self.tree
+                .scan_merge_within(start, &overlaps)?
+                .with_range(start, end)
+                .live(),
+        ))
+    }
+
+    fn iter_raw(&self) -> io::Result<Rows<'_>> {
         // each source seeks to the start and tables outside the bounds are
         // skipped, so a scan costs the keys it returns (plus one block per
         // table), not every key before its start
-        Ok(match &self.selection {
-            Selection::All => self.tree.scan_merge()?,
-            Selection::Range { start, end } => {
-                let (start, end) = (start.as_deref(), end.as_deref());
-                let overlaps = |lo: &str, hi: &str| {
-                    start.is_none_or(|s| hi >= s) && end.is_none_or(|e| lo < e)
-                };
-                self.tree
-                    .scan_merge_within(start, &overlaps)?
-                    .with_range(start, end)
+        Ok(Box::new(
+            match &self.selection {
+                Selection::All => self.tree.scan_merge()?,
+                Selection::Range { start, end } => {
+                    let (start, end) = (start.as_deref(), end.as_deref());
+                    let overlaps = |lo: &str, hi: &str| {
+                        start.is_none_or(|s| hi >= s) && end.is_none_or(|e| lo < e)
+                    };
+                    self.tree
+                        .scan_merge_within(start, &overlaps)?
+                        .with_range(start, end)
+                }
+                Selection::Prefix(p) => {
+                    // keys with the prefix are one contiguous run starting at p, so
+                    // a table overlaps it if it reaches p and does not start past
+                    // the run
+                    let overlaps = |lo: &str, hi: &str| {
+                        hi >= p.as_str() && (lo <= p.as_str() || lo.starts_with(p.as_str()))
+                    };
+                    self.tree
+                        .scan_merge_within(Some(p), &overlaps)?
+                        .with_prefix(p)
+                }
             }
-            Selection::Prefix(p) => {
-                // keys with the prefix are one contiguous run starting at p, so
-                // a table overlaps it if it reaches p and does not start past
-                // the run
-                let overlaps = |lo: &str, hi: &str| {
-                    hi >= p.as_str() && (lo <= p.as_str() || lo.starts_with(p.as_str()))
-                };
-                self.tree
-                    .scan_merge_within(Some(p), &overlaps)?
-                    .with_prefix(p)
-            }
-        }
-        .live())
+            .live(),
+        ))
     }
 }
 
@@ -760,7 +837,12 @@ impl Engine {
             _flusher: Arc::new(flusher),
             bg,
             comp,
+            docs: Arc::default(),
         })
+    }
+
+    pub(crate) fn doc_locks(&self) -> &crate::docs::Locks {
+        &self.docs
     }
 
     // Queues one request and returns once it is durable, or failed (#18).
@@ -891,6 +973,12 @@ impl Engine {
 
     /// Reads the newest value, or `None` for a missing or deleted key.
     pub fn get(&self, key: &str) -> io::Result<Option<String>> {
+        check_user_key(key)?;
+        self.get_system(key)
+    }
+
+    /// [`Engine::get`] for reserved keys too.
+    pub(crate) fn get_system(&self, key: &str) -> io::Result<Option<String>> {
         self.read()?.get(key)
     }
 
@@ -904,6 +992,7 @@ impl Engine {
     /// fsync is running are written together and synced once, and each call
     /// still returns only after its own write is on disk.
     pub fn put(&self, key: &str, value: &str) -> io::Result<()> {
+        check_user_key(key)?;
         self.commit_write(key, Some(value))
     }
 
@@ -940,6 +1029,15 @@ impl Engine {
     /// # }
     /// ```
     pub fn write(&self, batch: WriteBatch) -> io::Result<()> {
+        for (k, _) in &batch.entries {
+            check_user_key(k)?;
+        }
+        self.write_system(batch)
+    }
+
+    /// [`Engine::write`] without the reserved-key check, for youdaheDB's own
+    /// data (documents, #127).
+    pub(crate) fn write_system(&self, batch: WriteBatch) -> io::Result<()> {
         batch.validate()?;
         self.commit_entries(batch.entries, batch.body)
     }
@@ -964,6 +1062,7 @@ impl Engine {
 
     /// Records a durable deletion, hiding any older value.
     pub fn delete(&self, key: &str) -> io::Result<()> {
+        check_user_key(key)?;
         self.commit_write(key, None)
     }
 
@@ -990,6 +1089,7 @@ impl Engine {
         Ok(Scan {
             tree: self.read()?,
             selection: Selection::All,
+            hide_system: true,
         })
     }
 
@@ -1027,6 +1127,32 @@ impl Engine {
                 start: start.map(str::to_owned),
                 end: end.map(str::to_owned),
             },
+            hide_system: true,
+        })
+    }
+
+    /// A prefix scan that includes reserved keys, for youdaheDB's own data.
+    pub(crate) fn scan_prefix_system(&self, prefix: &str) -> io::Result<Scan<'_>> {
+        Ok(Scan {
+            tree: self.read()?,
+            selection: Selection::Prefix(prefix.to_owned()),
+            hide_system: false,
+        })
+    }
+
+    /// A range scan that includes reserved keys, for youdaheDB's own data.
+    pub(crate) fn scan_range_system(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+    ) -> io::Result<Scan<'_>> {
+        Ok(Scan {
+            tree: self.read()?,
+            selection: Selection::Range {
+                start: start.map(str::to_owned),
+                end: end.map(str::to_owned),
+            },
+            hide_system: false,
         })
     }
 
@@ -1038,6 +1164,7 @@ impl Engine {
         Ok(Scan {
             tree: self.read()?,
             selection: Selection::Prefix(prefix.to_owned()),
+            hide_system: true,
         })
     }
 

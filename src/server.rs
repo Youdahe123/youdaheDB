@@ -755,7 +755,13 @@ fn error(e: WireError) -> Response {
 }
 
 fn engine_error(e: io::Error) -> Response {
-    error(WireError::new(ErrorCode::ENGINE, e.to_string()))
+    // the engine refusing an input (a reserved key, #127) is the request's fault
+    let code = if e.kind() == io::ErrorKind::InvalidInput {
+        ErrorCode::BAD_REQUEST
+    } else {
+        ErrorCode::ENGINE
+    };
+    error(WireError::new(code, e.to_string()))
 }
 
 fn busy() -> Response {

@@ -414,10 +414,11 @@ fn scan_edges_empty_db_reversed_range_nul_and_multibyte_keys() {
             next: None
         }
     );
+    // keys starting with NUL are reserved (#127): "\u{1}" is the first after them
     let keys = [
         "",
-        "\0",
-        "\0\0",
+        "\u{1}",
+        "\u{1}\0",
         "a",
         "a\0",
         "a\0\0",
