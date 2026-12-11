@@ -141,6 +141,27 @@ $ youdahedb-server --users-file users --dir ./data
 
 There is no encryption, so the server only listens on loopback unless started with `--allow-plaintext-remote`. To reach it from another machine, use a tunnel (stunnel, spiped, WireGuard).
 
+### From Rust
+
+`youdaheDB::client` ([#20](https://github.com/Youdahe123/youdaheDB/issues/20)) is the client: one connection, or a pool shared between threads. Like the rest of the project, it uses no dependencies.
+
+```rust
+use youdaheDB::client::{Client, Options, Pool};
+
+let mut db = Client::connect_with("127.0.0.1:7878", Options::new().login("alice", &password))?;
+db.put("user:1", "ada")?;
+for row in db.scan("user:".."user;") {
+    let (key, value) = row?;
+}
+
+let pool = Pool::new("127.0.0.1:7878", Options::new().login("alice", &password), 8)?;
+pool.put("k", "v")?;          // any thread; at most 8 connections
+```
+
+- **Errors** are typed: `Network`, `Protocol`, `Server { code, .. }`, `InvalidInput` and `PoolExhausted`.
+- **Retries:** network failures, `BUSY` and `SHUTTING_DOWN` are retried on a fresh connection, after a random wait that doubles each time. Every operation is idempotent. Still, a PUT whose answer was lost may be written twice, and the second write can overwrite a newer value.
+- **Logins:** the client checks the server's signature before it trusts the login, and refuses more than 1,000,000 PBKDF2 iterations. With no TLS, an impersonating server can test password guesses against the client's proof; `Options::min_iterations` stops it from asking for a cheap count. A pool runs PBKDF2 once and caches the result.
+
 ### Configuration
 
 Every setting has a default, so no config file is needed ([#22](https://github.com/Youdahe123/youdaheDB/issues/22)). To change one, put it in a file or pass a flag; a flag beats the file:
@@ -609,7 +630,8 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | TCP server — versioned binary protocol, paged scans, deadlines, loopback-only until auth | ✅ built | [#19](https://github.com/Youdahe123/youdaheDB/issues/19) |
 | Configuration — TOML file + flags, validated at startup, `--print-config` | ✅ built | [#22](https://github.com/Youdahe123/youdaheDB/issues/22) |
 | Authentication — SCRAM-SHA-256, std-only crypto, verifiers-only users file | ✅ built | [#117](https://github.com/Youdahe123/youdaheDB/issues/117) |
-| Client library, CLI | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
+| Rust client library: typed errors, retry with backoff, connection pool | ✅ built | [#20](https://github.com/Youdahe123/youdaheDB/issues/20) |
+| CLI client | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
 ```bash

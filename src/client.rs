@@ -1,0 +1,906 @@
+//! The Rust client (#20): connect, the five operations, a connection
+//! pool, typed errors, and retry with backoff.
+//!
+//! ```
+//! # use youdaheDB::{Engine, server::{Server, ServerConfig}, env::std_env};
+//! # let dir = std::env::temp_dir().join(format!("ydb-doc-client-{}", std::process::id()));
+//! # let engine = Engine::open(dir.to_str().unwrap()).unwrap();
+//! # let server = Server::start(engine, &std_env(), ServerConfig {
+//! #     listen: "127.0.0.1:0".parse().unwrap(), ..ServerConfig::default() }).unwrap();
+//! # let addr = server.local_addr();
+//! use youdaheDB::client::Client;
+//!
+//! let mut db = Client::connect(addr)?;
+//! db.put("user:1", "ada")?;
+//! db.put("user:2", "grace")?;
+//! assert_eq!(db.get("user:1")?.as_deref(), Some("ada"));
+//!
+//! for row in db.scan("user:".."user;") {
+//!     let (key, value) = row?;
+//!     println!("{key} = {value}");
+//! }
+//! db.delete("user:1")?;
+//! # server.shutdown();
+//! # drop(server);
+//! # let _ = std::fs::remove_dir_all(&dir);
+//! # Ok::<(), youdaheDB::client::Error>(())
+//! ```
+//!
+//! With a users file on the server, log in with
+//! [`Options::login`] and [`Client::connect_with`]. A [`Pool`] shares
+//! connections between threads.
+//!
+//! **Retries.** Every operation is idempotent, so a transient failure
+//! (the network, `BUSY`, `SHUTTING_DOWN`) is retried on a new connection,
+//! after a random wait that doubles each time ([`Retry`]). One thing to
+//! know: a PUT or DELETE whose answer was lost may have happened. Retrying
+//! it then writes again, and that can overwrite a newer value another
+//! client wrote in between.
+
+mod pool;
+
+pub use pool::{Pool, PooledClient};
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::ops::{Range, RangeFrom, RangeFull, RangeTo};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::crypto::{base64_encode, pbkdf2_hmac_sha256, DIGEST_LEN};
+use crate::env::{std_env, EnvRef, EnvStream};
+use crate::scram::{AuthError, ClientSession, MECHANISM, MIN_ITERATIONS};
+use crate::wire::{
+    self, kind, ErrorCode, Request, Response, MAX_KEY_LEN, MAX_RESPONSE_FRAME, MAX_SCAN_ROWS,
+    MAX_VALUE_LEN, VERSION,
+};
+
+/// What went wrong.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// Connecting, reading or writing failed or timed out, or the server
+    /// closed the connection. Transient: retried.
+    Network(io::Error),
+    /// The server's bytes made no sense: a bad frame, an answer to the
+    /// wrong request, or a login that didn't prove it was the real server.
+    /// Never retried.
+    Protocol(String),
+    /// The server answered with an error. `BUSY` and `SHUTTING_DOWN` are
+    /// transient; the rest (`AUTH_FAILED`, `ENGINE`, ...) are not.
+    Server { code: ErrorCode, message: String },
+    /// Refused before sending: a key or value over the limits, a bad user
+    /// name, a scan limit of 0.
+    InvalidInput(String),
+    /// Every connection in the [`Pool`] stayed in use past the checkout
+    /// timeout. Not retried.
+    PoolExhausted,
+}
+
+impl Error {
+    /// Whether retrying on a new connection may succeed.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Error::Network(_) => true,
+            Error::Server { code, .. } => {
+                *code == ErrorCode::BUSY || *code == ErrorCode::SHUTTING_DOWN
+            }
+            _ => false,
+        }
+    }
+
+    /// The server's error code, if the server sent one.
+    pub fn code(&self) -> Option<ErrorCode> {
+        match self {
+            Error::Server { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Network(e) => write!(f, "network: {e}"),
+            Error::Protocol(m) => write!(f, "protocol: {m}"),
+            Error::Server { code, message } => write!(f, "server error {}: {message}", code.0),
+            Error::InvalidInput(m) => write!(f, "invalid input: {m}"),
+            Error::PoolExhausted => write!(f, "every pooled connection stayed in use"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Network(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Error {
+        // read_frame reports a bad or oversized frame as InvalidData: the
+        // stream can't be trusted, and retrying won't fix the server
+        if e.kind() == io::ErrorKind::InvalidData {
+            Error::Protocol(e.to_string())
+        } else {
+            Error::Network(e)
+        }
+    }
+}
+
+impl From<AuthError> for Error {
+    fn from(e: AuthError) -> Error {
+        Error::Protocol(format!("login: {}", e.0))
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// How often and how patiently to retry a transient failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retry {
+    /// Tries in all, the first included. 1 never retries.
+    pub attempts: u32,
+    /// The wait before the first retry is random in `[0, base]`; it
+    /// doubles each retry...
+    pub base: Duration,
+    /// ...up to this.
+    pub max: Duration,
+}
+
+impl Retry {
+    /// Try once.
+    pub fn none() -> Retry {
+        Retry {
+            attempts: 1,
+            ..Retry::default()
+        }
+    }
+
+    fn wait(&self, env: &EnvRef, retry: u32) -> Duration {
+        let cap = self
+            .base
+            .saturating_mul(1u32 << retry.min(20))
+            .min(self.max);
+        // full jitter: clients that failed together don't retry together
+        let nanos = cap.as_nanos() as u64;
+        Duration::from_nanos(env.next_u64() % nanos.saturating_add(1))
+    }
+}
+
+impl Default for Retry {
+    fn default() -> Retry {
+        Retry {
+            // waits of up to 0.1, 0.2, 0.4 and 0.8 s: rides out a restart
+            // of about a second and a half
+            attempts: 5,
+            base: Duration::from_millis(100),
+            max: Duration::from_secs(2),
+        }
+    }
+}
+
+/// How to connect. Cheap to clone: clones share the cached login key.
+#[derive(Clone)]
+pub struct Options {
+    env: EnvRef,
+    login: Option<Arc<Login>>,
+    connect_timeout: Duration,
+    io_timeout: Duration,
+    min_iterations: u32,
+    max_iterations: u32,
+    retry: Retry,
+    checkout_timeout: Duration,
+    max_idle: Duration,
+}
+
+struct Login {
+    user: String,
+    password: String,
+    // the one salted password computed so far: a pool of connections runs
+    // PBKDF2 once, and a server changing salts can't grow it
+    salted: Mutex<Option<Salted>>,
+}
+
+struct Salted {
+    salt: Vec<u8>,
+    iterations: u32,
+    key: [u8; DIGEST_LEN],
+}
+
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("user", &self.login.as_ref().map(|l| &l.user))
+            .field("connect_timeout", &self.connect_timeout)
+            .field("io_timeout", &self.io_timeout)
+            .field("min_iterations", &self.min_iterations)
+            .field("max_iterations", &self.max_iterations)
+            .field("retry", &self.retry)
+            .field("checkout_timeout", &self.checkout_timeout)
+            .field("max_idle", &self.max_idle)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options::new()
+    }
+}
+
+impl Options {
+    pub fn new() -> Options {
+        Options {
+            env: std_env(),
+            login: None,
+            connect_timeout: Duration::from_secs(5),
+            io_timeout: Duration::from_secs(10),
+            min_iterations: MIN_ITERATIONS,
+            max_iterations: 1_000_000,
+            retry: Retry::default(),
+            checkout_timeout: Duration::from_secs(5),
+            // the server closes a connection idle for 300 s
+            max_idle: Duration::from_secs(240),
+        }
+    }
+
+    /// Log in with SCRAM-SHA-256. Without this the client asks for `NONE`.
+    pub fn login(mut self, user: &str, password: &str) -> Options {
+        self.login = Some(Arc::new(Login {
+            user: user.to_string(),
+            password: password.to_string(),
+            salted: Mutex::new(None),
+        }));
+        self
+    }
+
+    /// Time to open the TCP connection, per address tried (5 s).
+    pub fn connect_timeout(mut self, d: Duration) -> Options {
+        self.connect_timeout = d;
+        self
+    }
+
+    /// Time for one whole request and its answer, and for the handshake
+    /// (10 s). A deadline, not an idle timeout: a server that trickles
+    /// bytes is cut off.
+    pub fn io_timeout(mut self, d: Duration) -> Options {
+        self.io_timeout = d;
+        self
+    }
+
+    /// Most PBKDF2 iterations to compute for a login (1,000,000). A server
+    /// asking for more is refused before any work, so a fake one can't
+    /// make the client spin.
+    pub fn max_iterations(mut self, n: u32) -> Options {
+        self.max_iterations = n;
+        self
+    }
+
+    /// Fewest PBKDF2 iterations to accept (4096, the RFC's floor). Without
+    /// TLS an impersonating server sees the client's proof and can guess
+    /// passwords against it offline, at whatever count it asked for:
+    /// raise this to the count your server's users file uses.
+    pub fn min_iterations(mut self, n: u32) -> Options {
+        self.min_iterations = n;
+        self
+    }
+
+    pub fn retry(mut self, r: Retry) -> Options {
+        self.retry = r;
+        self
+    }
+
+    /// [`Pool`] only: how long a checkout waits for a free connection (5 s).
+    pub fn checkout_timeout(mut self, d: Duration) -> Options {
+        self.checkout_timeout = d;
+        self
+    }
+
+    /// [`Pool`] only: an idle connection older than this is closed instead
+    /// of handed out (240 s, under the server's 300 s idle limit).
+    pub fn max_idle(mut self, d: Duration) -> Options {
+        self.max_idle = d;
+        self
+    }
+
+    /// The environment to connect through (the real OS by default).
+    pub fn env(mut self, env: EnvRef) -> Options {
+        self.env = env;
+        self
+    }
+}
+
+/// One connection, one request at a time. Reconnects (and logs in again)
+/// by itself after a failure.
+pub struct Client {
+    addrs: Vec<SocketAddr>,
+    opts: Options,
+    stream: Option<Box<dyn EnvStream>>,
+    next_id: u32,
+    // set from writing a request until its whole answer is read: a client
+    // dropped (or panicking) in between holds a stream mid-answer
+    in_flight: bool,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("addrs", &self.addrs)
+            .field("connected", &self.stream.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    /// Connects with default [`Options`]: no login, 3 tries.
+    pub fn connect(addr: impl ToSocketAddrs) -> Result<Client> {
+        Client::connect_with(addr, Options::new())
+    }
+
+    /// Connects, and logs in if `opts` has a login. Each address `addr`
+    /// resolves to is tried in turn.
+    pub fn connect_with(addr: impl ToSocketAddrs, opts: Options) -> Result<Client> {
+        let mut c = Client::lazy(resolve(addr)?, opts);
+        c.with_retry(|c| c.ensure_connected())?;
+        Ok(c)
+    }
+
+    /// A client that connects on first use.
+    fn lazy(addrs: Vec<SocketAddr>, opts: Options) -> Client {
+        Client {
+            addrs,
+            opts,
+            stream: None,
+            next_id: 1,
+            in_flight: false,
+        }
+    }
+
+    /// Whether this client holds an open connection with no answer pending.
+    pub fn is_connected(&self) -> bool {
+        self.stream.is_some() && !self.in_flight
+    }
+
+    pub fn ping(&mut self) -> Result<()> {
+        self.call(&Request::Ping, kind::PONG).map(|_| ())
+    }
+
+    /// The live value of `key`, or `None`.
+    pub fn get(&mut self, key: &str) -> Result<Option<String>> {
+        check_key(key)?;
+        match self.call(
+            &Request::Get {
+                key: key.to_string(),
+            },
+            kind::VALUE,
+        )? {
+            Response::Value(v) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Answers once the write is durable on the server.
+    pub fn put(&mut self, key: &str, value: &str) -> Result<()> {
+        check_key(key)?;
+        if value.len() > MAX_VALUE_LEN {
+            return Err(Error::InvalidInput(format!(
+                "value is {} bytes; the limit is {MAX_VALUE_LEN}",
+                value.len()
+            )));
+        }
+        let req = Request::Put {
+            key: key.to_string(),
+            value: value.to_string(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// Answers once the delete is durable. Deleting a missing key is fine.
+    pub fn delete(&mut self, key: &str) -> Result<()> {
+        check_key(key)?;
+        let req = Request::Delete {
+            key: key.to_string(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// Every live row in `range`, in key order, a page at a time.
+    /// `range` is `a..b`, `a..`, `..b` or `..`: the server scans
+    /// `[start, end)`, so `..=` doesn't compile:
+    ///
+    /// ```compile_fail
+    /// # fn f(c: &mut youdaheDB::client::Client) {
+    /// c.scan("a"..="m");
+    /// # }
+    /// ```
+    ///
+    /// Pages are not a snapshot: a write between two pages may or may not
+    /// show up. After an error the iterator ends.
+    pub fn scan<R: ScanRange>(&mut self, range: R) -> Scan<'_> {
+        let (start, end) = range.bounds();
+        Scan {
+            client: self,
+            next: start,
+            end,
+            rows: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// One page of at most `limit` rows (the server caps it at 1000) from
+    /// `[start, end)`. Pass [`Page::next`] as the next `start`.
+    pub fn scan_page(
+        &mut self,
+        start: Option<&str>,
+        end: Option<&str>,
+        limit: u32,
+    ) -> Result<Page> {
+        if limit == 0 {
+            return Err(Error::InvalidInput("scan limit must be at least 1".into()));
+        }
+        // not check_key: the server's cursor is a key plus one byte, and a
+        // bound needn't be a key at all; just keep the frame well under
+        // the server's limit
+        let bounds = start.map_or(0, str::len) + end.map_or(0, str::len);
+        if bounds > MAX_VALUE_LEN {
+            return Err(Error::InvalidInput(format!(
+                "scan bounds are {bounds} bytes; the limit is {MAX_VALUE_LEN}"
+            )));
+        }
+        let req = Request::Scan {
+            start: start.map(str::to_string),
+            end: end.map(str::to_string),
+            limit,
+        };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, next } => Ok(Page { rows, next }),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    fn call(&mut self, req: &Request, want: u8) -> Result<Response> {
+        self.with_retry(|c| c.call_once(req, want))
+    }
+
+    fn with_retry<T>(&mut self, mut f: impl FnMut(&mut Client) -> Result<T>) -> Result<T> {
+        let retry = self.opts.retry;
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match f(self) {
+                Err(e) if e.is_transient() && tries < retry.attempts.max(1) => {
+                    self.disconnect();
+                    let wait = retry.wait(&self.opts.env, tries - 1);
+                    self.opts.env.sleep(wait);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn disconnect(&mut self) {
+        if let Some(s) = self.stream.take() {
+            let _ = s.shutdown();
+        }
+        self.in_flight = false;
+    }
+
+    fn call_once(&mut self, req: &Request, want: u8) -> Result<Response> {
+        self.ensure_connected()?;
+        let id = self.take_id();
+        let deadline = self.opts.env.now() + self.opts.io_timeout;
+        self.in_flight = true;
+        let result = self.exchange(req, id, want, deadline);
+        match &result {
+            Ok(_) => self.in_flight = false,
+            // only these two leave the connection open (docs/protocol.md)
+            Err(Error::Server { code, .. })
+                if *code == ErrorCode::BAD_REQUEST || *code == ErrorCode::ENGINE =>
+            {
+                self.in_flight = false
+            }
+            Err(_) => self.disconnect(),
+        }
+        result
+    }
+
+    fn exchange(
+        &mut self,
+        req: &Request,
+        id: u32,
+        want: u8,
+        deadline: Duration,
+    ) -> Result<Response> {
+        let env = self.opts.env.clone();
+        let stream = self.stream.as_mut().expect("connected");
+        let mut t = Timed {
+            s: stream.as_mut(),
+            env: &env,
+            deadline,
+        };
+        t.write_all(&req.encode(id))?;
+        let (got, resp) = read_response(&mut t)?;
+        if got == 0 {
+            // about the whole connection, whatever the code: done with it
+            self.disconnect();
+        }
+        match resp {
+            // id 0: the server refused the connection itself
+            Response::Error { code, message } if got == id || got == 0 => {
+                Err(Error::Server { code, message })
+            }
+            _ if got != id => Err(Error::Protocol(format!(
+                "answer to request {got}, expected {id}"
+            ))),
+            r if kind_of(&r) == want => Ok(r),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    fn take_id(&mut self) -> u32 {
+        let id = self.next_id;
+        // 0 is the server's "whole connection" id: never use it
+        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
+        id
+    }
+
+    fn ensure_connected(&mut self) -> Result<()> {
+        if self.stream.is_some() {
+            return Ok(());
+        }
+        let mut last = None;
+        for addr in self.addrs.clone() {
+            match self.opts.env.connect(addr, self.opts.connect_timeout) {
+                Ok(s) => {
+                    self.stream = Some(s);
+                    self.next_id = 1;
+                    let deadline = self.opts.env.now() + self.opts.io_timeout;
+                    match self.handshake(deadline) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            self.disconnect();
+                            // another address may be a live server; an
+                            // answer from this one (an error, a bad login)
+                            // stands
+                            if !matches!(e, Error::Network(_)) {
+                                return Err(e);
+                            }
+                            last = Some(e);
+                        }
+                    }
+                }
+                Err(e) => last = Some(Error::Network(e)),
+            }
+        }
+        Err(last.unwrap_or_else(|| {
+            Error::Network(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no address to connect to",
+            ))
+        }))
+    }
+
+    fn handshake(&mut self, deadline: Duration) -> Result<()> {
+        let env = self.opts.env.clone();
+        let login = self.opts.login.clone();
+        let (min_iterations, max_iterations) = (self.opts.min_iterations, self.opts.max_iterations);
+        let hello_id = self.take_id();
+        let hello = Request::Hello {
+            min_version: VERSION,
+            max_version: VERSION,
+            capabilities: 0,
+            mechanism: if login.is_some() { MECHANISM } else { "NONE" }.to_string(),
+        };
+        let mut session = None;
+        let mut out = hello.encode(hello_id);
+        let mut auth_id = 0;
+        if let Some(l) = &login {
+            let mut nonce = [0u8; 24];
+            env.fill_secure_random(&mut nonce)?;
+            let s = ClientSession::new(&l.user, &l.password, &base64_encode(&nonce))
+                .map_err(|e| Error::InvalidInput(e.0.to_string()))?;
+            auth_id = self.take_id();
+            // pipelined with the Hello: one round trip fewer
+            out.extend(Request::Auth { data: s.first() }.encode(auth_id));
+            session = Some(s);
+        }
+        let final_id = self.take_id();
+        let stream = self.stream.as_mut().expect("connected");
+        let mut t = Timed {
+            s: stream.as_mut(),
+            env: &env,
+            deadline,
+        };
+        t.write_all(&out)?;
+        let ids = [hello_id, auth_id];
+        if let (Some(mut s), Some(l)) = (session, login) {
+            let server_first = expect_auth_reply(&mut t, auth_id, &ids)?;
+            let client_final = s.respond_with(&server_first, |salt, iterations| {
+                if iterations > max_iterations {
+                    return Err(AuthError("server asks for more iterations than allowed"));
+                }
+                if iterations < min_iterations {
+                    return Err(AuthError("server asks for fewer iterations than allowed"));
+                }
+                Ok(salted(&l, salt, iterations))
+            })?;
+            t.write_all(&Request::Auth { data: client_final }.encode(final_id))?;
+            let server_final = expect_auth_reply(&mut t, final_id, &[hello_id, final_id])?;
+            s.verify(&server_final)?;
+        }
+        match read_response(&mut t)? {
+            (id, Response::Welcome { version, .. }) if id == hello_id => {
+                if version != VERSION {
+                    return Err(Error::Protocol(format!(
+                        "server picked version {version}; we offered only {VERSION}"
+                    )));
+                }
+                Ok(())
+            }
+            (id, Response::Error { code, message }) if id == hello_id || id == 0 => {
+                Err(Error::Server { code, message })
+            }
+            (id, r) => Err(Error::Protocol(format!(
+                "expected WELCOME for {hello_id}, got {} for {id}",
+                name(&r)
+            ))),
+        }
+    }
+}
+
+fn salted(l: &Login, salt: &[u8], iterations: u32) -> [u8; DIGEST_LEN] {
+    // held while PBKDF2 runs: connections logging in together compute it once
+    let mut cache = lock(&l.salted);
+    if let Some(c) = cache.as_ref() {
+        if c.salt == salt && c.iterations == iterations {
+            return c.key;
+        }
+    }
+    let key = pbkdf2_hmac_sha256(l.password.as_bytes(), salt, iterations);
+    *cache = Some(Salted {
+        salt: salt.to_vec(),
+        iterations,
+        key,
+    });
+    key
+}
+
+// during a login: the AUTH_REPLY for `want`, or an error for any of `ids`
+fn expect_auth_reply(t: &mut Timed<'_>, want: u32, ids: &[u32]) -> Result<String> {
+    match read_response(t)? {
+        (id, Response::AuthReply { data }) if id == want => Ok(data),
+        (id, Response::Error { code, message }) if id == 0 || ids.contains(&id) => {
+            Err(Error::Server { code, message })
+        }
+        (_, Response::Welcome { .. }) => Err(Error::Protocol(
+            "server skipped authentication: WELCOME before it proved it knows the password".into(),
+        )),
+        (id, r) => Err(Error::Protocol(format!(
+            "expected AUTH_REPLY for {want}, got {} for {id}",
+            name(&r)
+        ))),
+    }
+}
+
+fn read_response(t: &mut Timed<'_>) -> Result<(u32, Response)> {
+    let f = wire::read_frame(t, MAX_RESPONSE_FRAME)?;
+    if f.flags != 0 {
+        return Err(Error::Protocol(format!(
+            "response flags {:#x} set",
+            f.flags
+        )));
+    }
+    let r = Response::decode(f.kind, &f.body)
+        .map_err(|e| Error::Protocol(format!("bad response: {}", e.message)))?;
+    Ok((f.id, r))
+}
+
+fn resolve(addr: impl ToSocketAddrs) -> Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> = addr.to_socket_addrs().map_err(Error::Network)?.collect();
+    if addrs.is_empty() {
+        return Err(Error::InvalidInput("address resolved to nothing".into()));
+    }
+    Ok(addrs)
+}
+
+fn check_key(key: &str) -> Result<()> {
+    if key.len() > MAX_KEY_LEN {
+        return Err(Error::InvalidInput(format!(
+            "key is {} bytes; the limit is {MAX_KEY_LEN}",
+            key.len()
+        )));
+    }
+    Ok(())
+}
+
+fn kind_of(r: &Response) -> u8 {
+    match r {
+        Response::Welcome { .. } => kind::WELCOME,
+        Response::Pong => kind::PONG,
+        Response::Value(_) => kind::VALUE,
+        Response::Ok => kind::OK,
+        Response::Rows { .. } => kind::ROWS,
+        Response::AuthReply { .. } => kind::AUTH_REPLY,
+        Response::Error { .. } => kind::ERROR,
+    }
+}
+
+fn name(r: &Response) -> &'static str {
+    match r {
+        Response::Welcome { .. } => "WELCOME",
+        Response::Pong => "PONG",
+        Response::Value(_) => "VALUE",
+        Response::Ok => "OK",
+        Response::Rows { .. } => "ROWS",
+        Response::AuthReply { .. } => "AUTH_REPLY",
+        Response::Error { .. } => "ERROR",
+    }
+}
+
+fn unexpected(r: &Response) -> Error {
+    Error::Protocol(format!("unexpected {} answer", name(r)))
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A stream whose every read and write gets only what's left of one
+/// absolute deadline: a server that trickles bytes can't stretch a request.
+struct Timed<'a> {
+    s: &'a mut dyn EnvStream,
+    env: &'a EnvRef,
+    deadline: Duration,
+}
+
+impl Timed<'_> {
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_sub(self.env.now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the server didn't answer in time",
+            ));
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.left()?;
+        self.s.set_read_timeout(Some(left))?;
+        self.s.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let left = self.left()?;
+        self.s.set_write_timeout(Some(left))?;
+        self.s.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.s.flush()
+    }
+}
+
+/// One page of a scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub rows: Vec<(String, String)>,
+    /// Where the next page starts, if there may be more.
+    pub next: Option<String>,
+}
+
+/// The key ranges a scan accepts: `a..b`, `a..`, `..b` and `..`.
+pub trait ScanRange: sealed::Sealed {
+    #[doc(hidden)]
+    fn bounds(self) -> (Option<String>, Option<String>);
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for Range<&str> {}
+impl ScanRange for Range<&str> {
+    fn bounds(self) -> (Option<String>, Option<String>) {
+        (Some(self.start.into()), Some(self.end.into()))
+    }
+}
+impl sealed::Sealed for RangeFrom<&str> {}
+impl ScanRange for RangeFrom<&str> {
+    fn bounds(self) -> (Option<String>, Option<String>) {
+        (Some(self.start.into()), None)
+    }
+}
+impl sealed::Sealed for RangeTo<&str> {}
+impl ScanRange for RangeTo<&str> {
+    fn bounds(self) -> (Option<String>, Option<String>) {
+        (None, Some(self.end.into()))
+    }
+}
+impl sealed::Sealed for RangeFull {}
+impl ScanRange for RangeFull {
+    fn bounds(self) -> (Option<String>, Option<String>) {
+        (None, None)
+    }
+}
+
+// A page must move forward: rows in order from `start`, and a cursor past
+// the last of them. Otherwise a broken or hostile server could keep the
+// iterator going forever, or repeat rows.
+fn check_progress(start: Option<&str>, p: &Page) -> Result<()> {
+    let mut prev = start;
+    for (i, (k, _)) in p.rows.iter().enumerate() {
+        let ok = match prev {
+            None => true,
+            Some(s) if i == 0 => k.as_str() >= s,
+            Some(s) => k.as_str() > s,
+        };
+        if !ok {
+            return Err(Error::Protocol("scan rows out of order".into()));
+        }
+        prev = Some(k);
+    }
+    if let Some(n) = &p.next {
+        match p.rows.last() {
+            Some((last, _)) if n > last => {}
+            _ => {
+                return Err(Error::Protocol(
+                    "scan cursor doesn't move past the page".into(),
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rows of a scan, fetched a page at a time. See [`Client::scan`].
+pub struct Scan<'c> {
+    client: &'c mut Client,
+    next: Option<String>,
+    end: Option<String>,
+    rows: VecDeque<(String, String)>,
+    done: bool,
+}
+
+impl Iterator for Scan<'_> {
+    type Item = Result<(String, String)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(row) = self.rows.pop_front() {
+                return Some(Ok(row));
+            }
+            if self.done {
+                return None;
+            }
+            let page =
+                self.client
+                    .scan_page(self.next.as_deref(), self.end.as_deref(), MAX_SCAN_ROWS);
+            match page {
+                Ok(p) => {
+                    if let Err(e) = check_progress(self.next.as_deref(), &p) {
+                        self.done = true;
+                        return Some(Err(e));
+                    }
+                    self.rows.extend(p.rows);
+                    self.done = p.next.is_none();
+                    self.next = p.next;
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
