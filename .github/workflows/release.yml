@@ -53,7 +53,7 @@ jobs:
       - name: Version
         id: version
         run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          version="$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
           if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} doesn't match Cargo.toml version ${version}"
             exit 1
@@ -86,7 +86,10 @@ jobs:
             7z a -tzip "$name.zip" "$name" > /dev/null
             echo "file=$name.zip" >> "$GITHUB_OUTPUT"
           else
-            tar czf "$name.tar.gz" "$name"
+            # bsdtar on macOS would otherwise store xattrs that GNU tar warns about
+            flags=""
+            [ "${{ runner.os }}" = macOS ] && flags="--no-xattrs --no-mac-metadata"
+            tar $flags -czf "$name.tar.gz" "$name"
             echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
           fi
 
@@ -99,7 +102,7 @@ jobs:
 
   release:
     name: publish
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'   # a manual run never publishes
     needs: build               # every platform built and passed, or nothing is published
     runs-on: ubuntu-latest
     timeout-minutes: 10

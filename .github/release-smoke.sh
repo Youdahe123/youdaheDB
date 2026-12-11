@@ -3,6 +3,10 @@
 # through the CLI, check both versions. Runs on macOS, Linux and Windows (Git Bash).
 # usage: release-smoke.sh <bin-dir> <expected-version>
 set -euo pipefail
+if [ $# -ne 2 ] || [ ! -d "$1" ]; then
+  echo "::error::usage: release-smoke.sh <bin-dir> <expected-version>"
+  exit 2
+fi
 bin="$1"
 want="$2"
 ext=""
@@ -22,11 +26,18 @@ done
 data="$(mktemp -d)"
 "$server" --dir "$data/db" --listen "$addr" &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true; rm -rf "$data"' EXIT
+
+# the server we started must be the one answering: a stale server on the
+# same port would otherwise pass this test for a binary that can't start
+alive() {
+  kill -0 "$pid" 2>/dev/null || { echo "::error::youdahedb-server exited"; exit 1; }
+}
 
 up=""
 for _ in $(seq 1 100); do
-  if "$cli" --addr "$addr" --timeout 1s ping >/dev/null 2>&1; then
+  alive
+  if "$cli" --addr "$addr" --timeout 1s --no-retry ping >/dev/null 2>&1; then
     up=1
     break
   fi
@@ -40,4 +51,5 @@ if [ "$got" != "hello from $want" ]; then
   echo "::error::get returned '$got'"
   exit 1
 fi
+alive
 echo "smoke ok: $want"

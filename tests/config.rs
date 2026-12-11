@@ -282,3 +282,27 @@ fn the_server_prints_its_version() {
         );
     }
 }
+
+#[test]
+fn version_with_other_flags_starts_nothing() {
+    // `--version` only answers on its own; mixed with real flags it's a usage
+    // error that exits 2 before the data directory is made or a port bound,
+    // never a server that starts and ignores it (#124)
+    let dir = Dir::new("version-mixed");
+    for args in [
+        vec!["--version", "--dir", dir.s()],
+        vec!["--dir", dir.s(), "-V"],
+        vec!["--version", "--print-config"],
+        vec!["--version", "--version"],
+    ] {
+        let out = server(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(!dir.0.exists(), "{args:?} made the data dir");
+    }
+}
