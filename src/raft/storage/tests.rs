@@ -694,3 +694,13 @@ fn sec_the_last_segment_number_doesnt_wrap() {
     // a mid-frame cut needs a new segment: refused, not wrapped to 0
     assert!(s.truncate_from(2).is_err());
 }
+
+#[test]
+fn a_second_open_of_the_same_directory_is_refused() {
+    let m = mem(70);
+    let s = open(&m);
+    let err = RaftStorage::open(&eref(&m), dir()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock, "{err}");
+    drop(s);
+    open(&m);
+}

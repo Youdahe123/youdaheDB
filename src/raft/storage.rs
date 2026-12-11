@@ -33,7 +33,7 @@ use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use crate::env::{EnvFile, EnvRef};
+use crate::env::{EnvFile, EnvLock, EnvRef};
 use crate::record::{self, crc32, Corruption, Damage};
 
 pub type NodeId = u64;
@@ -118,6 +118,9 @@ pub struct RaftStorage {
     // log[k] is the entry at index base.0 + 1 + k
     log: Vec<Meta>,
     active: Option<Box<dyn EnvFile>>,
+    // held while open: two processes writing one directory could each
+    // vote in the same term
+    _lock: Box<dyn EnvLock>,
     poisoned: Option<(io::ErrorKind, String)>,
     segment_bytes: u64,
 }
@@ -143,6 +146,16 @@ impl RaftStorage {
     pub fn open(env: &EnvRef, dir: &Path) -> io::Result<RaftStorage> {
         env.create_dir_all(dir)?;
         env.sync_dir(dir)?;
+        let lock = env.lock_file(&dir.join("LOCK")).map_err(|e| {
+            if e.kind() == io::ErrorKind::WouldBlock {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!("raft directory is already open: {}", dir.display()),
+                )
+            } else {
+                e
+            }
+        })?;
         let state = dir.join("state");
         let tmp = dir.join("state.tmp");
         let mut seg_files = BTreeMap::new();
@@ -167,6 +180,7 @@ impl RaftStorage {
             segs: BTreeMap::new(),
             log: Vec::new(),
             active: None,
+            _lock: lock,
             poisoned: None,
             segment_bytes: SEGMENT_BYTES,
         };
