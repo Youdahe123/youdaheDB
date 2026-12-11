@@ -235,6 +235,21 @@ impl ClientSession {
     /// Reads the server-first message and returns the client-final one.
     /// Runs PBKDF2 with the server's iteration count.
     pub fn respond(&mut self, server_first: &str) -> Result<String, AuthError> {
+        let password = self.password.clone();
+        self.respond_with(server_first, |salt, iterations| {
+            Ok(pbkdf2_hmac_sha256(password.as_bytes(), salt, iterations))
+        })
+    }
+
+    /// [`respond`](Self::respond), with the salted password (PBKDF2 of the
+    /// password over the server's salt and count) from `salted`, which
+    /// may cache it or refuse the count. Called only for a well-formed
+    /// server-first whose count is within 4096..=10,000,000.
+    pub fn respond_with(
+        &mut self,
+        server_first: &str,
+        salted: impl FnOnce(&[u8], u32) -> Result<[u8; DIGEST_LEN], AuthError>,
+    ) -> Result<String, AuthError> {
         let mut parts = server_first.split(',');
         let nonce = attr(parts.next(), 'r')?;
         let salt = attr(parts.next(), 's')?;
@@ -254,7 +269,7 @@ impl ClientSession {
             .ok()
             .filter(|i| (MIN_ITERATIONS..=MAX_ITERATIONS).contains(i))
             .ok_or(AuthError("iteration count out of range"))?;
-        let salted = pbkdf2_hmac_sha256(self.password.as_bytes(), &salt, iterations);
+        let salted = salted(&salt, iterations)?;
         let client_key = hmac_sha256(&salted, b"Client Key");
         let stored_key = sha256(&client_key);
         let without_proof = format!("c={CBIND_NONE},r={nonce}");
