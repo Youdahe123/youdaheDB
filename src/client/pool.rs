@@ -102,7 +102,7 @@ impl Pool {
     pub fn checkout(&self) -> Result<PooledClient> {
         let inner = &self.inner;
         let env = &inner.opts.env;
-        let deadline = env.now() + inner.opts.checkout_timeout;
+        let deadline = super::later(env.now(), inner.opts.checkout_timeout);
         let mut st = lock(&inner.state);
         loop {
             let now = env.now();

@@ -1,0 +1,846 @@
+//! youdahedb-cli: talk to a running youdahedb-server (#21).
+//!
+//! ```text
+//! youdahedb-cli [GLOBAL OPTIONS] [--] COMMAND [COMMAND OPTIONS] [--] ARGS...
+//! youdahedb-cli [GLOBAL OPTIONS]            (interactive)
+//! ```
+//!
+//! Built on `youdaheDB::client`. See `--help` for commands, output formats
+//! and exit codes.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::time::Duration;
+
+use youdaheDB::client::{Client, Error, Options, Retry};
+use youdaheDB::wire::{ErrorCode, MAX_VALUE_LEN};
+
+const HELP: &str = "\
+youdahedb-cli: a client for youdahedb-server
+
+usage: youdahedb-cli [GLOBAL OPTIONS] [--] COMMAND [COMMAND OPTIONS] [--] ARGS...
+       youdahedb-cli [GLOBAL OPTIONS]          (no command: interactive)
+
+global options (before the command):
+  --addr HOST:PORT      the server (127.0.0.1:7878, or $YOUDAHEDB_ADDR)
+  --user NAME           log in with SCRAM-SHA-256; the password comes from
+  --password-file PATH  the file's first line (chmod 600; `-` reads stdin),
+                        or $YOUDAHEDB_PASSWORD. Never a flag: anyone can
+                        read a command line with ps.
+  --json                JSON output, one object per line
+  --timeout DURATION    per try, e.g. 500ms, 2s (10s; at most 1 day).
+                        Transient failures are tried up to 5 times in all,
+                        so the worst case is several times this.
+  --no-retry            fail on the first error
+  -h, --help            this help
+  --version
+
+commands:
+  get [--raw] KEY       print the value. --raw: exact bytes, no newline
+  put KEY VALUE         VALUE `-` reads it from stdin (exact bytes: `echo`
+                        adds a newline)
+  delete KEY
+  scan [--limit N] [START [END]]
+                        rows with START <= key < END, one per line
+  ping
+
+  `--` after the command ends its options: `get -- --odd-key`.
+
+output: values are printed with control characters escaped (\\t \\n \\r \\e
+\\\\ and \\u{..}), so a stored value can't move your terminal's cursor or
+break the one-row-per-line format. Use --raw or --json for exact values.
+
+exit codes:
+  0  success
+  1  get: the key has no value
+  2  usage: bad options or command, password file, value too large
+  3  retry later: couldn't connect, timed out, connection lost, server busy
+     or stopping (a put or delete that failed this way may have happened)
+  4  login failed, or the server needs a login
+  5  the server refused the request
+  6  protocol: the server sent something wrong, or couldn't prove it's
+     the real server
+
+interactive: commands one per line; \"double quotes\" hold spaces and take
+\\\" \\\\ \\n \\t \\r \\e \\xHH (00-7F) \\u{HEX}; 'single quotes' are literal.
+help, quit; a line starting with # is a comment. On a terminal an error is printed and the session goes on;
+with a script on stdin the first error stops it, with its exit code (141
+if the output's reader went away). A missing key prints (nil) (nothing
+with --raw) and is not an error. No line editing: try
+`rlwrap youdahedb-cli`.
+";
+
+const OK: i32 = 0;
+const NOT_FOUND: i32 = 1;
+const USAGE: i32 = 2;
+const RETRY_LATER: i32 = 3;
+const AUTH: i32 = 4;
+const SERVER: i32 = 5;
+const PROTOCOL: i32 = 6;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let stdout = io::stdout();
+    let mut out = Out {
+        w: stdout.lock(),
+        json: args_want_json(&args),
+        script: false,
+    };
+    let code = match run(&args, &mut out) {
+        Ok(code) => match out.w.flush() {
+            // a full disk shows up here, not in the writes before it
+            Ok(()) => code,
+            Err(e) => out.io_exit(&e),
+        },
+        Err(Stop::Fail(f)) => {
+            out.report(&f);
+            let _ = out.w.flush();
+            f.exit
+        }
+        Err(Stop::Io(e)) => out.io_exit(&e),
+    };
+    std::process::exit(code);
+}
+
+/// Exit code of a script whose output reader went away, like a shell's
+/// for SIGPIPE: the rest of the script didn't run.
+const BROKEN_PIPE: i32 = 141;
+
+// --json is needed before parsing finishes, to report a usage error as JSON
+fn args_want_json(args: &[String]) -> bool {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => return true,
+            "--addr" | "--user" | "--password-file" | "--timeout" => {
+                it.next();
+            }
+            a if a.starts_with('-') && a != "--" => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Why a command stopped.
+enum Stop {
+    Fail(Fail),
+    /// Writing the output failed.
+    Io(io::Error),
+}
+
+impl From<io::Error> for Stop {
+    fn from(e: io::Error) -> Stop {
+        Stop::Io(e)
+    }
+}
+
+impl From<Fail> for Stop {
+    fn from(f: Fail) -> Stop {
+        Stop::Fail(f)
+    }
+}
+
+struct Fail {
+    exit: i32,
+    kind: &'static str,
+    server_code: Option<u16>,
+    message: String,
+}
+
+fn usage(message: impl Into<String>) -> Fail {
+    Fail {
+        exit: USAGE,
+        kind: "usage",
+        server_code: None,
+        message: message.into(),
+    }
+}
+
+fn classify(e: &Error) -> Fail {
+    let server_code = e.code().map(|c| c.0);
+    let (exit, kind) = match e {
+        // one code for "try again later", whatever the cause
+        _ if e.is_transient() => (
+            RETRY_LATER,
+            if server_code.is_some() {
+                "server"
+            } else {
+                "network"
+            },
+        ),
+        Error::Server { code, .. }
+            if *code == ErrorCode::AUTH_FAILED || *code == ErrorCode::HANDSHAKE_REQUIRED =>
+        {
+            (AUTH, "auth")
+        }
+        Error::Server { code, .. } if *code == ErrorCode::UNSUPPORTED_VERSION => {
+            (PROTOCOL, "protocol")
+        }
+        Error::Server { .. } => (SERVER, "server"),
+        Error::Protocol(_) => (PROTOCOL, "protocol"),
+        Error::InvalidInput(_) => (USAGE, "invalid_input"),
+        Error::PoolExhausted => (RETRY_LATER, "network"),
+        _ => (SERVER, "server"),
+    };
+    let message = match e {
+        Error::Server { message, .. } => message.clone(),
+        other => other.to_string(),
+    };
+    Fail {
+        exit,
+        kind,
+        server_code,
+        message,
+    }
+}
+
+struct Out<W: Write> {
+    w: W,
+    json: bool,
+    // reading commands from stdin: stopping early is a failure
+    script: bool,
+}
+
+impl<W: Write> Out<W> {
+    // stdout went away. One command into `| head` is fine; a script that
+    // stops part-way is not. Any other write error (a full disk) is.
+    fn io_exit(&self, e: &io::Error) -> i32 {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return if self.script { BROKEN_PIPE } else { OK };
+        }
+        self.report(&Fail {
+            exit: RETRY_LATER,
+            kind: "output",
+            server_code: None,
+            message: format!("can't write the output: {e}"),
+        });
+        RETRY_LATER
+    }
+
+    fn report(&self, f: &Fail) {
+        // stderr: a failed write there has nowhere to go
+        if self.json {
+            let code = f.server_code.map_or("null".to_string(), |c| c.to_string());
+            eprintln!(
+                "{{\"error\":{{\"kind\":\"{}\",\"exit\":{},\"server_code\":{code},\"message\":{}}}}}",
+                f.kind,
+                f.exit,
+                json_str(&f.message)
+            );
+        } else {
+            eprintln!("youdahedb-cli: {}", human(&f.message));
+        }
+    }
+}
+
+struct Global {
+    addr: String,
+    user: Option<String>,
+    password_file: Option<String>,
+    json: bool,
+    timeout: Duration,
+    retry: bool,
+}
+
+enum Cmd {
+    Get {
+        key: String,
+        raw: bool,
+    },
+    Put {
+        key: String,
+        value: Value,
+    },
+    Delete {
+        key: String,
+    },
+    Scan {
+        start: Option<String>,
+        end: Option<String>,
+        limit: Option<u64>,
+    },
+    Ping,
+}
+
+enum Value {
+    Given(String),
+    Stdin,
+}
+
+fn run<W: Write>(args: &[String], out: &mut Out<W>) -> Result<i32, Stop> {
+    let (global, rest) = match parse_global(args)? {
+        Parsed::Help => {
+            out.w.write_all(HELP.as_bytes())?;
+            return Ok(OK);
+        }
+        Parsed::Version => {
+            writeln!(out.w, "youdahedb-cli {}", env!("CARGO_PKG_VERSION"))?;
+            return Ok(OK);
+        }
+        Parsed::Run(g, rest) => (g, rest),
+    };
+    let cmd = match rest.is_empty() {
+        true => None,
+        false => Some(parse_cmd(&rest, false)?),
+    };
+    check_addr(&global.addr)?;
+    let password = password(&global, cmd.as_ref())?;
+    let mut opts = Options::new().io_timeout(global.timeout);
+    if !global.retry {
+        opts = opts.retry(Retry::none());
+    }
+    if let (Some(user), Some(pw)) = (&global.user, &password) {
+        opts = opts.login(user, pw);
+    }
+    let mut client = Client::connect_with(global.addr.as_str(), opts).map_err(|e| classify(&e))?;
+    match cmd {
+        Some(cmd) => exec(&mut client, cmd, out, true),
+        None => interactive(&mut client, out),
+    }
+}
+
+enum Parsed {
+    Help,
+    Version,
+    Run(Global, Vec<String>),
+}
+
+fn parse_global(args: &[String]) -> Result<Parsed, Fail> {
+    let mut g = Global {
+        addr: std::env::var("YOUDAHEDB_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into()),
+        user: None,
+        password_file: None,
+        json: false,
+        timeout: Duration::from_secs(10),
+        retry: true,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let mut value = |name: &str, allow_dash: bool| -> Result<String, Fail> {
+            i += 1;
+            match args.get(i) {
+                Some(v) if allow_dash && v == "-" => Ok(v.clone()),
+                Some(v) if !v.starts_with('-') => Ok(v.clone()),
+                _ => Err(usage(format!("{name} needs a value"))),
+            }
+        };
+        match a {
+            "-h" | "--help" => return Ok(Parsed::Help),
+            "--version" => return Ok(Parsed::Version),
+            "--addr" => g.addr = value("--addr", false)?,
+            "--user" => g.user = Some(value("--user", false)?),
+            "--password-file" => g.password_file = Some(value("--password-file", true)?),
+            "--json" => g.json = true,
+            "--no-retry" => g.retry = false,
+            "--timeout" => {
+                let v = value("--timeout", false)?;
+                g.timeout = parse_duration(&v)
+                    .ok_or_else(|| usage(format!("--timeout {v:?}: try 500ms, 2s or 1m")))?;
+            }
+            "--" => {
+                i += 1;
+                break;
+            }
+            a if a.starts_with('-') => {
+                return Err(usage(format!(
+                    "unknown option {a}; global options go before the command (see --help)"
+                )))
+            }
+            _ => break,
+        }
+        i += 1;
+    }
+    if g.password_file.is_some() && g.user.is_none() {
+        return Err(usage("--password-file needs --user"));
+    }
+    Ok(Parsed::Run(g, args[i..].to_vec()))
+}
+
+// HOST:PORT, or [IPv6]:PORT. Caught here, a typo is a usage error (2), not
+// a network one (3) that automation would retry forever
+fn check_addr(addr: &str) -> Result<(), Fail> {
+    let ok = addr
+        .rsplit_once(':')
+        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p > 0));
+    if ok {
+        Ok(())
+    } else {
+        Err(usage(format!(
+            "--addr {addr:?}: expected HOST:PORT, e.g. 127.0.0.1:7878"
+        )))
+    }
+}
+
+fn parse_duration(s: &str) -> Option<Duration> {
+    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
+    let n: u64 = n.parse().ok()?;
+    let d = match unit {
+        "ms" => Duration::from_millis(n),
+        "s" => Duration::from_secs(n),
+        "m" => Duration::from_secs(n.checked_mul(60)?),
+        _ => return None,
+    };
+    // a day is already far past any useful wait
+    (!d.is_zero() && d <= Duration::from_secs(86_400)).then_some(d)
+}
+
+/// `COMMAND [COMMAND OPTIONS] [--] ARGS...`. Arguments may start with `-`
+/// (`put counter -1`); only option values are checked.
+fn parse_cmd(words: &[String], interactive: bool) -> Result<Cmd, Fail> {
+    let name = words[0].as_str();
+    let mut raw = false;
+    let mut limit = None;
+    let mut i = 1;
+    while i < words.len() {
+        match (name, words[i].as_str()) {
+            (_, "--") => {
+                i += 1;
+                break;
+            }
+            ("get", "--raw") => raw = true,
+            ("scan", "--limit") => {
+                i += 1;
+                let v = words.get(i).map(String::as_str).unwrap_or("");
+                limit = Some(v.parse::<u64>().ok().filter(|&n| n > 0).ok_or_else(|| {
+                    usage(format!("--limit needs a count of 1 or more, got {v:?}"))
+                })?);
+            }
+            (_, o) if o.starts_with("--") => {
+                return Err(usage(format!(
+                    "{name}: unknown option {o} (use -- before an argument that starts with --)"
+                )))
+            }
+            _ => break,
+        }
+        i += 1;
+    }
+    let pos = &words[i..];
+    let want = |n: std::ops::RangeInclusive<usize>, shape: &str| -> Result<(), Fail> {
+        if n.contains(&pos.len()) {
+            Ok(())
+        } else {
+            Err(usage(format!("usage: {name} {shape}")))
+        }
+    };
+    Ok(match name {
+        "get" => {
+            want(1..=1, "[--raw] KEY")?;
+            Cmd::Get {
+                key: pos[0].clone(),
+                raw,
+            }
+        }
+        "put" => {
+            want(2..=2, "KEY VALUE")?;
+            let value = if pos[1] == "-" {
+                if interactive {
+                    return Err(usage(
+                        "put KEY - reads stdin, which is the script here; give the value",
+                    ));
+                }
+                Value::Stdin
+            } else {
+                Value::Given(pos[1].clone())
+            };
+            Cmd::Put {
+                key: pos[0].clone(),
+                value,
+            }
+        }
+        "delete" => {
+            want(1..=1, "KEY")?;
+            Cmd::Delete {
+                key: pos[0].clone(),
+            }
+        }
+        "scan" => {
+            want(0..=2, "[--limit N] [START [END]]")?;
+            Cmd::Scan {
+                start: pos.first().cloned(),
+                end: pos.get(1).cloned(),
+                limit,
+            }
+        }
+        "ping" => {
+            want(0..=0, "")?;
+            Cmd::Ping
+        }
+        other => return Err(usage(format!("unknown command {other:?} (see --help)"))),
+    })
+}
+
+fn password(g: &Global, cmd: Option<&Cmd>) -> Result<Option<String>, Fail> {
+    let Some(_) = &g.user else { return Ok(None) };
+    let line = match g.password_file.as_deref() {
+        Some("-") => {
+            if matches!(
+                cmd,
+                Some(Cmd::Put {
+                    value: Value::Stdin,
+                    ..
+                })
+            ) || cmd.is_none()
+            {
+                return Err(usage(
+                    "--password-file - reads stdin, which this command needs for something else",
+                ));
+            }
+            let mut line = Vec::new();
+            io::stdin()
+                .lock()
+                .take(64 * 1024)
+                .read_until(b'\n', &mut line)
+                .map_err(|e| usage(format!("can't read the password from stdin: {e}")))?;
+            first_line(line, "stdin")?
+        }
+        Some(path) => read_password_file(path)?,
+        None => std::env::var("YOUDAHEDB_PASSWORD").map_err(|_| {
+            usage("--user needs a password: --password-file PATH, or $YOUDAHEDB_PASSWORD")
+        })?,
+    };
+    let pw = line.lines().next().unwrap_or("").to_string();
+    if pw.is_empty() {
+        return Err(usage("the password is empty"));
+    }
+    Ok(Some(pw))
+}
+
+// Only a regular file: opening a FIFO would block forever. Checked before
+// opening (so nothing blocks) and again on the open file (so what's checked
+// is what's read).
+fn read_password_file(path: &str) -> Result<String, Fail> {
+    let err = |e: io::Error| usage(format!("{path}: {e}"));
+    let before = std::fs::metadata(path).map_err(err)?;
+    if !before.is_file() {
+        return Err(usage(format!("{path} is not a regular file")));
+    }
+    let f = std::fs::File::open(path).map_err(err)?;
+    let meta = f.metadata().map_err(err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
+            return Err(usage(format!("{path} changed while being opened")));
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(usage(format!(
+                "{path} is readable by other users; run `chmod 600 {path}`"
+            )));
+        }
+    }
+    if !meta.is_file() {
+        return Err(usage(format!("{path} is not a regular file")));
+    }
+    let mut first = Vec::new();
+    io::BufReader::new(f.take(64 * 1024))
+        .read_until(b'\n', &mut first)
+        .map_err(err)?;
+    first_line(first, path)
+}
+
+// only the first line has to be text: what follows it doesn't matter
+fn first_line(mut bytes: Vec<u8>, from: &str) -> Result<String, Fail> {
+    if let Some(n) = bytes.iter().position(|&b| b == b'\n') {
+        bytes.truncate(n);
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes).map_err(|_| usage(format!("the password in {from} is not UTF-8")))
+}
+
+/// Runs one command. `Ok(NOT_FOUND)` for a missing key in one-shot mode.
+fn exec<W: Write>(c: &mut Client, cmd: Cmd, out: &mut Out<W>, one_shot: bool) -> Result<i32, Stop> {
+    let fail = |e: Error| Stop::Fail(classify(&e));
+    match cmd {
+        Cmd::Get { key, raw } => {
+            let v = c.get(&key).map_err(fail)?;
+            match (&v, out.json, raw) {
+                (_, true, _) => writeln!(
+                    out.w,
+                    "{{\"key\":{},\"value\":{}}}",
+                    json_str(&key),
+                    v.as_deref().map_or("null".into(), json_str)
+                )?,
+                (Some(v), false, true) => out.w.write_all(v.as_bytes())?,
+                (Some(v), false, false) => writeln!(out.w, "{}", human(v))?,
+                (None, false, false) if !one_shot => writeln!(out.w, "(nil)")?,
+                (None, false, _) => {}
+            }
+            Ok(if v.is_none() && one_shot {
+                NOT_FOUND
+            } else {
+                OK
+            })
+        }
+        Cmd::Put { key, value } => {
+            let value = match value {
+                Value::Given(v) => v,
+                Value::Stdin => read_value()?,
+            };
+            c.put(&key, &value).map_err(fail)?;
+            ok(out)
+        }
+        Cmd::Delete { key } => {
+            c.delete(&key).map_err(fail)?;
+            ok(out)
+        }
+        Cmd::Ping => {
+            c.ping().map_err(fail)?;
+            if out.json {
+                writeln!(out.w, "{{\"ok\":true}}")?;
+            } else {
+                writeln!(out.w, "PONG")?;
+            }
+            Ok(OK)
+        }
+        Cmd::Scan { start, end, limit } => {
+            let page = limit.map_or(u32::MAX, |n| n.min(u32::MAX as u64) as u32);
+            let rows: Box<dyn Iterator<Item = _>> = match (start.as_deref(), end.as_deref()) {
+                (None, _) => Box::new(c.scan(..).page_size(page)),
+                (Some(s), None) => Box::new(c.scan(s..).page_size(page)),
+                (Some(s), Some(e)) => Box::new(c.scan(s..e).page_size(page)),
+            };
+            for row in rows.take(limit.map_or(usize::MAX, |n| n as usize)) {
+                let (k, v) = row.map_err(fail)?;
+                if out.json {
+                    writeln!(
+                        out.w,
+                        "{{\"key\":{},\"value\":{}}}",
+                        json_str(&k),
+                        json_str(&v)
+                    )?;
+                } else {
+                    writeln!(out.w, "{}\t{}", human(&k), human(&v))?;
+                }
+            }
+            Ok(OK)
+        }
+    }
+}
+
+fn ok<W: Write>(out: &mut Out<W>) -> Result<i32, Stop> {
+    if out.json {
+        writeln!(out.w, "{{\"ok\":true}}")?;
+    } else {
+        writeln!(out.w, "OK")?;
+    }
+    Ok(OK)
+}
+
+fn read_value() -> Result<String, Fail> {
+    let mut buf = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_VALUE_LEN as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| usage(format!("can't read the value from stdin: {e}")))?;
+    if buf.len() > MAX_VALUE_LEN {
+        return Err(usage(format!(
+            "the value on stdin is over the limit of {MAX_VALUE_LEN} bytes"
+        )));
+    }
+    String::from_utf8(buf).map_err(|_| usage("the value on stdin is not UTF-8"))
+}
+
+fn interactive<W: Write>(c: &mut Client, out: &mut Out<W>) -> Result<i32, Stop> {
+    let stdin = io::stdin();
+    let tty = stdin.is_terminal();
+    out.script = true;
+    let mut line = String::new();
+    loop {
+        if tty {
+            eprint!("ydb> ");
+            let _ = io::stderr().flush();
+        }
+        line.clear();
+        if stdin
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| Stop::Fail(usage(format!("can't read stdin: {e}"))))?
+            == 0
+        {
+            return Ok(OK);
+        }
+        let words = match split_line(line.trim_end_matches(['\n', '\r'])) {
+            Ok(w) => w,
+            Err(f) if tty => {
+                out.report(&f);
+                continue;
+            }
+            Err(f) => return Err(Stop::Fail(f)),
+        };
+        match words.first().map(String::as_str) {
+            None => {}
+            Some("quit" | "exit") => return Ok(OK),
+            // stdout stays one JSON object per line
+            Some("help") if out.json => eprint!("{HELP}"),
+            Some("help") => out.w.write_all(HELP.as_bytes())?,
+            Some(w) if w.starts_with('#') => {}
+            Some(_) => {
+                let done = parse_cmd(&words, true)
+                    .map_err(Stop::Fail)
+                    .and_then(|cmd| exec(c, cmd, out, false));
+                match done {
+                    Ok(_) => {}
+                    Err(Stop::Fail(f)) if tty => out.report(&f),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        // a script's output appears as it goes
+        out.w.flush()?;
+    }
+}
+
+/// Splits an interactive line into words. `"..."` holds spaces and takes
+/// escapes; `'...'` is literal. Quotes next to text join it, as in a shell.
+fn split_line(line: &str) -> Result<Vec<String>, Fail> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => word.push(c),
+                        None => return Err(usage("unclosed '")),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => word.push(unescape(&mut chars)?),
+                        Some(c) => word.push(c),
+                        None => return Err(usage("unclosed \"")),
+                    }
+                }
+            }
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Ok(words)
+}
+
+fn unescape(chars: &mut std::str::Chars<'_>) -> Result<char, Fail> {
+    Ok(match chars.next() {
+        Some('"') => '"',
+        Some('\\') => '\\',
+        Some('n') => '\n',
+        Some('t') => '\t',
+        Some('r') => '\r',
+        Some('e') => '\x1b',
+        Some('x') => {
+            let hex: String = chars.by_ref().take(2).collect();
+            let digits = hex.len() == 2 && hex.chars().all(|c| c.is_ascii_hexdigit());
+            u8::from_str_radix(&hex, 16)
+                .ok()
+                .filter(|b| digits && b.is_ascii())
+                .map(char::from)
+                .ok_or_else(|| usage(format!("\\x{hex}: \\xHH takes 00-7F; use \\u{{..}} above")))?
+        }
+        Some('u') => {
+            let mut hex = String::new();
+            let ok = chars.next() == Some('{')
+                && loop {
+                    match chars.next() {
+                        Some('}') => break true,
+                        Some(c) if c.is_ascii_hexdigit() && hex.len() < 6 => hex.push(c),
+                        _ => break false,
+                    }
+                };
+            u32::from_str_radix(&hex, 16)
+                .ok()
+                .filter(|_| ok)
+                .and_then(char::from_u32)
+                .ok_or_else(|| usage("\\u takes {HEX}, a Unicode scalar value"))?
+        }
+        other => {
+            return Err(usage(format!(
+                "unknown escape \\{}",
+                other.map_or(String::new(), String::from)
+            )))
+        }
+    })
+}
+
+// characters a terminal acts on, or that reorder text on screen
+fn needs_escape(c: char) -> bool {
+    c == '\\'
+        || c.is_control()
+        || matches!(
+            c,
+            // bidi marks, overrides and isolates
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            // zero-width and invisible: `admin\u{200b}` must not look like `admin`
+            | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{00AD}'
+            // line and paragraph separators
+            | '\u{2028}' | '\u{2029}'
+        )
+}
+
+/// For people: control and bidi characters escaped.
+fn human(s: &str) -> Cow<'_, str> {
+    if !s.chars().any(needs_escape) {
+        return Cow::Borrowed(s);
+    }
+    let mut o = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '\t' => o.push_str("\\t"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\x1b' => o.push_str("\\e"),
+            c if needs_escape(c) => {
+                let _ = write!(o, "\\u{{{:x}}}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    Cow::Owned(o)
+}
+
+/// A JSON string literal.
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
