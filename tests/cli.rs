@@ -266,11 +266,9 @@ fn help_and_version() {
 
 #[test]
 fn nothing_listening_exits_3() {
-    let addr = {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().to_string()
-    };
-    let o = cli(&["--addr", &addr, "--no-retry", "ping"], "");
+    // port 1 (tcpmux) is privileged and unused: nothing else in the test
+    // run can bind it, unlike a port freed a moment ago
+    let o = cli(&["--addr", "127.0.0.1:1", "--no-retry", "ping"], "");
     assert_eq!(o.code, 3, "{}", o.stderr);
 }
 
@@ -557,4 +555,41 @@ fn the_address_can_come_from_the_environment() {
     let addr = srv.addr();
     let o = cli_env(&["--no-retry", "ping"], "", &[("YOUDAHEDB_ADDR", &addr)]);
     assert_eq!(ok(&o), "PONG\n");
+}
+
+#[test]
+fn a_script_whose_reader_goes_away_fails() {
+    // `youdahedb-cli < load.txt | grep -m1 x`: grep leaves, and the rest of
+    // the script must not look like it ran
+    let srv = start(false);
+    let addr = srv.addr();
+    let script: String = (0..20_000).map(|i| format!("put k{i:05} v\n")).collect();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_youdahedb-cli"))
+        .args(["--addr", &addr, "--no-retry"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let feeder = std::thread::spawn(move || {
+        let _ = stdin.write_all(script.as_bytes());
+    });
+    let mut first = [0u8; 3];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    drop(child.stdout.take());
+    let o = child.wait_with_output().unwrap();
+    feeder.join().unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(141),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(run(&srv, &["get", "k19999"]).code, 1, "the script stopped");
 }

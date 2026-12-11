@@ -430,6 +430,7 @@ impl Client {
             end,
             rows: VecDeque::new(),
             done: false,
+            page_size: MAX_SCAN_ROWS,
         }
     }
 
@@ -494,7 +495,7 @@ impl Client {
     fn call_once(&mut self, req: &Request, want: u8) -> Result<Response> {
         self.ensure_connected()?;
         let id = self.take_id();
-        let deadline = self.opts.env.now() + self.opts.io_timeout;
+        let deadline = later(self.opts.env.now(), self.opts.io_timeout);
         self.in_flight = true;
         let result = self.exchange(req, id, want, deadline);
         match &result {
@@ -560,7 +561,7 @@ impl Client {
                 Ok(s) => {
                     self.stream = Some(s);
                     self.next_id = 1;
-                    let deadline = self.opts.env.now() + self.opts.io_timeout;
+                    let deadline = later(self.opts.env.now(), self.opts.io_timeout);
                     match self.handshake(deadline) {
                         Ok(()) => return Ok(()),
                         Err(e) => {
@@ -701,8 +702,20 @@ fn read_response(t: &mut Timed<'_>) -> Result<(u32, Response)> {
     Ok((f.id, r))
 }
 
+// a deadline `d` from `now`; a huge timeout means no deadline, not a panic
+pub(crate) fn later(now: Duration, d: Duration) -> Duration {
+    now.checked_add(d).unwrap_or(Duration::MAX)
+}
+
 fn resolve(addr: impl ToSocketAddrs) -> Result<Vec<SocketAddr>> {
-    let addrs: Vec<SocketAddr> = addr.to_socket_addrs().map_err(Error::Network)?.collect();
+    let addrs: Vec<SocketAddr> = addr
+        .to_socket_addrs()
+        .map_err(|e| match e.kind() {
+            // not an address at all: retrying won't fix a typo
+            io::ErrorKind::InvalidInput => Error::InvalidInput(format!("bad address: {e}")),
+            _ => Error::Network(e),
+        })?
+        .collect();
     if addrs.is_empty() {
         return Err(Error::InvalidInput("address resolved to nothing".into()));
     }
@@ -837,7 +850,7 @@ impl ScanRange for RangeFull {
 // A page must move forward: rows in order from `start`, and a cursor past
 // the last of them. Otherwise a broken or hostile server could keep the
 // iterator going forever, or repeat rows.
-fn check_progress(start: Option<&str>, p: &Page) -> Result<()> {
+fn check_progress(start: Option<&str>, end: Option<&str>, p: &Page) -> Result<()> {
     let mut prev = start;
     for (i, (k, _)) in p.rows.iter().enumerate() {
         let ok = match prev {
@@ -847,6 +860,9 @@ fn check_progress(start: Option<&str>, p: &Page) -> Result<()> {
         };
         if !ok {
             return Err(Error::Protocol("scan rows out of order".into()));
+        }
+        if end.is_some_and(|e| k.as_str() >= e) {
+            return Err(Error::Protocol("scan row past the end of the range".into()));
         }
         prev = Some(k);
     }
@@ -870,6 +886,16 @@ pub struct Scan<'c> {
     end: Option<String>,
     rows: VecDeque<(String, String)>,
     done: bool,
+    page_size: u32,
+}
+
+impl Scan<'_> {
+    /// Rows to ask for per round trip (1000, the server's cap). Smaller
+    /// when only the first few rows are wanted.
+    pub fn page_size(mut self, rows: u32) -> Self {
+        self.page_size = rows.clamp(1, MAX_SCAN_ROWS);
+        self
+    }
 }
 
 impl Iterator for Scan<'_> {
@@ -885,10 +911,10 @@ impl Iterator for Scan<'_> {
             }
             let page =
                 self.client
-                    .scan_page(self.next.as_deref(), self.end.as_deref(), MAX_SCAN_ROWS);
+                    .scan_page(self.next.as_deref(), self.end.as_deref(), self.page_size);
             match page {
                 Ok(p) => {
-                    if let Err(e) = check_progress(self.next.as_deref(), &p) {
+                    if let Err(e) = check_progress(self.next.as_deref(), self.end.as_deref(), &p) {
                         self.done = true;
                         return Some(Err(e));
                     }

@@ -30,9 +30,9 @@ global options (before the command):
                         or $YOUDAHEDB_PASSWORD. Never a flag: anyone can
                         read a command line with ps.
   --json                JSON output, one object per line
-  --timeout DURATION    per try, e.g. 500ms, 2s (10s). Transient failures
-                        are retried up to 5 times, so the worst case is
-                        several times this.
+  --timeout DURATION    per try, e.g. 500ms, 2s (10s; at most 1 day).
+                        Transient failures are tried up to 5 times in all,
+                        so the worst case is several times this.
   --no-retry            fail on the first error
   -h, --help            this help
   --version
@@ -65,9 +65,10 @@ exit codes:
 
 interactive: commands one per line; \"double quotes\" hold spaces and take
 \\\" \\\\ \\n \\t \\r \\e \\xHH (00-7F) \\u{HEX}; 'single quotes' are literal.
-help, quit. On a terminal an error is printed and the session goes on;
-with a script on stdin the first error stops it, with its exit code. A
-missing key prints (nil) and is not an error. No line editing: try
+help, quit; a line starting with # is a comment. On a terminal an error is printed and the session goes on;
+with a script on stdin the first error stops it, with its exit code (141
+if the output's reader went away). A missing key prints (nil) (nothing
+with --raw) and is not an error. No line editing: try
 `rlwrap youdahedb-cli`.
 ";
 
@@ -85,33 +86,27 @@ fn main() {
     let mut out = Out {
         w: stdout.lock(),
         json: args_want_json(&args),
+        script: false,
     };
     let code = match run(&args, &mut out) {
-        Ok(code) => code,
+        Ok(code) => match out.w.flush() {
+            // a full disk shows up here, not in the writes before it
+            Ok(()) => code,
+            Err(e) => out.io_exit(&e),
+        },
         Err(Stop::Fail(f)) => {
             out.report(&f);
+            let _ = out.w.flush();
             f.exit
         }
-        Err(Stop::Io(e)) => io_exit(&e),
-    };
-    // a full disk shows up here, not in the writes before it
-    let code = match out.w.flush() {
-        Ok(()) => code,
-        Err(e) => io_exit(&e).max(code),
+        Err(Stop::Io(e)) => out.io_exit(&e),
     };
     std::process::exit(code);
 }
 
-// stdout went away: `scan | head` closing early is fine; anything else
-// (a full disk) is not
-fn io_exit(e: &io::Error) -> i32 {
-    if e.kind() == io::ErrorKind::BrokenPipe {
-        OK
-    } else {
-        eprintln!("youdahedb-cli: can't write the output: {e}");
-        RETRY_LATER
-    }
-}
+/// Exit code of a script whose output reader went away, like a shell's
+/// for SIGPIPE: the rest of the script didn't run.
+const BROKEN_PIPE: i32 = 141;
 
 // --json is needed before parsing finishes, to report a usage error as JSON
 fn args_want_json(args: &[String]) -> bool {
@@ -205,9 +200,26 @@ fn classify(e: &Error) -> Fail {
 struct Out<W: Write> {
     w: W,
     json: bool,
+    // reading commands from stdin: stopping early is a failure
+    script: bool,
 }
 
 impl<W: Write> Out<W> {
+    // stdout went away. One command into `| head` is fine; a script that
+    // stops part-way is not. Any other write error (a full disk) is.
+    fn io_exit(&self, e: &io::Error) -> i32 {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return if self.script { BROKEN_PIPE } else { OK };
+        }
+        self.report(&Fail {
+            exit: RETRY_LATER,
+            kind: "output",
+            server_code: None,
+            message: format!("can't write the output: {e}"),
+        });
+        RETRY_LATER
+    }
+
     fn report(&self, f: &Fail) {
         // stderr: a failed write there has nowhere to go
         if self.json {
@@ -274,6 +286,7 @@ fn run<W: Write>(args: &[String], out: &mut Out<W>) -> Result<i32, Stop> {
         true => None,
         false => Some(parse_cmd(&rest, false)?),
     };
+    check_addr(&global.addr)?;
     let password = password(&global, cmd.as_ref())?;
     let mut opts = Options::new().io_timeout(global.timeout);
     if !global.retry {
@@ -347,6 +360,21 @@ fn parse_global(args: &[String]) -> Result<Parsed, Fail> {
     Ok(Parsed::Run(g, args[i..].to_vec()))
 }
 
+// HOST:PORT, or [IPv6]:PORT. Caught here, a typo is a usage error (2), not
+// a network one (3) that automation would retry forever
+fn check_addr(addr: &str) -> Result<(), Fail> {
+    let ok = addr
+        .rsplit_once(':')
+        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p > 0));
+    if ok {
+        Ok(())
+    } else {
+        Err(usage(format!(
+            "--addr {addr:?}: expected HOST:PORT, e.g. 127.0.0.1:7878"
+        )))
+    }
+}
+
 fn parse_duration(s: &str) -> Option<Duration> {
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
     let n: u64 = n.parse().ok()?;
@@ -356,7 +384,8 @@ fn parse_duration(s: &str) -> Option<Duration> {
         "m" => Duration::from_secs(n.checked_mul(60)?),
         _ => return None,
     };
-    (!d.is_zero()).then_some(d)
+    // a day is already far past any useful wait
+    (!d.is_zero() && d <= Duration::from_secs(86_400)).then_some(d)
 }
 
 /// `COMMAND [COMMAND OPTIONS] [--] ARGS...`. Arguments may start with `-`
@@ -460,13 +489,13 @@ fn password(g: &Global, cmd: Option<&Cmd>) -> Result<Option<String>, Fail> {
                     "--password-file - reads stdin, which this command needs for something else",
                 ));
             }
-            let mut line = String::new();
+            let mut line = Vec::new();
             io::stdin()
                 .lock()
                 .take(64 * 1024)
-                .read_line(&mut line)
+                .read_until(b'\n', &mut line)
                 .map_err(|e| usage(format!("can't read the password from stdin: {e}")))?;
-            line
+            first_line(line, "stdin")?
         }
         Some(path) => read_password_file(path)?,
         None => std::env::var("YOUDAHEDB_PASSWORD").map_err(|_| {
@@ -480,28 +509,48 @@ fn password(g: &Global, cmd: Option<&Cmd>) -> Result<Option<String>, Fail> {
     Ok(Some(pw))
 }
 
-// opened first, then checked: what's checked is what's read
+// Only a regular file: opening a FIFO would block forever. Checked before
+// opening (so nothing blocks) and again on the open file (so what's checked
+// is what's read).
 fn read_password_file(path: &str) -> Result<String, Fail> {
-    let f = std::fs::File::open(path).map_err(|e| usage(format!("{path}: {e}")))?;
+    let err = |e: io::Error| usage(format!("{path}: {e}"));
+    let before = std::fs::metadata(path).map_err(err)?;
+    if !before.is_file() {
+        return Err(usage(format!("{path} is not a regular file")));
+    }
+    let f = std::fs::File::open(path).map_err(err)?;
+    let meta = f.metadata().map_err(err)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = f
-            .metadata()
-            .map_err(|e| usage(format!("{path}: {e}")))?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
+            return Err(usage(format!("{path} changed while being opened")));
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
             return Err(usage(format!(
                 "{path} is readable by other users; run `chmod 600 {path}`"
             )));
         }
     }
-    let mut s = String::new();
-    f.take(64 * 1024)
-        .read_to_string(&mut s)
-        .map_err(|e| usage(format!("{path}: {e}")))?;
-    Ok(s)
+    if !meta.is_file() {
+        return Err(usage(format!("{path} is not a regular file")));
+    }
+    let mut first = Vec::new();
+    io::BufReader::new(f.take(64 * 1024))
+        .read_until(b'\n', &mut first)
+        .map_err(err)?;
+    first_line(first, path)
+}
+
+// only the first line has to be text: what follows it doesn't matter
+fn first_line(mut bytes: Vec<u8>, from: &str) -> Result<String, Fail> {
+    if let Some(n) = bytes.iter().position(|&b| b == b'\n') {
+        bytes.truncate(n);
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes).map_err(|_| usage(format!("the password in {from} is not UTF-8")))
 }
 
 /// Runs one command. `Ok(NOT_FOUND)` for a missing key in one-shot mode.
@@ -519,7 +568,7 @@ fn exec<W: Write>(c: &mut Client, cmd: Cmd, out: &mut Out<W>, one_shot: bool) ->
                 )?,
                 (Some(v), false, true) => out.w.write_all(v.as_bytes())?,
                 (Some(v), false, false) => writeln!(out.w, "{}", human(v))?,
-                (None, false, _) if !one_shot => writeln!(out.w, "(nil)")?,
+                (None, false, false) if !one_shot => writeln!(out.w, "(nil)")?,
                 (None, false, _) => {}
             }
             Ok(if v.is_none() && one_shot {
@@ -550,10 +599,11 @@ fn exec<W: Write>(c: &mut Client, cmd: Cmd, out: &mut Out<W>, one_shot: bool) ->
             Ok(OK)
         }
         Cmd::Scan { start, end, limit } => {
+            let page = limit.map_or(u32::MAX, |n| n.min(u32::MAX as u64) as u32);
             let rows: Box<dyn Iterator<Item = _>> = match (start.as_deref(), end.as_deref()) {
-                (None, _) => Box::new(c.scan(..)),
-                (Some(s), None) => Box::new(c.scan(s..)),
-                (Some(s), Some(e)) => Box::new(c.scan(s..e)),
+                (None, _) => Box::new(c.scan(..).page_size(page)),
+                (Some(s), None) => Box::new(c.scan(s..).page_size(page)),
+                (Some(s), Some(e)) => Box::new(c.scan(s..e).page_size(page)),
             };
             for row in rows.take(limit.map_or(usize::MAX, |n| n as usize)) {
                 let (k, v) = row.map_err(fail)?;
@@ -600,6 +650,7 @@ fn read_value() -> Result<String, Fail> {
 fn interactive<W: Write>(c: &mut Client, out: &mut Out<W>) -> Result<i32, Stop> {
     let stdin = io::stdin();
     let tty = stdin.is_terminal();
+    out.script = true;
     let mut line = String::new();
     loop {
         if tty {
@@ -626,7 +677,10 @@ fn interactive<W: Write>(c: &mut Client, out: &mut Out<W>) -> Result<i32, Stop> 
         match words.first().map(String::as_str) {
             None => {}
             Some("quit" | "exit") => return Ok(OK),
+            // stdout stays one JSON object per line
+            Some("help") if out.json => eprint!("{HELP}"),
             Some("help") => out.w.write_all(HELP.as_bytes())?,
+            Some(w) if w.starts_with('#') => {}
             Some(_) => {
                 let done = parse_cmd(&words, true)
                     .map_err(Stop::Fail)
@@ -701,9 +755,10 @@ fn unescape(chars: &mut std::str::Chars<'_>) -> Result<char, Fail> {
         Some('e') => '\x1b',
         Some('x') => {
             let hex: String = chars.by_ref().take(2).collect();
+            let digits = hex.len() == 2 && hex.chars().all(|c| c.is_ascii_hexdigit());
             u8::from_str_radix(&hex, 16)
                 .ok()
-                .filter(|b| b.is_ascii() && hex.len() == 2)
+                .filter(|b| digits && b.is_ascii())
                 .map(char::from)
                 .ok_or_else(|| usage(format!("\\x{hex}: \\xHH takes 00-7F; use \\u{{..}} above")))?
         }
@@ -734,7 +789,17 @@ fn unescape(chars: &mut std::str::Chars<'_>) -> Result<char, Fail> {
 
 // characters a terminal acts on, or that reorder text on screen
 fn needs_escape(c: char) -> bool {
-    c == '\\' || c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    c == '\\'
+        || c.is_control()
+        || matches!(
+            c,
+            // bidi marks, overrides and isolates
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            // zero-width and invisible: `admin\u{200b}` must not look like `admin`
+            | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{00AD}'
+            // line and paragraph separators
+            | '\u{2028}' | '\u{2029}'
+        )
 }
 
 /// For people: control and bidi characters escaped.
