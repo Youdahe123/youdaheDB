@@ -593,3 +593,104 @@ fn qa_random_damage_never_panics() {
         RaftStorage::open(&eref(&m), dir()).unwrap();
     }
 }
+
+#[test]
+fn sec_an_aliased_segment_name_is_ignored() {
+    for seed in 0..16 {
+        let m = mem(40 + seed);
+        let mut s = open(&m);
+        s.set_hard_state(hs(1, None)).unwrap();
+        s.append(&[e(1, 1, "acked")]).unwrap();
+        drop(s);
+        for alias in ["log-1.seg", "log-01.seg", "log-+1.seg"] {
+            m.create_truncate(&dir().join(alias)).unwrap();
+        }
+        let mut s = open(&m);
+        assert_eq!(all(&s), vec![e(1, 1, "acked")], "seed {seed}");
+        s.append(&[e(1, 2, "next")]).unwrap();
+        drop(s);
+        assert_eq!(all(&open(&m)).len(), 2, "seed {seed}");
+    }
+}
+
+#[test]
+fn sec_a_bad_override_segment_changes_nothing_before_failing() {
+    let m = mem(60);
+    let mut s = open(&m);
+    s.set_hard_state(hs(1, None)).unwrap();
+    s.append(&[e(1, 1, "a"), e(1, 2, "b"), e(1, 3, "c")])
+        .unwrap();
+    drop(s);
+    let before = m.image();
+    // a segment 2 claiming to override from index 1, with a term past the
+    // stored one, and a valid checksum
+    let salt = 7;
+    let mut head = record::header(LOG_MAGIC, salt).to_vec();
+    let mut ids = Vec::new();
+    ids.extend(2u64.to_le_bytes());
+    ids.extend(1u64.to_le_bytes());
+    head.extend(&ids);
+    head.extend(record::salted_crc(salt, &ids).to_le_bytes());
+    head.extend(encode_frame(salt, &[e(99, 1, "evil")]));
+    let evil = dir().join(format!("log-{:020}.seg", 2));
+    m.write_all(&evil, &head).unwrap();
+    assert!(RaftStorage::open(&eref(&m), dir()).is_err());
+    m.remove_file(&evil).unwrap();
+    let mut after = m.image();
+    after.remove(&evil);
+    assert_eq!(after, before, "the refused open changed files on disk");
+    assert_eq!(all(&open(&m)).len(), 3);
+}
+
+#[test]
+fn sec_a_torn_frame_of_hostile_data_recovers_in_linear_time() {
+    // data full of plausible frame lengths used to make the torn-tail scan
+    // CRC megabytes at every offset
+    let m = mem(61);
+    let mut s = open(&m);
+    s.set_hard_state(hs(1, None)).unwrap();
+    s.append(&[e(1, 1, "kept")]).unwrap();
+    let evil: Vec<u8> = (64u32 << 10).to_le_bytes().repeat(256 << 10);
+    s.append(&[Entry {
+        term: 1,
+        index: 2,
+        data: evil,
+    }])
+    .unwrap();
+    drop(s);
+    let p = seg_path(&m);
+    poke(&m, &p, SEG_HEADER + 40, b'!'); // tear the second frame
+    let len = m.open_read(&p).unwrap().len().unwrap();
+    poke(&m, &p, len - 100, b'!');
+    let start = std::time::Instant::now();
+    let r = RaftStorage::open(&eref(&m), dir());
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    drop(r);
+}
+
+#[test]
+fn sec_the_last_segment_number_doesnt_wrap() {
+    let m = mem(62);
+    let salt = 9;
+    let seq = u64::MAX;
+    let mut f = record::header(LOG_MAGIC, salt).to_vec();
+    let mut ids = Vec::new();
+    ids.extend(seq.to_le_bytes());
+    ids.extend(1u64.to_le_bytes());
+    f.extend(&ids);
+    f.extend(record::salted_crc(salt, &ids).to_le_bytes());
+    f.extend(encode_frame(salt, &[e(1, 1, "a"), e(1, 2, "b")]));
+    m.create_dir_all(dir()).unwrap();
+    m.write_all(&dir().join("state"), &encode_state(hs(1, None), (0, 0)))
+        .unwrap();
+    m.write_all(&dir().join(format!("log-{seq:020}.seg")), &f)
+        .unwrap();
+    let mut s = open(&m);
+    assert_eq!(s.last_index(), 2);
+    // a mid-frame cut needs a new segment: refused, not wrapped to 0
+    assert!(s.truncate_from(2).is_err());
+}

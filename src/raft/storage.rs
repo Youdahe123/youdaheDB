@@ -13,7 +13,7 @@
 //!   fsynced, renamed over, then the directory synced.
 //! - `log-<seq>.seg`: log segments. A header (magic, salt, sequence
 //!   number, first index), then one **frame** per [`RaftStorage::append`]
-//!   call: `[len u32][crc u32][count u32]` and `count` entries of
+//!   call: `[len u32][body crc u32][head crc u32][count u32]` and `count` entries of
 //!   `[term u64][index u64][len u32][data]`. A frame is the unit of
 //!   durability: if a crash tears it, anywhere, recovery drops it whole. It
 //!   was never acknowledged, because `append` fsyncs before it returns.
@@ -76,7 +76,7 @@ const STATE_VERSION: u32 = 1;
 const STATE_LEN: usize = 8 + 4 + 8 + 1 + 8 + 8 + 8 + 4;
 // record header (magic, salt, crc), then seq, first index and their crc
 const SEG_HEADER: u64 = record::HEADER_LEN + 8 + 8 + 4;
-const FRAME_HEAD: usize = 8;
+const FRAME_HEAD: usize = 12;
 const ENTRY_HEAD: usize = 8 + 8 + 4;
 /// Largest frame body, and so the largest single `append`. A garbage length
 /// is refused before anything is allocated.
@@ -148,18 +148,16 @@ impl RaftStorage {
         let mut seg_files = BTreeMap::new();
         for p in env.read_dir(dir)? {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // only the exact name this code writes: `log-1.seg` or
+            // `log-+1.seg` must not alias (and hide) `log-000…1.seg`
             if let Some(seq) = name
                 .strip_prefix("log-")
                 .and_then(|n| n.strip_suffix(".seg"))
+                .filter(|n| n.len() == 20 && n.bytes().all(|c| c.is_ascii_digit()))
                 .and_then(|n| n.parse::<u64>().ok())
             {
                 seg_files.insert(seq, p);
             }
-        }
-        if env.exists(&tmp) {
-            // a state write that never got renamed: it was never acknowledged
-            env.remove_file(&tmp)?;
-            env.sync_dir(&tmp)?;
         }
         let mut s = RaftStorage {
             env: env.clone(),
@@ -181,12 +179,19 @@ impl RaftStorage {
             // from here on a missing state file always means damage
             s.write_state(HardState::default(), (0, 0))?;
         } else {
-            return Err(with_context(
-                Corruption::error(&state, 0, Damage::UnknownFormat),
+            return Err(Corruption::detailed(
+                &state,
+                0,
+                Damage::Missing,
                 "the raft log exists but its state file is missing; refusing to start at \
                  term 0, which could vote twice in a term already voted in"
                     .to_string(),
             ));
+        }
+        if env.exists(&tmp) {
+            // a state write that never got renamed: it was never acknowledged
+            env.remove_file(&tmp)?;
+            env.sync_dir(&tmp)?;
         }
         let last_seq = seg_files.keys().next_back().copied();
         for (seq, path) in seg_files {
@@ -306,8 +311,16 @@ impl RaftStorage {
         if entries.is_empty() {
             return Ok(());
         }
-        let mut term = self.last_term();
-        for (want, e) in (self.last_index() + 1..).zip(entries) {
+        self.check_entries(self.last_index(), self.last_term(), entries)?;
+        let r = self.append_frame(entries);
+        self.poison_on_err(r)
+    }
+
+    // What `append` refuses, for entries going after `prev` (of term
+    // `prev_term`): checked before anything is written or truncated.
+    fn check_entries(&self, prev: Index, prev_term: Term, entries: &[Entry]) -> io::Result<()> {
+        let mut term = prev_term;
+        for (want, e) in (prev + 1..).zip(entries) {
             if e.index != want {
                 return Err(invalid(format!("entry {} where {want} was next", e.index)));
             }
@@ -325,8 +338,16 @@ impl RaftStorage {
             }
             term = e.term;
         }
-        let r = self.append_frame(entries);
-        self.poison_on_err(r)
+        let body: usize = 4 + entries
+            .iter()
+            .map(|e| ENTRY_HEAD + e.data.len())
+            .sum::<usize>();
+        if body > MAX_FRAME_BODY {
+            return Err(invalid(format!(
+                "an append of {body} bytes is over the limit of {MAX_FRAME_BODY}; split it"
+            )));
+        }
+        Ok(())
     }
 
     /// Raft's AppendEntries rule, in one call. `entries` go after `prev`
@@ -359,8 +380,12 @@ impl RaftStorage {
         if new == entries.len() {
             return Ok(());
         }
-        if entries[new].index <= self.last_index() {
-            self.truncate_from(entries[new].index)?;
+        // refuse bad entries before the cut: a refused call changes nothing
+        let at = entries[new].index;
+        let at_term = self.term_at(at - 1).expect("prev is in the log");
+        self.check_entries(at - 1, at_term, &entries[new..])?;
+        if at <= self.last_index() {
+            self.truncate_from(at)?;
         }
         self.append(&entries[new..])
     }
@@ -462,11 +487,7 @@ impl RaftStorage {
             .iter()
             .map(|e| ENTRY_HEAD + e.data.len())
             .sum::<usize>();
-        if body > MAX_FRAME_BODY {
-            return Err(invalid(format!(
-                "an append of {body} bytes is over the limit of {MAX_FRAME_BODY}; split it"
-            )));
-        }
+        debug_assert!(body <= MAX_FRAME_BODY, "checked by check_entries");
         let roll = match self.segs.values().next_back() {
             None => true,
             Some(seg) if seg.len <= SEG_HEADER => seg.first != self.last_index() + 1,
@@ -504,7 +525,12 @@ impl RaftStorage {
 
     // a new, synced, empty segment whose first entry will be `first`
     fn new_segment(&mut self, first: Index) -> io::Result<()> {
-        let seq = self.segs.keys().next_back().map_or(1, |s| s + 1);
+        let seq = match self.segs.keys().next_back() {
+            None => 1,
+            Some(s) => s.checked_add(1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "raft segment numbers exhausted")
+            })?,
+        };
         let path = self.dir.join(format!("log-{seq:020}.seg"));
         let salt = record::new_salt(&*self.env);
         let mut head = record::header(LOG_MAGIC, salt).to_vec();
@@ -547,8 +573,16 @@ impl RaftStorage {
     // Reads segment `seq` and adds its entries. Its first index may reach
     // back into older segments' entries: it overrides them.
     fn load_segment(&mut self, seq: u64, path: PathBuf, newest: bool) -> io::Result<()> {
+        // a segment can't outgrow its limit by more than one frame
+        let cap = SEGMENT_BYTES + SEG_HEADER + (FRAME_HEAD + MAX_FRAME_BODY) as u64;
         let mut bytes = Vec::new();
-        self.env.open_read(&path)?.read_to_end(&mut bytes)?;
+        self.env
+            .open_read(&path)?
+            .take(cap + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > cap {
+            return Err(Corruption::error(&path, cap, Damage::BadLength));
+        }
         let Some((salt, first)) = parse_seg_header(&bytes, seq) else {
             if newest && bytes.len() as u64 <= SEG_HEADER {
                 // a crash while starting it: nothing in it was acknowledged
@@ -559,8 +593,10 @@ impl RaftStorage {
             return Err(Corruption::error(&path, 0, Damage::UnknownFormat));
         };
         if first < self.first_index() || first > self.last_index() + 1 {
-            return Err(with_context(
-                Corruption::error(&path, 0, Damage::BadBatch),
+            return Err(Corruption::detailed(
+                &path,
+                0,
+                Damage::BadOrder,
                 format!(
                     "segment starts at {first}, outside the log so far [{}, {}]",
                     self.first_index(),
@@ -568,7 +604,8 @@ impl RaftStorage {
                 ),
             ));
         }
-        // read its frames first: a torn last frame is dropped here
+        // read and check its frames before changing anything on disk
+        let mut torn_at = None;
         let mut frames = Vec::new();
         let mut off = SEG_HEADER as usize;
         while off < bytes.len() {
@@ -584,14 +621,52 @@ impl RaftStorage {
                         return Err(Corruption::error(&path, off as u64, damage));
                     }
                     // a torn last frame: never acknowledged
-                    let f = self.env.open_rw(&path)?;
-                    f.set_len(off as u64)?;
-                    f.sync_all()?;
+                    torn_at = Some(off as u64);
                     break;
                 }
             }
         }
-        if first <= self.last_index() {
+        let overrides = first <= self.last_index();
+        if !(overrides && frames.is_empty()) {
+            let mut next = first;
+            let mut term = self
+                .term_at(first - 1)
+                .expect("first is in or just past the log");
+            for (frame, items) in &frames {
+                for &(t, index, _, _) in items {
+                    let bad =
+                        |why: String| Corruption::detailed(&path, *frame, Damage::BadOrder, why);
+                    if index != next {
+                        return Err(bad(format!("entry {index} where {next} was next")));
+                    }
+                    if t < term {
+                        return Err(bad(format!("entry {index}'s term {t} goes down")));
+                    }
+                    if t > self.hard.term {
+                        return Err(bad(format!(
+                            "entry {index}'s term {t} is past the stored term {}",
+                            self.hard.term
+                        )));
+                    }
+                    next += 1;
+                    term = t;
+                }
+            }
+            if overrides && !self.meta(first).expect("in range").first_in_frame {
+                return Err(Corruption::detailed(
+                    &path,
+                    0,
+                    Damage::BadOrder,
+                    format!("segment {seq} overrides entry {first}, which starts no frame"),
+                ));
+            }
+        }
+        if let Some(at) = torn_at {
+            let f = self.env.open_rw(&path)?;
+            f.set_len(at)?;
+            f.sync_all()?;
+        }
+        if overrides {
             if frames.is_empty() {
                 // a truncation that crashed before its copy was durable:
                 // it never happened, and the older log stands
@@ -602,12 +677,6 @@ impl RaftStorage {
             // this segment overrides the older ones from `first` on:
             // finish the truncation that wrote it
             let m = *self.meta(first).expect("in range");
-            if !m.first_in_frame {
-                return Err(with_context(
-                    Corruption::error(&path, 0, Damage::BadBatch),
-                    format!("segment {seq} overrides entry {first}, which starts no frame"),
-                ));
-            }
             self.log.truncate((first - self.base.0 - 1) as usize);
             let older: Vec<u64> = self.segs.range(m.seq..).map(|(s, _)| *s).collect();
             for s in older.into_iter().rev() {
@@ -645,8 +714,7 @@ impl RaftStorage {
         items: &[(Term, Index, u64, u32)],
     ) -> io::Result<()> {
         for (k, &(term, index, data, len)) in items.iter().enumerate() {
-            let bad =
-                |why: String| with_context(Corruption::error(path, frame, Damage::BadBatch), why);
+            let bad = |why: String| Corruption::detailed(path, frame, Damage::BadOrder, why);
             if index != self.last_index() + 1 {
                 return Err(bad(format!(
                     "entry {index} where {} was next",
@@ -705,10 +773,6 @@ impl RaftStorage {
 
 fn invalid(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
-}
-
-fn with_context(e: io::Error, why: String) -> io::Error {
-    io::Error::new(e.kind(), format!("{e}: {why}"))
 }
 
 fn encode_state(hs: HardState, base: (Index, Term)) -> [u8; STATE_LEN] {
@@ -786,6 +850,8 @@ fn encode_frame(salt: u32, entries: &[Entry]) -> Vec<u8> {
     let mut out = Vec::with_capacity(FRAME_HEAD + body.len());
     out.extend((body.len() as u32).to_le_bytes());
     out.extend(record::salted_crc(salt, &body).to_le_bytes());
+    let head = record::salted_crc(salt, &out);
+    out.extend(head.to_le_bytes());
     out.extend(body);
     out
 }
@@ -799,6 +865,14 @@ fn parse_frame(b: &[u8], off: usize, salt: u32) -> Result<(FrameItems, usize), D
     let rest = b.len() - off;
     if rest < FRAME_HEAD {
         return Err(Damage::Truncated);
+    }
+    // the head's own salted checksum first: it costs 8 bytes, so scanning
+    // every offset of a torn tail stays linear whatever the data holds
+    if !record::crc_matches(
+        u32_at(b, off + 8),
+        record::salted_crc(salt, &b[off..off + 8]),
+    ) {
+        return Err(Damage::Checksum);
     }
     let len = u32_at(b, off) as usize;
     if !(4..=MAX_FRAME_BODY).contains(&len) {
@@ -840,5 +914,7 @@ fn u64_at(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().expect("8 bytes"))
 }
 
+#[cfg(test)]
+mod qa_tests;
 #[cfg(test)]
 mod tests;
