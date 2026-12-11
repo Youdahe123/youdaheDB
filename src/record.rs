@@ -188,7 +188,7 @@ pub(crate) fn crc_matches(stored: u32, computed: u32) -> bool {
     cfg!(fuzzing) || stored == computed
 }
 
-fn salted_crc(salt: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn salted_crc(salt: u32, bytes: &[u8]) -> u32 {
     !crc32_update(crc32_update(!0, &salt.to_le_bytes()), bytes)
 }
 

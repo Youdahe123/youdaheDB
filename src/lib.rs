@@ -53,6 +53,7 @@ mod memtable;
 mod merge;
 mod rate;
 mod record;
+pub mod raft;
 pub mod scram;
 pub mod server;
 mod sstable;
