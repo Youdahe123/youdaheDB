@@ -96,7 +96,7 @@ impl ErrorCode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Opens every connection. `mechanism` names how the client will
-    /// authenticate; v1 servers only offer `"NONE"`.
+    /// authenticate; `"NONE"` without a users file, `"SCRAM-SHA-256"` with one.
     Hello {
         min_version: u16,
         max_version: u16,
