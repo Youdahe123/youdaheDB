@@ -18,6 +18,8 @@ use std::io;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::engine::{Engine, WriteBatch};
+
+pub mod enc;
 use crate::json::{self, Limits, Value};
 
 /// Lock stripes for single-document read-modify-write.

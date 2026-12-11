@@ -66,14 +66,15 @@ impl Ord for Number {
 // A number as sign, significant digits (no leading or trailing zeros) and
 // the position of its first digit: value = 0.<digits> × 10^exp. Zero has no
 // digits. Exact: exponents are under 10^18 and mantissas under 2^63 digits.
-struct Decimal {
-    neg: bool,
-    digits: Vec<u8>,
-    exp: i128,
+pub(crate) struct Decimal {
+    pub(crate) neg: bool,
+    /// ASCII digits, no leading or trailing zeros; empty for zero.
+    pub(crate) digits: Vec<u8>,
+    pub(crate) exp: i128,
 }
 
 impl Decimal {
-    fn of(lit: &str) -> Decimal {
+    pub(crate) fn of(lit: &str) -> Decimal {
         let (neg, rest) = match lit.strip_prefix('-') {
             Some(r) => (true, r),
             None => (false, lit),
