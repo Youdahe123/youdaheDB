@@ -311,6 +311,18 @@ impl Env for QaEnv {
     ) -> std::io::Result<Box<dyn youdaheDB::env::EnvStream>> {
         self.ctl.mem.connect(addr, timeout)
     }
+    fn fill_secure_random(&self, buf: &mut [u8]) -> std::io::Result<()> {
+        self.ctl.mem.fill_secure_random(buf)
+    }
+    fn create_private(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvFile>> {
+        self.ctl.mem.create_private(path)
+    }
+    fn is_private(&self, path: &std::path::Path) -> std::io::Result<bool> {
+        self.ctl.mem.is_private(path)
+    }
 }
 
 struct Rig {

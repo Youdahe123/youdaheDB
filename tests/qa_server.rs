@@ -1035,6 +1035,18 @@ impl Env for FailEnv {
     ) -> std::io::Result<Box<dyn youdaheDB::env::EnvStream>> {
         self.inner.connect(addr, timeout)
     }
+    fn fill_secure_random(&self, buf: &mut [u8]) -> std::io::Result<()> {
+        self.inner.fill_secure_random(buf)
+    }
+    fn create_private(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvFile>> {
+        self.inner.create_private(path)
+    }
+    fn is_private(&self, path: &std::path::Path) -> std::io::Result<bool> {
+        self.inner.is_private(path)
+    }
 }
 
 #[test]

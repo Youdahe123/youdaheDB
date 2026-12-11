@@ -113,6 +113,18 @@ pub trait Env: Send + Sync + 'static {
     fn listen(&self, addr: SocketAddr) -> io::Result<Box<dyn EnvListener>>;
     /// Connects to `addr`, giving up after `timeout`.
     fn connect(&self, addr: SocketAddr, timeout: Duration) -> io::Result<Box<dyn EnvStream>>;
+
+    /// Fills `buf` with cryptographically secure random bytes (#117), for
+    /// nonces, salts and secrets. Never falls back to [`Env::next_u64`]:
+    /// where the OS has no secure source this is an error.
+    fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()>;
+    /// Creates a new file only its owner can read or write (mode 0600 on
+    /// unix). `AlreadyExists` if the path is taken: never opens an existing
+    /// file, so a racing writer or a planted link can't be reused.
+    fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
+    /// Whether nobody but the owner may read or write `path` (no group or
+    /// other permission bits on unix; always true where there are none).
+    fn is_private(&self, path: &Path) -> io::Result<bool>;
 }
 
 struct StdThread(std::thread::JoinHandle<()>);
@@ -278,6 +290,42 @@ impl Env for StdEnv {
         let stream = TcpStream::connect_timeout(&addr, timeout)?;
         stream.set_nodelay(true)?;
         Ok(Box::new(StdStream(stream)))
+    }
+
+    fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()> {
+        File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(buf))
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("no secure random source (/dev/urandom): {e}"),
+                )
+            })
+    }
+
+    fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).read(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(path).map(boxed)
+    }
+
+    fn is_private(&self, path: &Path) -> io::Result<bool> {
+        let meta = fs::metadata(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            Ok(meta.permissions().mode() & 0o077 == 0)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            Ok(true)
+        }
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {

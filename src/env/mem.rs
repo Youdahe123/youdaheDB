@@ -455,6 +455,37 @@ impl Env for MemEnv {
         Err(super::no_network())
     }
 
+    // NOT secure: derived from the seed, so runs are reproducible
+    fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()> {
+        for chunk in buf.chunks_mut(8) {
+            let r = self.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&r[..chunk.len()]);
+        }
+        Ok(())
+    }
+
+    fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        if self.exists(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists", path.display()),
+            ));
+        }
+        self.open(path, Mode::Truncate)
+    }
+
+    // the simulated filesystem has no permissions
+    fn is_private(&self, path: &Path) -> io::Result<bool> {
+        if self.exists(path) {
+            Ok(true)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                path.display().to_string(),
+            ))
+        }
+    }
+
     // Real threads for now (deterministic scheduling is #29), each tagged with
     // the current crash epoch so a crash fences it off.
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
@@ -872,6 +903,22 @@ mod tests {
             timeout: Duration,
         ) -> std::io::Result<Box<dyn crate::env::EnvStream>> {
             self.0.mem.connect(addr, timeout)
+        }
+
+        fn fill_secure_random(&self, buf: &mut [u8]) -> std::io::Result<()> {
+            self.0.mem.fill_secure_random(buf)
+        }
+
+        fn create_private(
+            &self,
+
+            path: &std::path::Path,
+        ) -> std::io::Result<Box<dyn crate::env::EnvFile>> {
+            self.0.mem.create_private(path)
+        }
+
+        fn is_private(&self, path: &std::path::Path) -> std::io::Result<bool> {
+            self.0.mem.is_private(path)
         }
     }
 
