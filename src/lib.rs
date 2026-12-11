@@ -42,6 +42,7 @@
 
 mod bloom;
 pub mod config;
+pub mod crypto;
 mod engine;
 pub mod env;
 mod hash_ring;
@@ -51,8 +52,10 @@ mod memtable;
 mod merge;
 mod rate;
 mod record;
+pub mod scram;
 pub mod server;
 mod sstable;
+pub mod users;
 mod wal;
 pub mod wire;
 
