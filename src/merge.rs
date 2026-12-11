@@ -144,8 +144,9 @@ impl<'a> Iterator for MergeIter<'a> {
             }
 
             // below the requested start: consumed from every layer, yielded to
-            // nobody. Skipping forward here is O(n); seeking each source with
-            // its own index is the faster version and belongs with #6.
+            // nobody. Engine scans seek each source to the start first
+            // (LsmTree::scan_merge_within), so this only skips the rest of one
+            // block per table; it stays as the guarantee for any source.
             if let Some(start) = &self.start {
                 if key < *start {
                     continue;
@@ -160,7 +161,16 @@ impl<'a> Iterator for MergeIter<'a> {
 /// Makes the memtable look like every other source: owned strings, wrapped in
 /// Ok. The clone is the price of one uniform item type across layers.
 pub fn memtable_source(memtable: &MemTable) -> EntryIter<'_> {
-    Box::new(memtable.iter().map(|(k, v)| Ok((k.clone(), v.clone()))))
+    memtable_source_from(memtable, None)
+}
+
+/// [`memtable_source`] starting at the first key at or after `start`.
+pub fn memtable_source_from<'a>(memtable: &'a MemTable, start: Option<&str>) -> EntryIter<'a> {
+    Box::new(
+        memtable
+            .iter_from(start)
+            .map(|(k, v)| Ok((k.clone(), v.clone()))),
+    )
 }
 
 #[cfg(test)]

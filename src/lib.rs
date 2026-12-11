@@ -41,6 +41,8 @@
 //! ```
 
 mod bloom;
+pub mod config;
+pub mod crypto;
 mod engine;
 pub mod env;
 mod hash_ring;
@@ -48,9 +50,14 @@ mod lsm;
 mod manifest;
 mod memtable;
 mod merge;
+mod rate;
 mod record;
+pub mod scram;
+pub mod server;
 mod sstable;
+pub mod users;
 mod wal;
+pub mod wire;
 
 pub use engine::{Engine, Scan, WriteBatch};
 pub use hash_ring::{HashRing, RingError};

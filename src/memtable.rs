@@ -18,10 +18,14 @@ pub struct MemTable {
     max_size: usize,
 }
 
+/// The memtable size when none is configured (#22).
+pub const DEFAULT_SIZE: usize = 4 * 1024 * 1024;
+
 impl MemTable {
-    const MAXSIZE: usize = 4 * 1024 * 1024;
+    // tests; the engine sizes its memtable from lsm::Options (#22)
+    #[cfg(test)]
     pub fn new() -> Self {
-        Self::with_capacity(Self::MAXSIZE)
+        Self::with_capacity(DEFAULT_SIZE)
     }
     pub fn with_capacity(n: usize) -> Self {
         MemTable {
@@ -81,6 +85,16 @@ impl MemTable {
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Option<String>)> {
         self.entries.iter()
+    }
+
+    /// Entries from the first key at or after `start` (all of them for None).
+    pub fn iter_from(
+        &self,
+        start: Option<&str>,
+    ) -> impl Iterator<Item = (&String, &Option<String>)> {
+        use std::ops::Bound;
+        let lower = start.map_or(Bound::Unbounded, Bound::Included);
+        self.entries.range::<str, _>((lower, Bound::Unbounded))
     }
 
     /// A new empty table with the same size limit.

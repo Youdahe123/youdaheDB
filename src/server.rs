@@ -1,0 +1,850 @@
+//! A TCP server for the engine (#19), speaking the protocol in [`crate::wire`].
+//!
+//! One thread per connection, started through [`Env::spawn`](crate::env::Env::spawn). Requests on a
+//! connection are answered one at a time, in order. Every read and write
+//! has an absolute deadline, so a client that trickles bytes can't hold a
+//! connection open. A shared byte budget bounds the memory all connections
+//! hold for request bodies and SCAN pages. A SCAN collects its page while
+//! holding the engine's read lock and releases it before writing, so writers
+//! never wait on a slow client's socket.
+//!
+//! With a users file the server authenticates every connection with
+//! SCRAM-SHA-256 (#117); without one it offers only the `NONE` mechanism.
+//! There is no encryption either way, so by default the server refuses to
+//! listen on anything but a loopback address.
+
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::crypto::base64_encode;
+use crate::engine::Engine;
+use crate::env::{EnvListener, EnvRef, EnvStream, EnvThread};
+use crate::scram::{ServerSession, MECHANISM};
+use crate::users::UsersFile;
+use crate::wire::{
+    self, kind, ErrorCode, Request, Response, WireError, HEADER_LEN, MAX_FRAME, MAX_HELLO_FRAME,
+    MAX_RESPONSE_FRAME, MAX_SCAN_BYTES, MAX_SCAN_ROWS, ROW_OVERHEAD, VERSION,
+};
+
+/// How long shutdown lets requests in progress send their answers before
+/// it closes every connection outright.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+
+/// How long a failed login waits before it is answered (#117).
+pub const AUTH_FAILURE_DELAY: Duration = Duration::from_secs(1);
+
+/// Server settings. [`ServerConfig::default`] listens on 127.0.0.1:7878.
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub listen: SocketAddr,
+    /// Listen on a non-loopback address even though there is no encryption:
+    /// anyone on the path can read the traffic and take over a session after
+    /// login, and without `users` anyone who can reach the port can read and
+    /// write everything.
+    pub allow_plaintext_remote: bool,
+    /// Who may log in (#117). With users, every connection must
+    /// authenticate with SCRAM-SHA-256 and `NONE` is refused; without, only
+    /// `NONE` is offered.
+    pub users: Option<Arc<UsersFile>>,
+    /// With users: connections still logging in, at most. One more is told
+    /// Busy and closed.
+    pub max_unauthenticated: usize,
+    /// With users: connections still logging in from one IPv4 address or
+    /// one IPv6 /64, at most.
+    pub max_unauthenticated_per_ip: usize,
+    /// Connections served at once; one more is told Busy and closed.
+    pub max_connections: usize,
+    /// Bytes all connections may hold at once for request bodies and SCAN
+    /// pages. A request that would go over is answered Busy.
+    pub memory_budget: usize,
+    /// Time from connecting to a complete Hello.
+    pub handshake_timeout: Duration,
+    /// Time a connection may sit between requests.
+    pub idle_timeout: Duration,
+    /// Time to receive the rest of a frame once its first byte arrived.
+    pub frame_timeout: Duration,
+    /// Time to write a whole response.
+    pub write_timeout: Duration,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        ServerConfig {
+            listen: SocketAddr::from(([127, 0, 0, 1], 7878)),
+            allow_plaintext_remote: false,
+            users: None,
+            max_unauthenticated: 64,
+            max_unauthenticated_per_ip: 8,
+            max_connections: 256,
+            memory_budget: 512 << 20,
+            handshake_timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(300),
+            frame_timeout: Duration::from_secs(10),
+            write_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Whether `addr` only accepts connections from this machine. The one check
+/// both [`Server::start`] and config validation use, so they can't disagree.
+/// `::ffff:127.0.0.1` counts (it is 127.0.0.1); `::ffff:10.0.0.1` doesn't.
+pub fn is_loopback_addr(addr: &SocketAddr) -> bool {
+    addr.ip().to_canonical().is_loopback()
+}
+
+/// A running server. Dropping it (or calling [`Server::shutdown`]) stops
+/// accepting, closes every connection after its current request, and
+/// joins every thread.
+pub struct Server {
+    shared: Arc<Shared>,
+    addr: SocketAddr,
+    accept: Mutex<Option<Box<dyn EnvThread>>>,
+}
+
+struct Shared {
+    engine: Engine,
+    env: EnvRef,
+    cfg: ServerConfig,
+    stop: AtomicBool,
+    accept_exited: AtomicBool,
+    conns: Mutex<Conns>,
+    budget: Mutex<usize>,
+    // taken after `conns` when both are held; a slot's drop takes only this
+    unauth: Mutex<Unauth>,
+}
+
+/// Connections still logging in, in all and per address group.
+#[derive(Default)]
+struct Unauth {
+    total: usize,
+    by_ip: BTreeMap<IpAddr, usize>,
+}
+
+/// One connection's place among those still logging in. Given back when
+/// it drops: after Welcome, or however the connection ends (an early
+/// return, a timeout, a panic).
+struct UnauthSlot {
+    shared: Arc<Shared>,
+    group: IpAddr,
+}
+
+impl Drop for UnauthSlot {
+    fn drop(&mut self) {
+        let mut u = lock(&self.shared.unauth);
+        u.total -= 1;
+        if let Some(n) = u.by_ip.get_mut(&self.group) {
+            *n -= 1;
+            if *n == 0 {
+                u.by_ip.remove(&self.group);
+            }
+        }
+    }
+}
+
+// IPv4 addresses one by one; IPv6 by /64, the block one host usually gets
+fn ip_group(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
+    }
+}
+
+#[derive(Default)]
+struct Conns {
+    next_id: u64,
+    // a second handle to each open connection, to shut it from outside
+    open: BTreeMap<u64, Box<dyn EnvStream>>,
+    threads: Vec<(u64, Box<dyn EnvThread>)>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // nothing here is left half-updated by a panic: keep serving
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Server {
+    /// Binds `cfg.listen` and starts accepting connections on a background
+    /// thread. Port 0 picks a free port; [`Server::local_addr`] says which.
+    pub fn start(engine: Engine, env: &EnvRef, cfg: ServerConfig) -> io::Result<Server> {
+        if !cfg.allow_plaintext_remote && !is_loopback_addr(&cfg.listen) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "refusing to listen on {}: the server has no encryption, so it only \
+                     listens on loopback addresses unless allow_plaintext_remote is set",
+                    cfg.listen
+                ),
+            ));
+        }
+        if cfg.users.is_some() {
+            // nonces need it; find out now, not at the first login
+            env.fill_secure_random(&mut [0u8; 8])?;
+        }
+        let listener = env.listen(cfg.listen)?;
+        let addr = listener.local_addr()?;
+        let shared = Arc::new(Shared {
+            engine,
+            env: env.clone(),
+            budget: Mutex::new(cfg.memory_budget),
+            cfg,
+            stop: AtomicBool::new(false),
+            accept_exited: AtomicBool::new(false),
+            conns: Mutex::new(Conns::default()),
+            unauth: Mutex::new(Unauth::default()),
+        });
+        let s = shared.clone();
+        let accept = env.spawn("ydb-accept", Box::new(move || accept_loop(&s, listener)))?;
+        Ok(Server {
+            shared,
+            addr,
+            accept: Mutex::new(Some(accept)),
+        })
+    }
+
+    /// The address the server is listening on.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Connections open right now.
+    pub fn connections(&self) -> usize {
+        lock(&self.shared.conns).open.len()
+    }
+
+    /// Connections still logging in right now (always 0 without users).
+    pub fn unauthenticated(&self) -> usize {
+        lock(&self.shared.unauth).total
+    }
+
+    /// Stops the server: no new connections, every open one closed once its
+    /// current request is answered, every thread joined. Safe to call twice.
+    pub fn shutdown(&self) {
+        let Some(accept) = lock(&self.accept).take() else {
+            return;
+        };
+        let shared = &self.shared;
+        let env = &shared.env;
+        shared.stop.store(true, Ordering::SeqCst);
+        // stop reading: an idle connection sees end-of-stream and is told
+        // SHUTTING_DOWN; one in the middle of a request still sends its answer
+        for stream in lock(&shared.conns).open.values() {
+            let _ = stream.shutdown_read();
+        }
+        // accept() can't be interrupted: connect to wake it, and again until
+        // it has exited, since one connect can fail (a full backlog)
+        let wake = match self.addr.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => {
+                SocketAddr::from((Ipv4Addr::LOCALHOST, self.addr.port()))
+            }
+            IpAddr::V6(ip) if ip.is_unspecified() => {
+                SocketAddr::from((Ipv6Addr::LOCALHOST, self.addr.port()))
+            }
+            _ => self.addr,
+        };
+        while !shared.accept_exited.load(Ordering::SeqCst) {
+            let _ = env.connect(wake, Duration::from_millis(200));
+            env.sleep(Duration::from_millis(10));
+        }
+        let _ = accept.join();
+        // the accept thread is gone, so no connection is added after this.
+        // Answers in progress get a grace period; then whatever is left (a
+        // client that never reads its answer, say) is cut off
+        let grace = env.now() + SHUTDOWN_GRACE;
+        while !lock(&shared.conns).open.is_empty() && env.now() < grace {
+            env.sleep(Duration::from_millis(10));
+        }
+        for stream in lock(&shared.conns).open.values() {
+            let _ = stream.shutdown();
+        }
+        let threads = std::mem::take(&mut lock(&shared.conns).threads);
+        for (_, t) in threads {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn accept_loop(shared: &Arc<Shared>, listener: Box<dyn EnvListener>) {
+    loop {
+        let accepted = listener.accept();
+        if shared.stop.load(Ordering::SeqCst) {
+            shared.accept_exited.store(true, Ordering::SeqCst);
+            return;
+        }
+        match accepted {
+            Ok((stream, peer)) => admit(shared, stream, peer),
+            // out of file descriptors and the like: back off, don't spin
+            Err(_) => shared.env.sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+fn admit(shared: &Arc<Shared>, stream: Box<dyn EnvStream>, peer: SocketAddr) {
+    let finished = {
+        let mut conns = lock(&shared.conns);
+        // threads whose connection is gone have exited or are about to
+        let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut conns.threads)
+            .into_iter()
+            .partition(|(id, _)| !conns.open.contains_key(id));
+        conns.threads = running;
+        if conns.open.len() >= shared.cfg.max_connections || shared.stop.load(Ordering::SeqCst) {
+            drop(conns);
+            refuse(stream, ErrorCode::BUSY, "too many connections");
+            return join_all(done);
+        }
+        let slot = if shared.cfg.users.is_some() {
+            let group = ip_group(peer.ip());
+            let mut u = lock(&shared.unauth);
+            let here = u.by_ip.get(&group).copied().unwrap_or(0);
+            if u.total >= shared.cfg.max_unauthenticated
+                || here >= shared.cfg.max_unauthenticated_per_ip
+            {
+                drop(u);
+                drop(conns);
+                refuse(
+                    stream,
+                    ErrorCode::BUSY,
+                    "too many connections logging in; retry with backoff",
+                );
+                return join_all(done);
+            }
+            u.total += 1;
+            *u.by_ip.entry(group).or_insert(0) += 1;
+            Some(UnauthSlot {
+                shared: shared.clone(),
+                group,
+            })
+        } else {
+            None
+        };
+        let Ok(handle) = stream.try_clone() else {
+            drop(conns);
+            drop(slot);
+            return join_all(done);
+        };
+        let id = conns.next_id;
+        conns.next_id += 1;
+        conns.open.insert(id, handle);
+        let s = shared.clone();
+        let body = Box::new(move || serve(&s, id, stream, slot));
+        match shared.env.spawn("ydb-conn", body) {
+            Ok(t) => conns.threads.push((id, t)),
+            Err(_) => {
+                conns.open.remove(&id);
+            }
+        }
+        done
+    };
+    join_all(finished);
+}
+
+fn join_all(threads: Vec<(u64, Box<dyn EnvThread>)>) {
+    for (_, t) in threads {
+        let _ = t.join();
+    }
+}
+
+// a short write timeout: a peer that won't read can't stall the accept loop
+fn refuse(mut stream: Box<dyn EnvStream>, code: ErrorCode, message: &str) {
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+    let frame = Response::Error {
+        code,
+        message: message.into(),
+    }
+    .encode(0);
+    let _ = stream.write_all(&frame);
+    let _ = stream.shutdown();
+}
+
+fn serve(shared: &Arc<Shared>, id: u64, stream: Box<dyn EnvStream>, slot: Option<UnauthSlot>) {
+    let mut conn = Conn {
+        stream,
+        env: shared.env.clone(),
+        unauth: slot,
+    };
+    // A panic is a bug, but it closes only this connection. One inside an
+    // engine call that held the engine's lock poisons it, and every later
+    // request then gets an engine error.
+    let outcome = catch_unwind(AssertUnwindSafe(|| conn.run(shared)));
+    if outcome.is_err() {
+        eprintln!("youdaheDB server: a connection panicked and was closed");
+    }
+    let _ = conn.stream.shutdown();
+    // a panic mid-login gives its slot back here
+    conn.unauth = None;
+    lock(&shared.conns).open.remove(&id);
+}
+
+/// Bytes reserved from the shared budget, returned on drop.
+struct Reserved<'a> {
+    budget: &'a Mutex<usize>,
+    n: usize,
+}
+
+impl Shared {
+    fn reserve(&self, n: usize) -> Option<Reserved<'_>> {
+        let mut left = lock(&self.budget);
+        *left = left.checked_sub(n)?;
+        Some(Reserved {
+            budget: &self.budget,
+            n,
+        })
+    }
+}
+
+impl Reserved<'_> {
+    // keeps `n` bytes (if fewer than held) and returns the rest
+    fn shrink_to(&mut self, n: usize) {
+        if n < self.n {
+            *lock(self.budget) += self.n - n;
+            self.n = n;
+        }
+    }
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        *lock(self.budget) += self.n;
+    }
+}
+
+struct Conn {
+    stream: Box<dyn EnvStream>,
+    env: EnvRef,
+    // held until Welcome
+    unauth: Option<UnauthSlot>,
+}
+
+// A connection ends: the client left, a deadline passed, the server is
+// stopping, or the protocol was broken badly enough to close. The reason
+// changes nothing, so it isn't kept.
+struct Closed;
+
+impl From<io::Error> for Closed {
+    fn from(_: io::Error) -> Self {
+        Closed
+    }
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "deadline passed")
+}
+
+impl Conn {
+    fn run(&mut self, shared: &Shared) {
+        let _ = self.session(shared);
+    }
+
+    fn session(&mut self, shared: &Shared) -> Result<(), Closed> {
+        let cfg = &shared.cfg;
+        // handshake: the whole Hello by one deadline
+        let deadline = self.env.now() + cfg.handshake_timeout;
+        let mut first = [0u8; 1];
+        self.read_by(&mut first, deadline)?;
+        let (frame, _reserved) =
+            match self.read_frame(first[0], MAX_HELLO_FRAME, deadline, shared)? {
+                Ok(f) => f,
+                Err(e) => return self.fatal(0, e),
+            };
+        if frame.kind != kind::HELLO {
+            return self.fatal(
+                frame.id,
+                WireError::new(ErrorCode::HANDSHAKE_REQUIRED, "send Hello first"),
+            );
+        }
+        if frame.flags != 0 {
+            return self.fatal(
+                frame.id,
+                WireError::new(
+                    ErrorCode::BAD_REQUEST,
+                    format!("flags {:#04x}: none are defined", frame.flags),
+                ),
+            );
+        }
+        match Request::decode(frame.kind, &frame.body) {
+            Ok(Request::Hello {
+                min_version,
+                max_version,
+                mechanism,
+                ..
+            }) => {
+                if min_version > VERSION || max_version < VERSION {
+                    return self.fatal(
+                        frame.id,
+                        WireError::new(
+                            ErrorCode::UNSUPPORTED_VERSION,
+                            format!(
+                                "server speaks version {VERSION} only; client asked for \
+                                 {min_version} to {max_version}"
+                            ),
+                        ),
+                    );
+                }
+                match &cfg.users {
+                    None if mechanism != "NONE" => {
+                        return self.fatal(
+                            frame.id,
+                            WireError::new(
+                                ErrorCode::AUTH_FAILED,
+                                format!("mechanism {mechanism:?} is not offered; only NONE"),
+                            ),
+                        );
+                    }
+                    None => {}
+                    Some(_) if mechanism != MECHANISM => {
+                        return self.fatal(
+                            frame.id,
+                            WireError::new(
+                                ErrorCode::AUTH_FAILED,
+                                format!(
+                                    "mechanism {mechanism:?} is not offered; this server \
+                                     requires {MECHANISM}"
+                                ),
+                            ),
+                        );
+                    }
+                    Some(users) => self.scram(shared, users, deadline)?,
+                }
+            }
+            Ok(_) => unreachable!("a HELLO frame decodes to Hello"),
+            Err(e) => return self.fatal(frame.id, e),
+        }
+        let welcome = Response::Welcome {
+            version: VERSION,
+            capabilities: 0,
+        };
+        self.send(frame.id, &welcome, cfg.write_timeout)?;
+        self.unauth = None;
+
+        loop {
+            if shared.stop.load(Ordering::SeqCst) {
+                return self.fatal(
+                    0,
+                    WireError::new(ErrorCode::SHUTTING_DOWN, "server stopping"),
+                );
+            }
+            let idle = self.env.now() + cfg.idle_timeout;
+            if self.read_by(&mut first, idle).is_err() {
+                // shutdown closed the reading side; the writing side is open
+                if shared.stop.load(Ordering::SeqCst) {
+                    return self.fatal(
+                        0,
+                        WireError::new(ErrorCode::SHUTTING_DOWN, "server stopping"),
+                    );
+                }
+                return Err(Closed); // left, or went idle too long
+            }
+            let deadline = self.env.now() + cfg.frame_timeout;
+            // the body's reservation is held until its answer is sent
+            let (frame, _request_bytes) =
+                match self.read_frame(first[0], MAX_FRAME, deadline, shared)? {
+                    Ok(f) => f,
+                    // a bad length, or a body that didn't fit the budget and was
+                    // never read: either way the stream is out of step
+                    Err(e) => return self.fatal(0, e),
+                };
+            let (response, _response_bytes) = if frame.flags != 0 {
+                let e = WireError::new(
+                    ErrorCode::BAD_REQUEST,
+                    format!("flags {:#04x}: none are defined", frame.flags),
+                );
+                (error(e), None)
+            } else {
+                match Request::decode(frame.kind, &frame.body) {
+                    Ok(req) => {
+                        drop(frame.body);
+                        execute(shared, req)
+                    }
+                    Err(e) => (error(e), None),
+                }
+            };
+            self.send(frame.id, &response, cfg.write_timeout)?;
+        }
+    }
+
+    // Reads the rest of a frame whose first byte is `first`. A frame whose
+    // length is bad or whose body doesn't fit the budget comes back as a
+    // WireError: the caller answers it and closes.
+    fn read_frame<'s>(
+        &mut self,
+        first: u8,
+        max: u32,
+        deadline: Duration,
+        shared: &'s Shared,
+    ) -> Result<Result<(wire::Frame, Reserved<'s>), WireError>, Closed> {
+        let mut len = [first, 0, 0, 0];
+        self.read_by(&mut len[1..], deadline)?;
+        let len = u32::from_le_bytes(len);
+        if let Err(e) = wire::check_len(len, max) {
+            return Ok(Err(e));
+        }
+        let mut header = [0u8; HEADER_LEN];
+        self.read_by(&mut header, deadline)?;
+        let body_len = len as usize - HEADER_LEN;
+        // reserved before the body is allocated, so a flood of large
+        // frames is refused, not buffered: twice the body, for the bytes
+        // and the strings decoded from them
+        let Some(reserved) = shared.reserve(2 * body_len) else {
+            return Ok(Err(WireError::new(
+                ErrorCode::BUSY,
+                "server out of memory budget",
+            )));
+        };
+        let mut body = vec![0u8; body_len];
+        self.read_by(&mut body, deadline)?;
+        let frame = wire::Frame {
+            kind: header[0],
+            flags: header[1],
+            id: u32::from_le_bytes(header[2..6].try_into().unwrap()),
+            body,
+        };
+        Ok(Ok((frame, reserved)))
+    }
+
+    // Fills `buf` by `deadline`, however slowly the bytes arrive: the
+    // timeout is reset to the time left before every read.
+    fn read_by(&mut self, buf: &mut [u8], deadline: Duration) -> io::Result<()> {
+        let mut done = 0;
+        while done < buf.len() {
+            let now = self.env.now();
+            if now >= deadline {
+                return Err(timed_out());
+            }
+            self.stream.set_read_timeout(Some(deadline - now))?;
+            match self.stream.read(&mut buf[done..]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => done += n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, id: u32, response: &Response, within: Duration) -> io::Result<()> {
+        let frame = response.encode(id);
+        let deadline = self.env.now() + within;
+        let mut done = 0;
+        while done < frame.len() {
+            let now = self.env.now();
+            if now >= deadline {
+                return Err(timed_out());
+            }
+            self.stream.set_write_timeout(Some(deadline - now))?;
+            match self.stream.write(&frame[done..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => done += n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    // answers with the error, then closes
+    fn fatal<T>(&mut self, id: u32, e: WireError) -> Result<T, Closed> {
+        let _ = self.send(id, &error(e), Duration::from_secs(1));
+        Err(Closed)
+    }
+
+    /// The SCRAM-SHA-256 exchange between Hello and Welcome, all within the
+    /// handshake deadline. Every failure gets the same answer, a second
+    /// late, and closes.
+    fn scram(
+        &mut self,
+        shared: &Shared,
+        users: &UsersFile,
+        deadline: Duration,
+    ) -> Result<(), Closed> {
+        let (id, client_first) = self.auth_frame(shared, deadline)?;
+        let mut raw = [0u8; 24];
+        if self.env.fill_secure_random(&mut raw).is_err() {
+            return self.auth_failed(id);
+        }
+        let Ok((session, server_first)) = ServerSession::start(
+            &client_first,
+            |name| users.lookup(name),
+            &base64_encode(&raw),
+        ) else {
+            return self.auth_failed(id);
+        };
+        let write = shared.cfg.write_timeout;
+        self.send(id, &Response::AuthReply { data: server_first }, write)?;
+        let (id, client_final) = self.auth_frame(shared, deadline)?;
+        match session.finish(&client_final) {
+            Ok(server_final) => {
+                self.send(id, &Response::AuthReply { data: server_final }, write)?;
+                Ok(())
+            }
+            Err(_) => self.auth_failed(id),
+        }
+    }
+
+    // the next frame, which must be an AUTH, by the handshake deadline
+    fn auth_frame(&mut self, shared: &Shared, deadline: Duration) -> Result<(u32, String), Closed> {
+        let mut first = [0u8; 1];
+        self.read_by(&mut first, deadline)?;
+        let (frame, _reserved) =
+            match self.read_frame(first[0], MAX_HELLO_FRAME, deadline, shared)? {
+                Ok(f) => f,
+                Err(e) => return self.fatal(0, e),
+            };
+        if frame.kind != kind::AUTH {
+            return self.fatal(
+                frame.id,
+                WireError::new(ErrorCode::HANDSHAKE_REQUIRED, "finish logging in first"),
+            );
+        }
+        if frame.flags != 0 {
+            return self.fatal(
+                frame.id,
+                WireError::new(
+                    ErrorCode::BAD_REQUEST,
+                    format!("flags {:#04x}: none are defined", frame.flags),
+                ),
+            );
+        }
+        match Request::decode(frame.kind, &frame.body) {
+            Ok(Request::Auth { data }) => Ok((frame.id, data)),
+            Ok(_) => unreachable!("an AUTH frame decodes to Auth"),
+            Err(e) => self.fatal(frame.id, e),
+        }
+    }
+
+    // a wrong password and an unknown user look the same, and each guess
+    // costs a second while the connection keeps its login slot
+    fn auth_failed<T>(&mut self, id: u32) -> Result<T, Closed> {
+        self.env.sleep(AUTH_FAILURE_DELAY);
+        self.fatal(
+            id,
+            WireError::new(ErrorCode::AUTH_FAILED, "authentication failed"),
+        )
+    }
+}
+
+fn error(e: WireError) -> Response {
+    Response::Error {
+        code: e.code,
+        message: e.message,
+    }
+}
+
+fn engine_error(e: io::Error) -> Response {
+    error(WireError::new(ErrorCode::ENGINE, e.to_string()))
+}
+
+fn busy() -> Response {
+    error(WireError::new(
+        ErrorCode::BUSY,
+        "server out of memory budget",
+    ))
+}
+
+// Runs a request. A response that holds a value or rows comes with the
+// budget it is charged to, which the caller keeps until it has been sent:
+// twice its size, for the response and its encoded frame.
+fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
+    let db = &shared.engine;
+    let response = match req {
+        Request::Hello { .. } => error(WireError::new(
+            ErrorCode::BAD_REQUEST,
+            "Hello only opens a connection",
+        )),
+        Request::Auth { .. } => error(WireError::new(
+            ErrorCode::BAD_REQUEST,
+            "Auth only during the handshake, between Hello and Welcome",
+        )),
+        Request::Ping => Response::Pong,
+        Request::Get { key } => match db.get(&key) {
+            Ok(Some(v)) => {
+                let Some(reserved) = shared.reserve(2 * (v.len() + 64)) else {
+                    return (busy(), None);
+                };
+                return (Response::Value(Some(v)), Some(reserved));
+            }
+            Ok(None) => Response::Value(None),
+            Err(e) => engine_error(e),
+        },
+        Request::Put { key, value } => db
+            .put(&key, &value)
+            .map_or_else(engine_error, |()| Response::Ok),
+        Request::Delete { key } => db.delete(&key).map_or_else(engine_error, |()| Response::Ok),
+        Request::Scan { start, end, limit } => {
+            // while collecting: the page and the one row read past it
+            let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
+                return (busy(), None);
+            };
+            let page = scan_page(
+                db,
+                start.as_deref(),
+                end.as_deref(),
+                limit.min(MAX_SCAN_ROWS),
+            );
+            return match page {
+                Ok((response, bytes)) => {
+                    reserved.shrink_to(2 * (bytes + 64));
+                    (response, Some(reserved))
+                }
+                Err(e) => (engine_error(e), None),
+            };
+        }
+    };
+    (response, None)
+}
+
+// One page and its size in bytes, collected under the read lock, which is
+// released on return: the caller writes to the socket with no lock held.
+fn scan_page(
+    db: &Engine,
+    start: Option<&str>,
+    end: Option<&str>,
+    limit: u32,
+) -> io::Result<(Response, usize)> {
+    let scan = db.scan_range(start, end)?;
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut bytes = 0;
+    let mut next = None;
+    for entry in scan.iter()? {
+        let (k, v) = entry?;
+        let size = k.len() + v.len() + ROW_OVERHEAD;
+        // Full page: another row exists, so the client gets a cursor just
+        // past the last one returned. A row that would take the page past
+        // MAX_SCAN_BYTES starts the next page, unless this one is empty: a
+        // page always holds a row, and one row fits MAX_RESPONSE_FRAME.
+        if rows.len() as u32 == limit || (!rows.is_empty() && bytes + size > MAX_SCAN_BYTES) {
+            let (last, _) = rows.last().expect("a full page holds a row");
+            let cursor = format!("{last}\0");
+            bytes += cursor.len();
+            next = Some(cursor);
+            break;
+        }
+        bytes += size;
+        rows.push((k, v));
+    }
+    Ok((Response::Rows { rows, next }, bytes))
+}

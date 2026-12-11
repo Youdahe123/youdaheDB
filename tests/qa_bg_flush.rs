@@ -212,7 +212,10 @@ fn qa16_many_small_writers_with_flush_loop_finish_under_deadline() {
     });
     stop.store(true, SeqCst);
     within(60, "flush loop", move || racer.join().unwrap());
-    wait_bg(&db, 30);
+    // ~10 s locally: since #17 this also drains the compaction backlog of
+    // ~50 MB of tiny overlapping tables. A guard against a hang, not a
+    // speed test, so CI runners several times slower get room.
+    wait_bg(&db, 120);
     let n = db.scan().unwrap().iter().unwrap().count();
     assert_eq!(n, 16 * 400);
 }
@@ -273,9 +276,15 @@ fn qa16_near_16mib_batches_with_a_held_flush_stay_within_the_memory_bound() {
     );
     assert!(held >= 1, "no batch got through before the held flush");
     assert_eq!(tables, 0);
-    assert_eq!(
-        visible, held,
-        "acked batches not all readable during the hold"
+    // a batch is readable a moment before its writer's write() returns, so
+    // more can be visible than acked, never fewer; and never past the bound
+    assert!(
+        visible >= held,
+        "acked batches not all readable during the hold: {visible} of {held}"
+    );
+    assert!(
+        visible * batch_bytes <= bound,
+        "{visible} batches visible (bound {bound})"
     );
 
     let results = within(120, "batch writers after release", move || {

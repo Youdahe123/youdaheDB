@@ -27,6 +27,80 @@ pub struct Hooks {
     pub fail_at: AtomicUsize,
     // table files (#16's background flush)
     pub sst: SstHooks,
+    // opening a table file to read it: a compaction's merge (#17), or a get
+    pub sst_read: ReadHooks,
+    // every MANIFEST fsync fails while set, after its write has landed: the
+    // record may be on disk though the append reports an error
+    pub manifest_sync_fail: AtomicBool,
+}
+
+struct ManifestFile {
+    inner: Box<dyn EnvFile>,
+    hooks: Arc<Hooks>,
+}
+
+impl Read for ManifestFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for ManifestFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Seek for ManifestFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl EnvFile for ManifestFile {
+    fn sync_all(&self) -> io::Result<()> {
+        if self.hooks.manifest_sync_fail.load(SeqCst) {
+            return Err(io::Error::other("injected MANIFEST fsync failure"));
+        }
+        self.inner.sync_all()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.inner.set_len(len)
+    }
+    fn len(&self) -> io::Result<u64> {
+        self.inner.len()
+    }
+}
+
+#[derive(Default)]
+pub struct ReadHooks {
+    pub started: AtomicUsize,
+    // while true, every table open for reading waits
+    pub hold: Mutex<bool>,
+    pub cv: Condvar,
+    // every table open for reading fails while set
+    pub fail: AtomicBool,
+}
+
+impl ReadHooks {
+    pub fn hold(&self, on: bool) {
+        *self.hold.lock().unwrap() = on;
+        self.cv.notify_all();
+    }
+
+    pub fn wait_started(&self, n: usize) {
+        let mut held = self.hold.lock().unwrap();
+        while self.started.load(SeqCst) < n {
+            held = self
+                .cv
+                .wait_timeout(held, Duration::from_millis(10))
+                .unwrap()
+                .0;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -200,6 +274,19 @@ fn is_wal(path: &Path) -> bool {
 
 impl Env for HookEnv {
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        if is_sst(path) {
+            let h = &self.hooks.sst_read;
+            h.started.fetch_add(1, SeqCst);
+            h.cv.notify_all();
+            let mut held = h.hold.lock().unwrap();
+            while *held {
+                held = h.cv.wait(held).unwrap();
+            }
+            drop(held);
+            if h.fail.load(SeqCst) {
+                return Err(io::Error::other("injected table read failure"));
+            }
+        }
         self.inner.open_read(path)
     }
     fn open_rw(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
@@ -207,6 +294,12 @@ impl Env for HookEnv {
     }
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
         let file = self.inner.open_append(path)?;
+        if path.file_name().is_some_and(|n| n == "MANIFEST") {
+            return Ok(Box::new(ManifestFile {
+                inner: file,
+                hooks: self.hooks.clone(),
+            }));
+        }
         if !is_wal(path) {
             return Ok(file);
         }
@@ -254,6 +347,34 @@ impl Env for HookEnv {
     }
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
         self.inner.spawn(name, body)
+    }
+    fn sleep(&self, d: Duration) {
+        self.inner.sleep(d)
+    }
+    fn listen(
+        &self,
+        addr: std::net::SocketAddr,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvListener>> {
+        self.inner.listen(addr)
+    }
+    fn connect(
+        &self,
+        addr: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvStream>> {
+        self.inner.connect(addr, timeout)
+    }
+    fn fill_secure_random(&self, buf: &mut [u8]) -> std::io::Result<()> {
+        self.inner.fill_secure_random(buf)
+    }
+    fn create_private(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<Box<dyn youdaheDB::env::EnvFile>> {
+        self.inner.create_private(path)
+    }
+    fn is_private(&self, path: &std::path::Path) -> std::io::Result<bool> {
+        self.inner.is_private(path)
     }
 }
 

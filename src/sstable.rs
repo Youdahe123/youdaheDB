@@ -400,6 +400,11 @@ impl SSTable {
         self.filter.as_ref().is_none_or(|f| f.may_contain(key))
     }
 
+    /// After the file was renamed (a flush re-ided past a compaction, #17).
+    pub(crate) fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -410,13 +415,30 @@ impl SSTable {
     }
 
     pub fn iter_entries(&self) -> io::Result<SSTableIter> {
+        self.iter_from(None)
+    }
+
+    /// Entries from the block that could hold `start` onward: the last block
+    /// whose first key is <= it, found in the sparse index. Keys before
+    /// `start` in that one block are still yielded; the caller skips them.
+    pub fn iter_from(&self, start: Option<&str>) -> io::Result<SSTableIter> {
+        let pos = match start {
+            None => HEADER_LEN,
+            Some(start) => {
+                let i = self
+                    .index
+                    .partition_point(|(first, _)| first.as_str() <= start);
+                // i == 0: start is before the table's first key
+                i.checked_sub(1).map_or(HEADER_LEN, |b| self.index[b].1)
+            }
+        };
         let mut file = self.env.open_read(&self.path)?;
-        file.seek(SeekFrom::Start(HEADER_LEN))?;
+        file.seek(SeekFrom::Start(pos))?;
         Ok(SSTableIter {
             reader: BufReader::new(file),
             path: self.path.clone(),
             salt: self.salt,
-            pos: HEADER_LEN,
+            pos,
             end: self.index_offset,
         })
     }
@@ -552,6 +574,40 @@ mod tests {
         assert_eq!(expect_found(reopened.get("key2").unwrap()), "value2");
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn iter_from_starts_at_the_block_that_could_hold_the_start() {
+        let path = temp_path("iter_from");
+        let mut mt = MemTable::new();
+        for i in 0..1_000 {
+            mt.put(format!("k{i:04}"), "v".repeat(60));
+        }
+        let t = SSTable::flush_from_memtable(&crate::env::std_env(), &mt, &path).unwrap();
+        let all: Vec<String> = t.iter_entries().unwrap().map(|e| e.unwrap().0).collect();
+        assert!(t.index.len() > 10, "needs many blocks");
+        for start in [
+            "", "a", "k0000", "k0001", "k0500", "k05005", "k0999", "k1", "z",
+        ] {
+            let got: Vec<String> = t
+                .iter_from(Some(start))
+                .unwrap()
+                .map(|e| e.unwrap().0)
+                .collect();
+            let want: Vec<&String> = all.iter().filter(|k| k.as_str() >= start).collect();
+            let skipped_too_little: Vec<&String> =
+                got.iter().filter(|k| k.as_str() < start).collect();
+            // everything at or after start, in order, after at most one
+            // block's worth of earlier keys
+            assert_eq!(
+                got.iter()
+                    .filter(|k| k.as_str() >= start)
+                    .collect::<Vec<_>>(),
+                want
+            );
+            assert!(skipped_too_little.len() < 100, "start {start:?}");
+        }
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

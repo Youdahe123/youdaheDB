@@ -11,6 +11,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -42,6 +43,39 @@ pub trait EnvThread: Send {
 /// The body of a thread started with [`Env::spawn`].
 pub type ThreadBody = Box<dyn FnOnce() + Send + 'static>;
 
+/// A connected byte stream: TCP under [`StdEnv`] (#19).
+pub trait EnvStream: Read + Write + Send {
+    /// How long a read may block; `None` blocks forever. A read that times
+    /// out fails with `WouldBlock` or `TimedOut`, depending on the platform.
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    /// Shuts both directions. Wakes a read or write blocked on any handle
+    /// to this stream.
+    fn shutdown(&self) -> io::Result<()>;
+    /// Shuts only the reading side: a blocked read returns end-of-stream,
+    /// and the stream can still write. A server stopping uses it so a
+    /// request in progress can still send its answer.
+    fn shutdown_read(&self) -> io::Result<()>;
+    /// Another handle to the same stream.
+    fn try_clone(&self) -> io::Result<Box<dyn EnvStream>>;
+    fn peer_addr(&self) -> io::Result<SocketAddr>;
+}
+
+/// A socket accepting connections (#19).
+pub trait EnvListener: Send + Sync {
+    /// Waits for the next connection.
+    fn accept(&self) -> io::Result<(Box<dyn EnvStream>, SocketAddr)>;
+    /// The bound address, with the real port when port 0 was asked for.
+    fn local_addr(&self) -> io::Result<SocketAddr>;
+}
+
+pub(crate) fn no_network() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this environment has no network (the simulator's comes with #29)",
+    )
+}
+
 pub trait Env: Send + Sync + 'static {
     /// Open an existing file read-only. NotFound if it is missing.
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
@@ -70,6 +104,27 @@ pub trait Env: Send + Sync + 'static {
     /// Starts a named background thread (#16). Wrappers must forward to the
     /// environment they wrap, so a simulated one controls every thread.
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>>;
+    /// Pauses the calling thread (#17's rate limiter). A simulated
+    /// environment advances its clock instead of waiting.
+    fn sleep(&self, d: Duration);
+    /// Binds a listening socket (#19). Required, so a wrapping environment
+    /// can't silently lose the network; one without a network, such as
+    /// [`mem::MemEnv`] for now, returns `Unsupported`.
+    fn listen(&self, addr: SocketAddr) -> io::Result<Box<dyn EnvListener>>;
+    /// Connects to `addr`, giving up after `timeout`.
+    fn connect(&self, addr: SocketAddr, timeout: Duration) -> io::Result<Box<dyn EnvStream>>;
+
+    /// Fills `buf` with cryptographically secure random bytes (#117), for
+    /// nonces, salts and secrets. Never falls back to [`Env::next_u64`]:
+    /// where the OS has no secure source this is an error.
+    fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()>;
+    /// Creates a new file only its owner can read or write (mode 0600 on
+    /// unix). `AlreadyExists` if the path is taken: never opens an existing
+    /// file, so a racing writer or a planted link can't be reused.
+    fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
+    /// Whether nobody but the owner may read or write `path` (no group or
+    /// other permission bits on unix; always true where there are none).
+    fn is_private(&self, path: &Path) -> io::Result<bool>;
 }
 
 struct StdThread(std::thread::JoinHandle<()>);
@@ -159,7 +214,120 @@ fn boxed(file: File) -> Box<dyn EnvFile> {
     Box::new(StdFile(file))
 }
 
+struct StdStream(TcpStream);
+
+impl Read for StdStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for StdStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl EnvStream for StdStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(timeout)
+    }
+    fn shutdown(&self) -> io::Result<()> {
+        match self.0.shutdown(Shutdown::Both) {
+            // macOS refuses Both once the reading side is shut (after
+            // shutdown_read), but still shuts the writing side alone, which
+            // is what wakes a blocked write; or the peer has already gone
+            Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                match self.0.shutdown(Shutdown::Write) {
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+                    r => r,
+                }
+            }
+            r => r,
+        }
+    }
+    fn shutdown_read(&self) -> io::Result<()> {
+        match self.0.shutdown(Shutdown::Read) {
+            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+            r => r,
+        }
+    }
+    fn try_clone(&self) -> io::Result<Box<dyn EnvStream>> {
+        Ok(Box::new(StdStream(self.0.try_clone()?)))
+    }
+    fn peer_addr(&self) -> io::Result<SocketAddr> {
+        self.0.peer_addr()
+    }
+}
+
+struct StdListener(TcpListener);
+
+impl EnvListener for StdListener {
+    fn accept(&self) -> io::Result<(Box<dyn EnvStream>, SocketAddr)> {
+        let (stream, peer) = self.0.accept()?;
+        // replies are small and come one per request: don't hold them for
+        // Nagle's algorithm
+        stream.set_nodelay(true)?;
+        Ok((Box::new(StdStream(stream)), peer))
+    }
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+}
+
 impl Env for StdEnv {
+    fn listen(&self, addr: SocketAddr) -> io::Result<Box<dyn EnvListener>> {
+        Ok(Box::new(StdListener(TcpListener::bind(addr)?)))
+    }
+
+    fn connect(&self, addr: SocketAddr, timeout: Duration) -> io::Result<Box<dyn EnvStream>> {
+        let stream = TcpStream::connect_timeout(&addr, timeout)?;
+        stream.set_nodelay(true)?;
+        Ok(Box::new(StdStream(stream)))
+    }
+
+    fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()> {
+        File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(buf))
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("no secure random source (/dev/urandom): {e}"),
+                )
+            })
+    }
+
+    fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).read(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(path).map(boxed)
+    }
+
+    fn is_private(&self, path: &Path) -> io::Result<bool> {
+        let meta = fs::metadata(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            Ok(meta.permissions().mode() & 0o077 == 0)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            Ok(true)
+        }
+    }
+
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
         File::open(path).map(boxed)
     }
@@ -243,6 +411,10 @@ impl Env for StdEnv {
 
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {
         spawn_os_thread(name, body)
+    }
+
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
     }
 
     fn next_u64(&self) -> u64 {
