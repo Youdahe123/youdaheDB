@@ -65,7 +65,7 @@ S: WELCOME
 
 **What this server accepts.** It is stricter than the RFC:
 - **No channel binding.** The gs2 header must be exactly `n,,`, so `c=` is always `biws`. `y,,` is refused as well; that's a deliberate deviation, because a server without channel binding should accept it. An authorization identity (`a=`) and extensions (`m=`, or any attribute past the ones shown) are refused too.
-- **User names** are `[A-Za-z0-9_.-]`, 1 to 64 bytes, so they never need escaping. Passwords are printable ASCII. So no SASLprep is needed.
+- **User names** are `[A-Za-z0-9_.-]`, 1 to 64 bytes, not starting with `-`, so they never need escaping. Passwords are printable ASCII. So no SASLprep is needed.
 - **The client nonce** is 18 to 256 printable ASCII bytes without `,`. The server appends 32 of its own (24 random bytes, base64).
 - **Iterations:** one count for every user, set when the users file is created; 100,000 by default. A client should refuse a count below 4096, and above what it is willing to compute.
 

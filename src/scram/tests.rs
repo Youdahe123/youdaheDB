@@ -145,7 +145,7 @@ fn names_and_passwords() {
     for ok in ["a", "user", "A-b_c.9", &"x".repeat(64)] {
         assert!(valid_name(ok), "{ok}");
     }
-    for bad in ["", "a b", "a,b", "a=b", "ü", &"x".repeat(65)] {
+    for bad in ["", "a b", "a,b", "a=b", "ü", "-bob", "-", &"x".repeat(65)] {
         assert!(!valid_name(bad), "{bad}");
     }
     assert!(valid_password("12345678").is_ok());

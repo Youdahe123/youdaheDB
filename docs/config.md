@@ -114,7 +114,7 @@ $ youdahedb-server --users-file users --remove-user alice
 ```
 
 - **The password** is the first line of stdin. std can't turn off terminal echo, so pipe it in rather than typing it.
-- **Iterations:** the first `--add-user` creates the file. `--iterations N` sets its count then; 100,000 is the default.
+- **Iterations:** the first `--add-user` creates the file. `--iterations N` sets its count then: 4,096 to 1,000,000, with 100,000 the default. Clients run PBKDF2 at every login and must finish within the 5 s handshake.
 - **Writes** go to a private temp file, then fsync and rename, so a crash never leaves a half-written file.
 - **The server reads the file once**, at start. Restart it to pick up changes.
 - **It refuses to start** if group or others can read the file (anything other than `chmod 600`). Its verifiers plus one sniffed login are enough to impersonate a user.

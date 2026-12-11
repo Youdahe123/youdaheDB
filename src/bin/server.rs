@@ -52,6 +52,10 @@ fn edit_users(env: &EnvRef, cfg: &Config, action: UserAction, iterations: Option
         usage_fail("--add-user and --remove-user need --users-file (or server.users_file)");
     }
     let path = Path::new(&path_str);
+    // one edit at a time: another --add-user / --remove-user waits, so
+    // neither saves over the other's change
+    let _lock = UsersFile::lock_for_edit(env, path)
+        .unwrap_or_else(|e| fail_io(&format!("can't lock {path_str} for editing: {e}")));
     let existing = env.exists(path);
     let mut users = if existing {
         UsersFile::load(env, path).unwrap_or_else(|e| fail(&e.to_string()))

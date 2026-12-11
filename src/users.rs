@@ -24,11 +24,14 @@ use std::path::{Path, PathBuf};
 
 use crate::crypto::{base64_decode, base64_encode, hmac_sha256_parts, DIGEST_LEN};
 use crate::env::EnvRef;
-use crate::scram::{valid_name, valid_password, Verifier, MAX_ITERATIONS, MIN_ITERATIONS};
+use crate::scram::{valid_name, valid_password, Verifier, MIN_ITERATIONS};
 
 /// Iterations for a new file. The server never runs PBKDF2 (it holds only
 /// verifiers), so a high count costs only the client, once per login.
 pub const DEFAULT_ITERATIONS: u32 = 100_000;
+/// Most iterations a users file may set: a client must finish PBKDF2 well
+/// within the server's handshake deadline (5 s by default).
+pub const MAX_ITERATIONS: u32 = 1_000_000;
 const SALT_LEN: usize = 16;
 const MAX_FILE: u64 = 16 << 20;
 const HEADER: &str =
@@ -58,6 +61,10 @@ fn invalid(path: &Path, line: Option<usize>, msg: impl fmt::Display) -> io::Erro
     io::Error::new(io::ErrorKind::InvalidData, format!("{at}: {msg}"))
 }
 
+fn invalid_kind(kind: io::ErrorKind, path: &Path, msg: impl fmt::Display) -> io::Error {
+    io::Error::new(kind, format!("users file {}: {msg}", path.display()))
+}
+
 fn key32(s: &str) -> Option<[u8; DIGEST_LEN]> {
     base64_decode(s)?.try_into().ok()
 }
@@ -83,7 +90,8 @@ impl UsersFile {
     /// Reads and checks the file. Refuses one that group or others can
     /// read, one over 16 MiB, and any malformed line (naming it).
     pub fn load(env: &EnvRef, path: &Path) -> io::Result<UsersFile> {
-        if !env.is_private(path)? {
+        let named = |e: io::Error| invalid_kind(e.kind(), path, e);
+        if !env.is_private(path).map_err(named)? {
             return Err(invalid(
                 path,
                 None,
@@ -92,9 +100,9 @@ impl UsersFile {
             ));
         }
         let mut bytes = Vec::new();
-        env.open_read(path)?
-            .take(MAX_FILE + 1)
-            .read_to_end(&mut bytes)?;
+        env.open_read(path)
+            .and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut bytes))
+            .map_err(named)?;
         if bytes.len() as u64 > MAX_FILE {
             return Err(invalid(path, None, "larger than 16 MiB"));
         }
@@ -166,8 +174,8 @@ impl UsersFile {
                 ));
             }
             let salt = base64_decode(salt)
-                .filter(|s| s.len() >= SALT_LEN)
-                .ok_or_else(|| invalid(path, n, "salt is not base64 of at least 16 bytes"))?;
+                .filter(|s| s.len() == SALT_LEN)
+                .ok_or_else(|| invalid(path, n, "salt is not base64 of exactly 16 bytes"))?;
             if it.parse::<u32>().ok() != Some(iters) {
                 return Err(invalid(
                     path,
@@ -222,19 +230,19 @@ impl UsersFile {
     /// false. A stand-in has the same salt length and iteration count as a
     /// real one, and the same salt every time for the same name.
     pub fn lookup(&self, name: &str) -> (Verifier, bool) {
-        if let Some(v) = self.users.get(name) {
-            return (v.clone(), true);
-        }
+        // the stand-in is derived for every name, known or not, so the reply
+        // takes as long either way
         let derive = |label: &[u8]| hmac_sha256_parts(&self.secret, &[label, name.as_bytes()]);
-        (
-            Verifier {
-                salt: derive(b"salt\0")[..SALT_LEN].to_vec(),
-                iterations: self.iterations,
-                stored_key: derive(b"stored\0"),
-                server_key: derive(b"server\0"),
-            },
-            false,
-        )
+        let stand_in = Verifier {
+            salt: derive(b"salt\0")[..SALT_LEN].to_vec(),
+            iterations: self.iterations,
+            stored_key: derive(b"stored\0"),
+            server_key: derive(b"server\0"),
+        };
+        match self.users.get(name) {
+            Some(v) => (std::hint::black_box(v.clone()), std::hint::black_box(true)),
+            None => (stand_in, false),
+        }
     }
 
     /// Adds `name`, or replaces its password. Runs PBKDF2 once.
@@ -242,7 +250,7 @@ impl UsersFile {
         if !valid_name(name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "user names are [A-Za-z0-9_.-], 1 to 64 characters",
+                "user names are [A-Za-z0-9_.-], 1 to 64 characters, not starting with -",
             ));
         }
         valid_password(password).map_err(|m| io::Error::new(io::ErrorKind::InvalidInput, m))?;
@@ -274,6 +282,30 @@ impl UsersFile {
             ));
         }
         out
+    }
+
+    /// Takes the edit lock for the users file at `path` (`<path>.lock`),
+    /// waiting up to 10 s for another edit to finish. Hold it from load to
+    /// save, or two edits at once can each save over the other's change.
+    pub fn lock_for_edit(env: &EnvRef, path: &Path) -> io::Result<Box<dyn crate::env::EnvLock>> {
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let lock_path = PathBuf::from(lock_path);
+        let deadline = env.now() + std::time::Duration::from_secs(10);
+        loop {
+            match env.lock_file(&lock_path) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && env.now() < deadline => {
+                    env.sleep(std::time::Duration::from_millis(20))
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        format!("{} is held by another edit; try again", lock_path.display()),
+                    ))
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Replaces the file at `path` atomically and durably: a new private

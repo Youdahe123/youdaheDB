@@ -154,49 +154,64 @@ pub fn sha256(data: &[u8]) -> [u8; DIGEST_LEN] {
 
 /// HMAC-SHA256 over the concatenation of `parts`.
 pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> [u8; DIGEST_LEN] {
-    let mut k = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        k[..DIGEST_LEN].copy_from_slice(&sha256(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(&k.map(|b| b ^ 0x36));
-    for p in parts {
-        inner.update(p);
-    }
-    let mut outer = Sha256::new();
-    outer.update(&k.map(|b| b ^ 0x5c));
-    outer.update(&inner.finish());
-    outer.finish()
+    HmacKey::new(key).mac(parts)
 }
 
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; DIGEST_LEN] {
     hmac_sha256_parts(key, &[data])
 }
 
+/// An HMAC key with its padded blocks already hashed, so each message
+/// costs two compressions fewer: PBKDF2 runs one HMAC per iteration.
+#[derive(Clone)]
+struct HmacKey {
+    inner: Sha256,
+    outer: Sha256,
+}
+
+impl HmacKey {
+    fn new(key: &[u8]) -> HmacKey {
+        let mut k = [0u8; BLOCK];
+        if key.len() > BLOCK {
+            k[..DIGEST_LEN].copy_from_slice(&sha256(key));
+        } else {
+            k[..key.len()].copy_from_slice(key);
+        }
+        let mut inner = Sha256::new();
+        inner.update(&k.map(|b| b ^ 0x36));
+        let mut outer = Sha256::new();
+        outer.update(&k.map(|b| b ^ 0x5c));
+        HmacKey { inner, outer }
+    }
+
+    fn mac(&self, parts: &[&[u8]]) -> [u8; DIGEST_LEN] {
+        let mut inner = self.inner.clone();
+        for p in parts {
+            inner.update(p);
+        }
+        let mut outer = self.outer.clone();
+        outer.update(&inner.finish());
+        outer.finish()
+    }
+}
+
 /// PBKDF2-HMAC-SHA256 with a 32-byte output (one block): SCRAM's Hi().
 /// `iterations` of 0 is treated as 1.
 pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; DIGEST_LEN] {
-    let mut u = hmac_sha256_parts(password, &[salt, &1u32.to_be_bytes()]);
-    let mut out = u;
-    for _ in 1..iterations.max(1) {
-        u = hmac_sha256(password, &u);
-        for (o, x) in out.iter_mut().zip(u) {
-            *o ^= x;
-        }
-    }
+    let mut out = [0u8; DIGEST_LEN];
+    pbkdf2_hmac_sha256_len(password, salt, iterations, &mut out);
     out
 }
 
 /// PBKDF2-HMAC-SHA256 of any output length (block i = U1 ^ ... ^ Uc).
 pub fn pbkdf2_hmac_sha256_len(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
+    let key = HmacKey::new(password);
     for (i, chunk) in out.chunks_mut(DIGEST_LEN).enumerate() {
         let index = (i as u32 + 1).to_be_bytes();
-        let mut u = hmac_sha256_parts(password, &[salt, &index]);
+        let mut u = key.mac(&[salt, &index]);
         let mut block = u;
         for _ in 1..iterations.max(1) {
-            u = hmac_sha256(password, &u);
+            u = key.mac(&[&u]);
             for (o, x) in block.iter_mut().zip(u) {
                 *o ^= x;
             }

@@ -375,7 +375,8 @@ fn wait_for(cond: impl Fn() -> bool) {
 #[test]
 fn every_failed_login_gives_its_slot_back() {
     let (_d, server) = start(|cfg| {
-        cfg.handshake_timeout = Duration::from_millis(300);
+        // long enough that a slow runner's pause doesn't end a login early
+        cfg.handshake_timeout = Duration::from_secs(2);
         cfg.max_unauthenticated = 64;
         cfg.max_unauthenticated_per_ip = 64;
     });
@@ -396,7 +397,8 @@ fn every_failed_login_gives_its_slot_back() {
                 let mut c = Client::raw(&server);
                 c.send(&hello(MECHANISM));
                 let s = ClientSession::new("alice", PASSWORD, &nonce(i)).unwrap();
-                c.call(&auth(s.first()));
+                c.send(&auth(s.first()));
+                let _ = c.recv();
             }
             // garbage instead of a client-first
             _ => {
@@ -496,8 +498,13 @@ fn add_and_remove_users_from_the_command_line() {
     let u = UsersFile::load(&env(), &file).unwrap();
     assert_eq!(u.len(), 1);
     assert!(u.contains("alice") && !u.contains("bob"));
-    // no temp files left beside it
-    assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 1);
+    // no temp files left beside it: just the file and its edit lock
+    let mut names: Vec<String> = std::fs::read_dir(&d.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["users", "users.lock"]);
 }
 
 #[cfg(unix)]

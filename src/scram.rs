@@ -6,7 +6,7 @@
 //! - no channel binding: the gs2 header is exactly `n,,`. `y,,` (client could
 //!   bind but thinks the server can't) is refused too, a deliberate deviation;
 //!   so is an authorization identity (`a=`) and any extension (`m=`).
-//! - user names are `[A-Za-z0-9_.-]`, 1 to 64 bytes, so no saslname escaping
+//! - user names are `[A-Za-z0-9_.-]`, 1 to 64 bytes, not starting with `-`, so no saslname escaping
 //!   (`=2C`, `=3D`) and no SASLprep is needed; passwords are printable ASCII.
 //! - nonces are printable ASCII without `,`; the client's is 18 to 256 bytes.
 //!
@@ -58,10 +58,12 @@ impl Verifier {
     }
 }
 
-/// `[A-Za-z0-9_.-]{1,64}`
+/// `[A-Za-z0-9_.-]{1,64}`, not starting with `-`
 pub fn valid_name(name: &str) -> bool {
+    // a leading '-' would read as a flag on the command line
     !name.is_empty()
         && name.len() <= MAX_NAME
+        && !name.starts_with('-')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
