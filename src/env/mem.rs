@@ -726,7 +726,6 @@ mod tests {
     // QA (#71): adversarial tests against MemEnv and the engine on MemEnv
     // ---------------------------------------------------------------------
 
-
     fn qa_rng(state: &mut u64) -> u64 {
         *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = *state;

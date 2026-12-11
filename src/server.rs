@@ -898,10 +898,21 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
             Err(e) => doc_error(e),
         },
         Request::DocPatch { coll, id, patch } => {
-            match crate::docs::parse_document(&patch).and_then(|p| db.doc_patch(&coll, &id, &p)) {
-                Ok(v) => return value_response(shared, v.to_json()),
-                Err(e) => doc_error(e),
-            }
+            // reserved before the write, for the largest answer: BUSY must
+            // mean the patch didn't happen
+            let Some(mut reserved) = shared.reserve(2 * (crate::docs::MAX_DOC_LEN + 64)) else {
+                return (busy(), None);
+            };
+            return match crate::docs::parse_document(&patch)
+                .and_then(|p| db.doc_patch(&coll, &id, &p))
+            {
+                Ok(v) => {
+                    let text = v.to_json();
+                    reserved.shrink_to(2 * (text.len() + 64));
+                    (Response::Value(Some(text)), Some(reserved))
+                }
+                Err(e) => (doc_error(e), None),
+            };
         }
         Request::DocScan { coll, after, limit } => {
             let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {

@@ -504,8 +504,13 @@ impl Client {
                 Response::Rows { rows, next } => (rows, next),
                 r => return Err(unexpected(&r)),
             };
-            // names must climb, and the cursor must be the last one, or a
-            // bad server could loop us forever
+            // names must climb, and the cursor must be the last one of
+            // this page, or a bad server could loop us forever
+            if rows.is_empty() && next.is_some() {
+                return Err(Error::Protocol(
+                    "an empty collections page with a cursor".into(),
+                ));
+            }
             for (name, _) in rows {
                 if out.last().is_some_and(|l| name <= *l) {
                     return Err(Error::Protocol("collection names out of order".into()));
@@ -675,9 +680,16 @@ impl Client {
         let result = self.exchange(req, id, want, deadline);
         match &result {
             Ok(_) => self.in_flight = false,
-            // only these two leave the connection open (docs/protocol.md)
+            // only these leave the connection open (docs/protocol.md)
             Err(Error::Server { code, .. })
-                if *code == ErrorCode::BAD_REQUEST || *code == ErrorCode::ENGINE =>
+                if matches!(
+                    *code,
+                    ErrorCode::BAD_REQUEST
+                        | ErrorCode::ENGINE
+                        | ErrorCode::CONFLICT
+                        | ErrorCode::NOT_FOUND
+                        | ErrorCode::INVALID_DOCUMENT
+                ) =>
             {
                 self.in_flight = false
             }

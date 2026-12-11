@@ -1097,7 +1097,9 @@ fn json_str(s: &str) -> String {
             '\n' => o.push_str("\\n"),
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+            // controls (C1 too), bidi and invisible characters: escaped,
+            // so a --json line can't rewrite the terminal either
+            c if needs_escape(c) => {
                 let _ = write!(o, "\\u{:04x}", c as u32);
             }
             c => o.push(c),

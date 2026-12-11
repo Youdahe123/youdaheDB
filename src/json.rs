@@ -65,7 +65,7 @@ impl Ord for Number {
 
 // A number as sign, significant digits (no leading or trailing zeros) and
 // the position of its first digit: value = 0.<digits> × 10^exp. Zero has no
-// digits. Exponents saturate, so `1e99999999999999999999` still orders.
+// digits. Exact: exponents are under 10^18 and mantissas under 2^63 digits.
 struct Decimal {
     neg: bool,
     digits: Vec<u8>,
@@ -89,8 +89,9 @@ impl Decimal {
                 _ => (false, e),
             };
             let mut v: i128 = 0;
+            // under 10^18 by number_end, so this can't overflow
             for c in ed.bytes() {
-                v = (v * 10 + i128::from(c - b'0')).min(i128::MAX / 100);
+                v = v * 10 + i128::from(c - b'0');
             }
             if eneg {
                 -v
@@ -270,7 +271,7 @@ impl Parser<'_> {
                     self.i = end;
                     Ok(Value::Number(Number(lit.to_string())))
                 }
-                None => Err(self.err("malformed number")),
+                None => Err(self.err("malformed number (or an exponent of more than 18 digits)")),
             },
             Some(_) => Err(self.err("expected a value")),
         }
@@ -460,10 +461,21 @@ fn number_end(b: &[u8], mut i: usize) -> Option<usize> {
         if let Some(b'+' | b'-') = b.get(i) {
             i += 1;
         }
+        let start = i;
         i = digits(b, i)?;
+        // RFC 8259 lets an implementation bound numbers: at most 18
+        // significant exponent digits, so comparison stays exact in i128
+        let sig = b[start..i].iter().skip_while(|&&c| c == b'0').count();
+        if sig > MAX_EXP_DIGITS {
+            return None;
+        }
     }
     Some(i)
 }
+
+/// Most significant digits in a number's exponent: `1e999999999999999999`
+/// is fine, `1e1000000000000000000` is not.
+pub const MAX_EXP_DIGITS: usize = 18;
 
 impl Value {
     /// The canonical compact text: no whitespace, keys in order, minimal
