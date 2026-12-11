@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+pub(crate) mod dying;
 pub mod mem;
 pub use mem::MemEnv;
 
