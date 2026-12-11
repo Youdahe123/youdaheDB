@@ -23,7 +23,8 @@ use youdaheDB::server::{is_loopback_addr, Server};
 use youdaheDB::users::{UsersFile, DEFAULT_ITERATIONS};
 use youdaheDB::Engine;
 
-const USAGE: &str = "usage: youdahedb-server [--version] [--config FILE] [--print-config] [--dir PATH] \
+const USAGE: &str =
+    "usage: youdahedb-server [--version] [--config FILE] [--print-config] [--dir PATH] \
 [--listen IP:PORT] [--max-connections N] [--memory-budget SIZE] [--memtable-size SIZE] \
 [--compaction-rate SIZE|unlimited] [--allow-plaintext-remote] [--users-file PATH]
        youdahedb-server --users-file PATH --add-user NAME [--iterations N]   (password on stdin)
