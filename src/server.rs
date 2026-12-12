@@ -779,6 +779,45 @@ fn engine_error(e: io::Error) -> Response {
     error(WireError::new(code, e.to_string()))
 }
 
+fn index_state_json(d: &crate::docs::IndexDef) -> String {
+    use crate::docs::IndexState;
+    use crate::json::Value;
+    let (state, reason) = match &d.state {
+        IndexState::Building => ("building", None),
+        IndexState::Ready => ("ready", None),
+        IndexState::Failed(r) => ("failed", Some(r.clone())),
+        IndexState::Dropping => ("dropping", None),
+    };
+    let mut m = vec![("state".to_string(), Value::String(state.into()))];
+    if let Some(r) = reason {
+        m.push(("reason".to_string(), Value::String(r)));
+    }
+    Value::Object(m).to_json()
+}
+
+// FIND's JSON values, parsed: scalars only (the engine checks)
+fn find_cond(c: &wire::FindCond) -> Result<crate::docs::Cond, crate::docs::DocError> {
+    use crate::docs::{Cond, DocError};
+    let parse = |t: &str| {
+        crate::json::parse(t, crate::json::Limits::default())
+            .map_err(|e| DocError::Invalid(format!("find value: {e}")))
+    };
+    Ok(match c {
+        wire::FindCond::Eq(v) => Cond::Eq(parse(v)?),
+        wire::FindCond::Range { lower, upper } => {
+            let b = |x: &Option<(String, bool)>| {
+                x.as_ref()
+                    .map(|(v, inc)| parse(v).map(|v| (v, *inc)))
+                    .transpose()
+            };
+            Cond::Range {
+                lower: b(lower)?,
+                upper: b(upper)?,
+            }
+        }
+    })
+}
+
 fn doc_error(e: crate::docs::DocError) -> Response {
     use crate::docs::DocError;
     let code = match &e {
@@ -786,6 +825,7 @@ fn doc_error(e: crate::docs::DocError) -> Response {
         DocError::TooLarge(_) => ErrorCode::TOO_LARGE,
         DocError::Conflict => ErrorCode::CONFLICT,
         DocError::NotFound => ErrorCode::NOT_FOUND,
+        DocError::Building(_) => ErrorCode::INDEX_BUILDING,
         DocError::Io(e) => return engine_error(io::Error::new(e.kind(), e.to_string())),
     };
     error(WireError::new(code, e.to_string()))
@@ -922,6 +962,62 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
                 Ok((response, bytes)) => {
                     reserved.shrink_to(2 * (bytes + 64));
                     (response, Some(reserved))
+                }
+                Err(e) => (doc_error(e), None),
+            };
+        }
+        Request::CreateIndex { coll, path } => match db.create_index(&coll, &path) {
+            Ok(()) => Response::Ok,
+            Err(e) => doc_error(e),
+        },
+        Request::DropIndex { coll, path } => match db.drop_index(&coll, &path) {
+            Ok(()) => Response::Ok,
+            Err(e) => doc_error(e),
+        },
+        Request::Indexes { coll } => match db.indexes(&coll) {
+            // at most 16 indexes: a small answer
+            Ok(defs) => Response::Rows {
+                rows: defs
+                    .into_iter()
+                    .map(|d| (d.path.clone(), index_state_json(&d)))
+                    .collect(),
+                next: None,
+            },
+            Err(e) => doc_error(e),
+        },
+        Request::Find {
+            coll,
+            path,
+            cond,
+            after,
+            limit,
+        } => {
+            // the page, the row read past it and the index keys collected
+            let budget = 2 * MAX_RESPONSE_FRAME as usize + crate::docs::index::FIND_MAX_KEY_BYTES;
+            let Some(mut reserved) = shared.reserve(budget) else {
+                return (busy(), None);
+            };
+            let found = find_cond(&cond).and_then(|c| {
+                db.find(
+                    &coll,
+                    &path,
+                    &c,
+                    after.as_deref(),
+                    limit.min(MAX_SCAN_ROWS) as usize,
+                    MAX_SCAN_BYTES,
+                )
+            });
+            return match found {
+                Ok(page) => {
+                    let bytes: usize = page.rows.iter().map(|(i, t)| i.len() + t.len() + 64).sum();
+                    reserved.shrink_to(2 * bytes);
+                    (
+                        Response::Rows {
+                            rows: page.rows,
+                            next: page.next,
+                        },
+                        Some(reserved),
+                    )
                 }
                 Err(e) => (doc_error(e), None),
             };

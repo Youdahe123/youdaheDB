@@ -39,6 +39,7 @@
 
 mod pool;
 
+pub use crate::wire::FindCond;
 pub use pool::{Pool, PooledClient};
 
 use std::collections::VecDeque;
@@ -526,6 +527,87 @@ impl Client {
                     ))
                 }
             }
+        }
+    }
+
+    /// Adds an index on a field path (`age`, `address.city`) and returns at
+    /// once; existing documents are indexed in the background. Fails with
+    /// [`ErrorCode::CONFLICT`] if the index exists.
+    pub fn create_index(&mut self, coll: &str, path: &str) -> Result<()> {
+        check_doc(coll, None, None)?;
+        self.need_v2()?;
+        let req = Request::CreateIndex {
+            coll: coll.into(),
+            path: path.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// Drops an index; [`ErrorCode::NOT_FOUND`] if there is none.
+    pub fn drop_index(&mut self, coll: &str, path: &str) -> Result<()> {
+        check_doc(coll, None, None)?;
+        self.need_v2()?;
+        let req = Request::DropIndex {
+            coll: coll.into(),
+            path: path.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// A collection's indexes as (path, state JSON such as
+    /// `{"state":"ready"}`; a failed one has a `reason`).
+    pub fn indexes(&mut self, coll: &str) -> Result<Vec<(String, String)>> {
+        check_doc(coll, None, None)?;
+        self.need_v2()?;
+        let req = Request::Indexes { coll: coll.into() };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, .. } => Ok(rows),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// One page of a find: at most `limit` (id, JSON) rows whose value at
+    /// `path` meets `cond`, via a ready index. Pass [`Page::next`] as the
+    /// next `after`. [`ErrorCode::INDEX_BUILDING`] while the index fills.
+    pub fn find_page(
+        &mut self,
+        coll: &str,
+        path: &str,
+        cond: &FindCond,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Page> {
+        check_doc(coll, None, None)?;
+        if limit == 0 {
+            return Err(Error::InvalidInput("find limit must be at least 1".into()));
+        }
+        self.need_v2()?;
+        let req = Request::Find {
+            coll: coll.into(),
+            path: path.into(),
+            cond: cond.clone(),
+            after: after.map(str::to_string),
+            limit,
+        };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, next } => Ok(Page { rows, next }),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Every document whose value at `path` meets `cond`, as (id, JSON),
+    /// a page at a time. Values are JSON text: `FindCond::Eq("36".into())`,
+    /// or a range with `("\"a\"".into(), true)` bounds.
+    pub fn find(&mut self, coll: &str, path: &str, cond: FindCond) -> Find<'_> {
+        Find {
+            client: self,
+            coll: coll.to_string(),
+            path: path.to_string(),
+            cond,
+            after: None,
+            rows: VecDeque::new(),
+            done: false,
+            empty_pages: 0,
         }
     }
 
@@ -1176,6 +1258,71 @@ impl Iterator for Docs<'_> {
                         self.done = true;
                         return Some(Err(Error::Protocol(
                             "a document page's cursor doesn't follow its rows".into(),
+                        )));
+                    }
+                    self.rows.extend(p.rows);
+                    self.done = p.next.is_none();
+                    self.after = p.next;
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+/// Documents found through an index, fetched a page at a time. See
+/// [`Client::find`]. After an error the iterator ends.
+pub struct Find<'c> {
+    client: &'c mut Client,
+    coll: String,
+    path: String,
+    cond: FindCond,
+    after: Option<String>,
+    rows: VecDeque<(String, String)>,
+    done: bool,
+    // a page may be empty with a cursor (its entries all went stale), but
+    // not forever
+    empty_pages: u32,
+}
+
+impl Iterator for Find<'_> {
+    type Item = Result<(String, String)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(row) = self.rows.pop_front() {
+                return Some(Ok(row));
+            }
+            if self.done {
+                return None;
+            }
+            let page = self.client.find_page(
+                &self.coll,
+                &self.path,
+                &self.cond,
+                self.after.as_deref(),
+                MAX_SCAN_ROWS,
+            );
+            match page {
+                Ok(p) => {
+                    // the cursor must move forward, or a bad server could
+                    // loop us forever
+                    let stuck = match (&p.next, &self.after) {
+                        (Some(n), Some(a)) => n <= a,
+                        _ => false,
+                    };
+                    self.empty_pages = if p.rows.is_empty() {
+                        self.empty_pages + 1
+                    } else {
+                        0
+                    };
+                    if stuck || self.empty_pages > 10_000 {
+                        self.done = true;
+                        return Some(Err(Error::Protocol(
+                            "a find page's cursor doesn't move forward".into(),
                         )));
                     }
                     self.rows.extend(p.rows);
