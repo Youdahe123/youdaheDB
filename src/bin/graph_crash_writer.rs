@@ -1,7 +1,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 //! Random graph writes until killed, for the graph crash harness (#97).
 //!
-//! usage: graph_crash_writer <data-dir> <seed> [writers]
+//! usage: `graph_crash_writer <data-dir> <seed> [writers]`
 //!
 //! A small id space makes node removals cascade over many edges, and padded
 //! properties fill the memtable so flushes and compactions run under it.
