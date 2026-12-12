@@ -270,9 +270,12 @@ impl Engine {
                 }
             }
         };
-        self.write_system(batch).map_err(batch_error)?;
-        if let Some(f) = failing {
-            self.index_failed(coll, f);
+        match failing {
+            None => self.write_system(batch).map_err(batch_error)?,
+            // the index's state is checked and changed under the
+            // definitions lock, held through the commit, so the backfill
+            // can't mark it ready in between
+            Some(f) => self.commit_failing(coll, f, batch)?,
         }
         Ok(())
     }

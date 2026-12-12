@@ -174,7 +174,7 @@ Requests:
   - `op` 1, range: `lower: opt str`, `lower_inclusive: u8`, `upper: opt str`, `upper_inclusive: u8`. At least one bound. A one-sided range stays within its bound's type (`> 5` matches numbers only); two bounds must be the same type.
   - Values are JSON text of a scalar.
   - Pages follow the [Scanning](#scanning) rules for size. A document matching through several array elements is returned once. `next`, when present, is an opaque cursor: send it as the next `after`. A page may hold fewer rows than asked for and still carry `next`.
-  - Each document is checked against the condition as it is read, so a write racing the FIND never returns a document that doesn't match. As with SCAN, pages are not a snapshot.
+  - Each document is checked against the condition as it is read, so a write racing the FIND never returns a document that doesn't match. As with SCAN, pages are not a snapshot: a document written while a FIND pages may be returned or missed, never twice.
 
 Every write keeps index entries in the same atomic batch as its document, so after a crash an index never disagrees with its documents. A backfill interrupted by a crash or a restart resumes where it stopped.
 

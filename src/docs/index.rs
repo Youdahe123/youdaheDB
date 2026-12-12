@@ -43,6 +43,9 @@ pub const MAX_CURSOR_LEN: usize = 4_096;
 // backfill: documents per committed chunk, and their bytes
 const CHUNK_DOCS: usize = 32;
 const CHUNK_BYTES: usize = 1024 * 1024;
+// backfill: index entry bytes per committed batch (the log takes 16 MiB;
+// one document's entries are at most ~3.5 MiB)
+const CHUNK_ENTRY_BYTES: usize = 8 * 1024 * 1024;
 // drop: entries deleted per batch
 const DROP_BATCH: usize = 1_000;
 
@@ -520,6 +523,7 @@ impl Engine {
                 }
                 failing.get_or_insert(Failing {
                     gen: def.gen,
+                    path: def.path.clone(),
                     reason,
                 });
                 after.clear();
@@ -551,29 +555,52 @@ impl Engine {
             .any(|d| d.state.maintained())
     }
 
-    // After a write that failed a building index: the cache follows disk.
-    pub(super) fn index_failed(&self, coll: &str, f: Failing) {
-        self.set_state(coll, f.gen, IndexState::Failed(f.reason));
-    }
-
-    fn set_state(&self, coll: &str, gen: u64, state: IndexState) {
+    // Commits a write that fails a building index, its `failed`
+    // definition in the batch. If the index went ready meanwhile, it can't
+    // fail any more: the write is refused, like any write a ready index
+    // can't take. Disk and cache change together under the definitions lock.
+    pub(super) fn commit_failing(
+        &self,
+        coll: &str,
+        f: Failing,
+        batch: WriteBatch,
+    ) -> DocResult<()> {
         let mut defs = self.doc_locks().defs();
-        if let Some(current) = defs.get(coll) {
-            let mut next = current.to_vec();
-            if let Some(d) = next.iter_mut().find(|d| d.gen == gen) {
-                d.state = state;
+        let state = defs
+            .get(coll)
+            .and_then(|ds| ds.iter().find(|d| d.gen == f.gen))
+            .map(|d| d.state.clone());
+        match state {
+            Some(IndexState::Building) => {}
+            Some(IndexState::Ready) => {
+                return Err(DocError::Invalid(format!(
+                    "{}; the index on {:?} needs one per distinct value at its path",
+                    f.reason, f.path
+                )))
             }
-            defs.insert(coll.to_string(), Arc::new(next));
+            // failed or dropping already: the failed definition in the
+            // batch would undo that, so it goes without it
+            _ => {
+                return Err(DocError::Invalid(
+                    "the collection's indexes changed during the write; retry it".into(),
+                ))
+            }
         }
+        self.write_system(batch).map_err(super::batch_error)?;
+        set_state_locked(&mut defs, coll, f.gen, IndexState::Failed(f.reason));
+        Ok(())
     }
+}
 
+impl Engine {
     /// Documents whose value at `path` meets `cond`, in (value, id) order,
     /// via a ready index. At most `limit` rows, and no row that would take
     /// their ids and text (plus 8 bytes each) past `max_bytes`, except a
     /// first one. Each
     /// document is checked against `cond` as read, so a write racing the
     /// find never yields a non-match. A document with several matching
-    /// array elements is returned once.
+    /// array elements is returned once. Pages are not a snapshot: a
+    /// document written between pages may be returned or missed.
     pub fn find(
         &self,
         coll: &str,
@@ -586,6 +613,9 @@ impl Engine {
         check_collection(coll)?;
         let segs = check_path(path)?;
         cond.check()?;
+        if limit == 0 {
+            return Err(DocError::Invalid("find limit must be at least 1".into()));
+        }
         if after.is_some_and(|a| a.len() > MAX_CURSOR_LEN) {
             return Err(DocError::Invalid("find cursor too long".into()));
         }
@@ -639,6 +669,10 @@ impl Engine {
         let mut bytes = 0usize;
         let mut last = None;
         let mut stopped = false;
+        // a document read for an entry it isn't emitted at: its smallest
+        // matching value, so its other entries on this page skip the read.
+        // At most two reads per document per page, however many entries.
+        let mut seen: BTreeMap<&str, Option<String>> = BTreeMap::new();
         for suffix in &keys {
             if rows.len() >= limit {
                 stopped = true;
@@ -648,6 +682,12 @@ impl Engine {
                 last = Some(suffix);
                 continue;
             };
+            if let Some(m) = seen.get(id) {
+                if m.as_deref() != Some(e) {
+                    last = Some(suffix);
+                    continue;
+                }
+            }
             let Some(text) = self.get_system(&doc_key(coll, id))? else {
                 last = Some(suffix);
                 continue;
@@ -660,7 +700,8 @@ impl Engine {
                 .min_by(|a, b| json_cmp(a, b));
             match smallest.and_then(enc) {
                 Some((m, _)) if m == e => {}
-                _ => {
+                m => {
+                    seen.insert(id, m.map(|(m, _)| m));
                     last = Some(suffix);
                     continue;
                 }
@@ -791,8 +832,14 @@ impl Engine {
                 return Ok(());
             }
             let mut batch = WriteBatch::new();
+            // the batch stays well under the log's batch limit however many
+            // entries the documents have: a full one commits early, and the
+            // rest of the chunk comes round again
+            let mut done: Option<&str> = None;
+            let mut entry_bytes = 0usize;
             for (id, _) in &chunk {
                 let Some(text) = self.get_system(&doc_key(coll, id))? else {
+                    done = Some(id);
                     continue;
                 };
                 let doc = load(&text)?;
@@ -815,11 +862,18 @@ impl Engine {
                     );
                     return Ok(());
                 }
+                let bytes: usize = mine.iter().map(|k| k.len() + 16).sum();
+                if done.is_some() && entry_bytes + bytes > CHUNK_ENTRY_BYTES {
+                    break;
+                }
+                entry_bytes += bytes;
                 for k in mine {
                     batch.put(&k, "");
                 }
+                done = Some(id);
             }
-            batch.put(&ck, &last);
+            let last = done.unwrap_or(&last);
+            batch.put(&ck, last);
             self.write_system(batch)?;
             drop(held);
         }
@@ -904,8 +958,24 @@ impl Engine {
 /// A building index a write is failing.
 pub(super) struct Failing {
     gen: u64,
+    path: String,
     reason: String,
 }
 
 #[cfg(test)]
 mod tests;
+
+fn set_state_locked(
+    defs: &mut BTreeMap<String, Arc<Vec<IndexDef>>>,
+    coll: &str,
+    gen: u64,
+    state: IndexState,
+) {
+    if let Some(current) = defs.get(coll) {
+        let mut next = current.to_vec();
+        if let Some(d) = next.iter_mut().find(|d| d.gen == gen) {
+            d.state = state;
+        }
+        defs.insert(coll.to_string(), Arc::new(next));
+    }
+}
