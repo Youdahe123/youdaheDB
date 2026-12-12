@@ -79,21 +79,52 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
 
 ## First launch
 
-The first time the app opens it plays a short intro over the main view (the
-LSM levels assemble and compact into "Welcome to youdaheDB."), shows
-**Continue with Google**, then "YoudaheDB. Welcome to youdaheDB." and a
-walkthrough in the bottom panel's **Getting started** tab, with each part
-of the window it explains outlined in blue. The server starts in the
-background the whole time; its logs keep streaming, and if it fails the
-error shows over the intro.
+The first time the app opens:
 
-**Continue with Google signs nobody in yet.** Google sign-in comes with
-youdaheDB Cloud; for now the button only moves on, and says so.
+1. **Black.** The whole window is black from the first frame, before any
+   of the app shows (only the macOS window buttons are drawn by the OS).
+2. **Intro.** The youdaheDB mark, three stacked slabs, builds in with a
+   `000`–`100` counter and zooms through, ported from the website's intro
+   (same slabs and easing, 1.18 s, then 0.78 s out). A click, Enter or Esc
+   skips it.
+3. **Sign-in screen.** A centred panel on black:
+   - the mark and **youdaheDB**, and one line: "A database you run
+     yourself: JSON documents and indexes on a crash-safe storage engine."
+   - **Continue with Google**, **Continue with GitHub**, and an email and
+     password with **Sign in with email**;
+   - **Continue without an account**, the primary button: "Runs the
+     database on this computer. Nothing is sent anywhere.";
+   - the local server's state (starting, running with its address, or
+     stopped with its error and **Restart server**);
+   - links, opened in the system browser: Documentation
+     (`youdahedb.dev/docs.html`), GitHub, Protocol (`docs/protocol.md`)
+     and the write-up *Building a Distributed Database From Scratch*.
+4. **The app**, on the Local project, then the **Getting started**
+   walkthrough in the bottom panel (9 steps, Next and Back), with each part
+   of the window it explains outlined in blue.
 
-Finishing or closing the walkthrough writes `intro-seen` to the app-data
-folder. Type **Replay intro** in ⌘K to see it again, or delete that file to
-get the whole first launch back. With reduced motion turned on in the OS,
-the intro shows its text without animating.
+**The sign-in options are placeholders until youdaheDB Cloud.** There are
+no accounts yet. Google, GitHub and the email form open no provider page,
+send nothing, and keep nothing: the window never reads the email or
+password fields, it only empties them. Using any of them shows "Accounts
+come with youdaheDB Cloud. For now the app runs locally without one:
+continue without an account." Everyone gets in with **Continue without an
+account**.
+
+The server starts in the background from the first frame. If it fails, the
+sign-in screen shows the error and a restart, and so does the app's banner
+once inside.
+
+Links open through the `open_link` command (`src-tauri/src/intro.rs`),
+which takes a link's name, not an address, and opens its fixed `https://`
+address with the OS's opener (`open`, `xdg-open`, `start`).
+
+Entering the app writes `intro-seen` to the app-data folder; later launches
+go straight to the app. Type **Replay intro** in ⌘K to see the whole flow
+again, or delete that file to get it back on the next launch. With reduced
+motion turned on in the OS, the black screen goes straight to the sign-in
+screen without animating. If the window's scripts never run, the black
+screen lifts by itself after 4 s.
 
 ## Run in dev
 
