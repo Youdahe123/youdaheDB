@@ -160,7 +160,7 @@ impl Locks {
     }
 
     // every stripe, ascending: no document write is in flight while held
-    fn all_stripes(&self) -> Vec<MutexGuard<'_, ()>> {
+    pub(crate) fn all_stripes(&self) -> Vec<MutexGuard<'_, ()>> {
         (0..STRIPES).map(|i| self.stripe_at(i)).collect()
     }
 }
