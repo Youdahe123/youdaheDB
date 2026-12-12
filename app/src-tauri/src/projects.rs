@@ -157,3 +157,44 @@ impl Projects {
         format!("{}: {e}", self.path.display())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_list_login_remove() {
+        let dir = std::env::temp_dir().join(format!("ydb-projects-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let p = Projects::new(&dir);
+        assert!(p.list().unwrap().is_empty());
+
+        let a = p.save("", "10.0.0.1:7878", "ann", None).unwrap();
+        let b = p.save("staging", "10.0.0.2:7878", "", None).unwrap();
+        // the same address and user updates the project, keeping its id
+        let a2 = p.save("prod", "10.0.0.1:7878", "ann", Some("pw")).unwrap();
+        assert_eq!(a, a2);
+
+        let list = p.list().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "prod");
+        assert!(list[0].saved_password);
+        assert!(!list[1].saved_password);
+        assert_eq!(
+            p.login(&a).unwrap(),
+            ("10.0.0.1:7878".into(), "ann".into(), Some("pw".into()))
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join("projects.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        p.remove(&b).unwrap();
+        assert_eq!(p.list().unwrap().len(), 1);
+        assert!(p.login(&b).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
