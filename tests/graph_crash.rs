@@ -97,10 +97,12 @@ fn no_half_edge_survives_a_kill() {
     let mut tables = 0;
     for round in 0..8u64 {
         let run_for = Duration::from_millis(300 + now_nanos() % 500);
-        acked += kill_mid_write(&dir.0, now_nanos() ^ round, run_for);
+        let seed = now_nanos() ^ round;
+        eprintln!("round {round}: seed {seed}, killed after {run_for:?}");
+        acked += kill_mid_write(&dir.0, seed, run_for);
         // tables the writer flushed itself, before the checker's own flush
         tables = tables.max(sstable_count(&dir.0));
-        assert_sound(&dir.0, &format!("round {round}"));
+        assert_sound(&dir.0, &format!("round {round} (seed {seed})"));
     }
     // a harness that never wrote, or never reached disk tables, proves nothing
     assert!(acked > 100, "only {acked} ops acked across all rounds");

@@ -384,7 +384,7 @@ impl Engine {
         batch
             .put(&out_key(graph, src, label, dst), &text)
             .put(&in_key(graph, dst, label, src), "");
-        self.write_system(batch).map_err(|e| batch_error(e, 1))
+        Ok(self.write_system(batch)?)
     }
 
     /// Removes an edge; `false` if there was none.
@@ -406,8 +406,42 @@ impl Engine {
         }
         let mut batch = WriteBatch::new();
         batch.delete(&ok).delete(&in_key(graph, dst, label, src));
-        self.write_system(batch).map_err(|e| batch_error(e, 1))?;
+        self.write_system(batch)?;
         Ok(true)
+    }
+
+    // adds both keys of every edge out of (or into) `id` to the cascade
+    fn collect(&self, graph: &str, id: &str, out: bool, c: &mut Cascade) -> GraphResult<()> {
+        let prefix = if out {
+            out_prefix(graph, id)
+        } else {
+            in_prefix(graph, id)
+        };
+        let end = prefix_end(&prefix);
+        let scan = self.scan_range_system(Some(&prefix), Some(&end))?;
+        for row in scan.iter()? {
+            let (k, _) = row?;
+            let (e, twin) = if out {
+                let e = parse_out(graph, &k).ok_or_else(|| damaged(&k))?;
+                let t = in_key(graph, &e.dst, &e.label, &e.src);
+                (e, t)
+            } else {
+                let e = parse_in(graph, &k).ok_or_else(|| damaged(&k))?;
+                let t = out_key(graph, &e.src, &e.label, &e.dst);
+                (e, t)
+            };
+            // a self-loop shows up in both scans: count it from the first
+            if !out && e.src == e.dst {
+                continue;
+            }
+            c.edges += 1;
+            c.body += 16 + k.len() + twin.len();
+            if c.body <= crate::record::MAX_BATCH_BODY {
+                c.dead.insert(k);
+                c.dead.insert(twin);
+            }
+        }
+        Ok(())
     }
 
     /// Removes a node and every edge into or out of it, in one atomic
@@ -426,30 +460,28 @@ impl Engine {
             return Ok(false);
         }
         // Holding this node's stripe keeps its edge set still: adding or
-        // removing an edge locks both ends. Each scan is dropped before
-        // the next engine call (a scan holds the tree's read lock).
-        let outs = self.keys_in(&out_prefix(graph, id))?;
-        let ins = self.keys_in(&in_prefix(graph, id))?;
-        // a self-loop shows up in both scans; the set keeps one copy
-        let mut dead = BTreeSet::new();
-        for k in &outs {
-            let e = parse_out(graph, k).ok_or_else(|| damaged(k))?;
-            dead.insert(k.clone());
-            dead.insert(in_key(graph, &e.dst, &e.label, &e.src));
+        // removing an edge locks both ends. Each scan ends before the next
+        // engine call (a scan holds the tree's read lock). Keys stop being
+        // kept once the batch would pass the limit, so a refused hub costs
+        // a count, not its whole edge list in memory.
+        let mut c = Cascade {
+            dead: BTreeSet::new(),
+            edges: 0,
+            // the log size of the batch: each delete is 8 bytes plus its key
+            body: 8 + nk.len(),
+        };
+        self.collect(graph, id, true, &mut c)?;
+        self.collect(graph, id, false, &mut c)?;
+        if c.body > crate::record::MAX_BATCH_BODY {
+            return Err(GraphError::TooLarge(c.edges));
         }
-        for k in &ins {
-            let e = parse_in(graph, k).ok_or_else(|| damaged(k))?;
-            dead.insert(k.clone());
-            dead.insert(out_key(graph, &e.src, &e.label, &e.dst));
-        }
-        let edges = dead.len() / 2;
         let mut batch = WriteBatch::new();
-        for k in &dead {
+        for k in &c.dead {
             batch.delete(k);
         }
         batch.delete(&nk);
         self.write_system(batch)
-            .map_err(|e| batch_error(e, edges))?;
+            .map_err(|e| batch_error(e, c.edges))?;
         Ok(true)
     }
 
@@ -507,6 +539,13 @@ impl Engine {
         }
         Ok(problems)
     }
+}
+
+// a node removal being gathered
+struct Cascade {
+    dead: BTreeSet<String>,
+    edges: usize,
+    body: usize,
 }
 
 fn damaged(key: &str) -> GraphError {
