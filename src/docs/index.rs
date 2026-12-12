@@ -32,6 +32,9 @@ pub const MAX_PATH_SEGMENTS: usize = 8;
 pub const MAX_SEGMENT_LEN: usize = 64;
 /// Most index entries one find request reads.
 pub const FIND_MAX_ENTRIES: usize = 4_096;
+/// What a find counts per row on top of its id and text (the wire's row
+/// overhead).
+pub const FIND_ROW_OVERHEAD: usize = 8;
 /// Most bytes of index keys one find request reads.
 pub const FIND_MAX_KEY_BYTES: usize = 4 * 1024 * 1024;
 /// Longest `after` cursor a find accepts.
@@ -565,8 +568,9 @@ impl Engine {
     }
 
     /// Documents whose value at `path` meets `cond`, in (value, id) order,
-    /// via a ready index. At most `limit` rows, and once their ids and text
-    /// reach `max_bytes`, no more (always at least one if any match). Each
+    /// via a ready index. At most `limit` rows, and no row that would take
+    /// their ids and text (plus 8 bytes each) past `max_bytes`, except a
+    /// first one. Each
     /// document is checked against `cond` as read, so a write racing the
     /// find never yields a non-match. A document with several matching
     /// array elements is returned once.
@@ -636,15 +640,16 @@ impl Engine {
         let mut last = None;
         let mut stopped = false;
         for suffix in &keys {
-            if rows.len() >= limit || (bytes >= max_bytes && !rows.is_empty()) {
+            if rows.len() >= limit {
                 stopped = true;
                 break;
             }
-            last = Some(suffix);
             let Some((e, id)) = split_entry(suffix) else {
+                last = Some(suffix);
                 continue;
             };
             let Some(text) = self.get_system(&doc_key(coll, id))? else {
+                last = Some(suffix);
                 continue;
             };
             let doc = load(&text)?;
@@ -655,9 +660,19 @@ impl Engine {
                 .min_by(|a, b| json_cmp(a, b));
             match smallest.and_then(enc) {
                 Some((m, _)) if m == e => {}
-                _ => continue,
+                _ => {
+                    last = Some(suffix);
+                    continue;
+                }
             }
-            bytes += id.len() + text.len();
+            // like a scan page: never past the budget, except a first row
+            let size = id.len() + text.len() + FIND_ROW_OVERHEAD;
+            if !rows.is_empty() && bytes + size > max_bytes {
+                stopped = true;
+                break;
+            }
+            bytes += size;
+            last = Some(suffix);
             rows.push((id.to_string(), text));
         }
         let next = if stopped || !exhausted {

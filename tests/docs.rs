@@ -401,3 +401,158 @@ fn a_page_filled_by_one_document_still_has_a_cursor() {
     let ids: Vec<String> = c.docs("big").map(|r| r.unwrap().0).collect();
     assert_eq!(ids, ["a", "b"]);
 }
+
+// ---- indexes (#128) ----
+
+fn wait_ready(c: &mut Client, coll: &str) {
+    let t = std::time::Instant::now();
+    while c
+        .indexes(coll)
+        .unwrap()
+        .iter()
+        .any(|(_, s)| !s.contains("\"ready\""))
+    {
+        assert!(t.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn indexes_and_find_over_the_wire() {
+    use youdaheDB::client::FindCond;
+    let srv = start();
+    let mut c = Client::connect(srv.server.local_addr()).unwrap();
+    for i in 0..1500 {
+        c.insert(
+            "people",
+            &format!("p{i:04}"),
+            &format!(
+                r#"{{"age":{},"city":"{}"}}"#,
+                i % 90,
+                ["Oslo", "Lima"][i % 2]
+            ),
+        )
+        .unwrap();
+    }
+    c.create_index("people", "age").unwrap();
+    assert_eq!(
+        c.create_index("people", "age").unwrap_err().code(),
+        Some(ErrorCode::CONFLICT)
+    );
+    c.create_index("people", "city").unwrap();
+    wait_ready(&mut c, "people");
+    let ids = |c: &mut Client, path: &str, cond: FindCond| -> Vec<String> {
+        c.find("people", path, cond).map(|r| r.unwrap().0).collect()
+    };
+    assert_eq!(ids(&mut c, "age", FindCond::Eq("30".into())).len(), 17);
+    // 1500 rows: past one page
+    assert_eq!(
+        ids(
+            &mut c,
+            "city",
+            FindCond::Range {
+                lower: Some(("\"A\"".into(), true)),
+                upper: None
+            }
+        )
+        .len(),
+        1500
+    );
+    let teens = ids(
+        &mut c,
+        "age",
+        FindCond::Range {
+            lower: Some(("13".into(), true)),
+            upper: Some(("20".into(), false)),
+        },
+    );
+    assert_eq!(teens.len(), 7 * 17);
+    // a page and its cursor
+    let p = c
+        .find_page("people", "age", &FindCond::Eq("0".into()), None, 5)
+        .unwrap();
+    assert_eq!(p.rows.len(), 5);
+    let p2 = c
+        .find_page(
+            "people",
+            "age",
+            &FindCond::Eq("0".into()),
+            p.next.as_deref(),
+            100,
+        )
+        .unwrap();
+    assert_eq!(p.rows.len() + p2.rows.len(), 17);
+    assert!(p2.next.is_none());
+    // errors
+    assert_eq!(
+        c.find_page("people", "name", &FindCond::Eq("1".into()), None, 5)
+            .unwrap_err()
+            .code(),
+        Some(ErrorCode::NOT_FOUND)
+    );
+    assert_eq!(
+        c.find_page("people", "age", &FindCond::Eq("[1]".into()), None, 5)
+            .unwrap_err()
+            .code(),
+        Some(ErrorCode::INVALID_DOCUMENT)
+    );
+    assert_eq!(
+        c.create_index("people", "bad path!").unwrap_err().code(),
+        Some(ErrorCode::INVALID_DOCUMENT)
+    );
+    c.drop_index("people", "city").unwrap();
+    assert_eq!(
+        c.drop_index("people", "city").unwrap_err().code(),
+        Some(ErrorCode::NOT_FOUND)
+    );
+    let paths: Vec<String> = c
+        .indexes("people")
+        .unwrap()
+        .into_iter()
+        .filter(|(_, s)| !s.contains("dropping"))
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(paths, ["age"]);
+}
+
+#[test]
+fn malformed_index_bodies_are_refused() {
+    let srv = start();
+    let (mut s, _) = raw(srv.server.local_addr(), 2, 2);
+    let name = |n: &str| {
+        let mut b = (n.len() as u32).to_le_bytes().to_vec();
+        b.extend(n.as_bytes());
+        b
+    };
+    let find = |tail: &[u8]| {
+        let mut b = name("c");
+        b.extend(name("a"));
+        b.extend(tail);
+        b
+    };
+    for (k, body) in [
+        (kind::CREATE_INDEX, name("c")),
+        (kind::INDEXES, vec![]),
+        (kind::FIND, find(&[2])),
+        (kind::FIND, find(&[1, 0, 7])),
+        (kind::FIND, find(&[0, 1, 0, 0, 0, b'1', 0, 0, 0, 0, 0])),
+        (
+            kind::FIND,
+            find(&[0, 1, 0, 0, 0, b'1', 0, 1, 0, 0, 0, 0, 9]),
+        ),
+    ] {
+        let mut f = Vec::new();
+        f.extend(((6 + body.len()) as u32).to_le_bytes());
+        f.push(k);
+        f.push(0);
+        f.extend(9u32.to_le_bytes());
+        f.extend(&body);
+        s.write_all(&f).unwrap();
+        assert_eq!(code(&read(&mut s)), ErrorCode::BAD_REQUEST, "kind {k:#x}");
+    }
+    assert_eq!(call(&mut s, 2, &Request::Ping), Response::Pong);
+    // and refused on a version 1 session
+    let (mut s1, _) = raw(srv.server.local_addr(), 1, 1);
+    let r = call(&mut s1, 2, &Request::Indexes { coll: "c".into() });
+    assert_eq!(code(&r), ErrorCode::BAD_REQUEST);
+}

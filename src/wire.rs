@@ -65,6 +65,11 @@ pub mod kind {
     pub const DOC_DELETE: u8 = 0x15;
     pub const DOC_SCAN: u8 = 0x16;
     pub const COLLECTIONS: u8 = 0x17;
+    /// Version 2: indexes and find-by-field (#128).
+    pub const CREATE_INDEX: u8 = 0x18;
+    pub const DROP_INDEX: u8 = 0x19;
+    pub const INDEXES: u8 = 0x1A;
+    pub const FIND: u8 = 0x1B;
     /// Reserved for upgrading the connection to TLS, not yet accepted.
     pub const STARTTLS: u8 = 0x7F;
 
@@ -197,6 +202,42 @@ pub enum Request {
         after: Option<String>,
         limit: u32,
     },
+    /// Version 2. Answered with Ok once the index exists (it fills in the
+    /// background); CONFLICT if it already does.
+    CreateIndex {
+        coll: String,
+        path: String,
+    },
+    /// Version 2. Answered with Ok, or NOT_FOUND.
+    DropIndex {
+        coll: String,
+        path: String,
+    },
+    /// Version 2. Answered with Rows of (path, `{"state":..}` JSON), no `next`.
+    Indexes {
+        coll: String,
+    },
+    /// Version 2. Documents whose value at `path` meets `cond`, via a ready
+    /// index. Answered with Rows of (id, JSON); `next` to send as `after`.
+    /// INDEX_BUILDING while the index fills, NOT_FOUND with no index.
+    Find {
+        coll: String,
+        path: String,
+        cond: FindCond,
+        after: Option<String>,
+        limit: u32,
+    },
+}
+
+/// A FIND condition; values are JSON text of scalars.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FindCond {
+    Eq(String),
+    /// Bounds as (JSON, inclusive).
+    Range {
+        lower: Option<(String, bool)>,
+        upper: Option<(String, bool)>,
+    },
 }
 
 impl Request {
@@ -210,7 +251,11 @@ impl Request {
             | Request::DocPatch { .. }
             | Request::DocDelete { .. }
             | Request::DocScan { .. }
-            | Request::Collections { .. } => 2,
+            | Request::Collections { .. }
+            | Request::CreateIndex { .. }
+            | Request::DropIndex { .. }
+            | Request::Indexes { .. }
+            | Request::Find { .. } => 2,
             _ => 1,
         }
     }
@@ -415,6 +460,14 @@ impl<'a> Reader<'a> {
         }
         Ok(s)
     }
+    // an index path: bounded before anything else
+    fn path(&mut self) -> Result<String, WireError> {
+        let s = self.str("path")?;
+        if s.len() > 1024 {
+            return Err(WireError::new(ErrorCode::TOO_LARGE, "index path too long"));
+        }
+        Ok(s)
+    }
     fn json(&mut self, what: &str) -> Result<String, WireError> {
         let s = self.str(what)?;
         if s.len() > MAX_VALUE_LEN {
@@ -534,6 +587,46 @@ impl Request {
                 w.opt(after.as_deref());
                 w.u32(*limit);
             }
+            Request::CreateIndex { coll, path } | Request::DropIndex { coll, path } => {
+                let k = if matches!(self, Request::CreateIndex { .. }) {
+                    kind::CREATE_INDEX
+                } else {
+                    kind::DROP_INDEX
+                };
+                w = Writer::frame(k, id);
+                w.str(coll);
+                w.str(path);
+            }
+            Request::Indexes { coll } => {
+                w = Writer::frame(kind::INDEXES, id);
+                w.str(coll);
+            }
+            Request::Find {
+                coll,
+                path,
+                cond,
+                after,
+                limit,
+            } => {
+                w = Writer::frame(kind::FIND, id);
+                w.str(coll);
+                w.str(path);
+                match cond {
+                    FindCond::Eq(v) => {
+                        w.u8(0);
+                        w.str(v);
+                    }
+                    FindCond::Range { lower, upper } => {
+                        w.u8(1);
+                        for b in [lower, upper] {
+                            w.opt(b.as_ref().map(|(v, _)| v.as_str()));
+                            w.u8(b.as_ref().is_some_and(|(_, inc)| *inc) as u8);
+                        }
+                    }
+                }
+                w.opt(after.as_deref());
+                w.u32(*limit);
+            }
         }
         w.finish()
     }
@@ -624,6 +717,68 @@ impl Request {
                     return Err(WireError::bad("scan limit 0"));
                 }
                 Request::DocScan { coll, after, limit }
+            }
+            kind::CREATE_INDEX | kind::DROP_INDEX => {
+                let coll = r.name("collection")?;
+                let path = r.path()?;
+                if kind == kind::CREATE_INDEX {
+                    Request::CreateIndex { coll, path }
+                } else {
+                    Request::DropIndex { coll, path }
+                }
+            }
+            kind::INDEXES => Request::Indexes {
+                coll: r.name("collection")?,
+            },
+            kind::FIND => {
+                let coll = r.name("collection")?;
+                let path = r.path()?;
+                let cond = match r.u8("op")? {
+                    0 => FindCond::Eq(r.json("value")?),
+                    1 => {
+                        let mut bound = |what: &str| -> Result<Option<(String, bool)>, WireError> {
+                            let v = r.opt(what)?;
+                            if v.as_ref().is_some_and(|v| v.len() > MAX_VALUE_LEN) {
+                                return Err(WireError::new(
+                                    ErrorCode::TOO_LARGE,
+                                    format!("{what} is over the value limit"),
+                                ));
+                            }
+                            let inc = match r.u8("inclusive")? {
+                                0 => false,
+                                1 => true,
+                                b => {
+                                    return Err(WireError::bad(format!(
+                                        "inclusive byte {b}, not 0 or 1"
+                                    )))
+                                }
+                            };
+                            Ok(v.map(|v| (v, inc)))
+                        };
+                        let lower = bound("lower")?;
+                        let upper = bound("upper")?;
+                        FindCond::Range { lower, upper }
+                    }
+                    op => return Err(WireError::bad(format!("find op {op}, not 0 or 1"))),
+                };
+                let after = r.opt("after")?;
+                if after
+                    .as_ref()
+                    .is_some_and(|a| a.len() > crate::docs::index::MAX_CURSOR_LEN)
+                {
+                    return Err(WireError::new(ErrorCode::TOO_LARGE, "find cursor too long"));
+                }
+                let limit = r.u32("limit")?;
+                if limit == 0 {
+                    return Err(WireError::bad("find limit 0"));
+                }
+                Request::Find {
+                    coll,
+                    path,
+                    cond,
+                    after,
+                    limit,
+                }
             }
             kind::COLLECTIONS => {
                 let after = r.opt("after")?;

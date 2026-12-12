@@ -402,7 +402,8 @@ fn find_pages_stop_at_the_byte_budget() {
     }
     settle(&e, "c");
     let p = e.find("c", "k", &eq("1"), None, 100, 2500).unwrap();
-    assert_eq!(ids(&p), ["0", "1", "2"]);
+    // ~1 KB rows: a third would pass 2,500 bytes
+    assert_eq!(ids(&p), ["0", "1"]);
     assert!(p.next.is_some());
     let p = e.find("c", "k", &eq("1"), None, 100, 1).unwrap();
     assert_eq!(p.rows.len(), 1, "always one row");
