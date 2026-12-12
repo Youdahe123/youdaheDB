@@ -110,6 +110,8 @@ impl ErrorCode {
     /// Version 2: a bad collection name, id, document or patch; the
     /// message says which, with the byte offset for JSON.
     pub const INVALID_DOCUMENT: ErrorCode = ErrorCode(12);
+    /// Version 2: a find on an index that is still being built (#128).
+    pub const INDEX_BUILDING: ErrorCode = ErrorCode(13);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

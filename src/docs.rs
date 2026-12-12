@@ -20,7 +20,10 @@ use std::sync::{Mutex, MutexGuard};
 use crate::engine::{Engine, WriteBatch};
 
 pub mod enc;
+pub mod index;
+
 use crate::json::{self, Limits, Value};
+pub use index::{Cond, FindPage, IndexDef, IndexState};
 
 /// Lock stripes for single-document read-modify-write.
 pub const STRIPES: usize = 64;
@@ -45,8 +48,11 @@ pub enum DocError {
     TooLarge(usize),
     /// Insert of an id that already exists.
     Conflict,
-    /// Replace or patch of a document that doesn't exist.
+    /// Replace or patch of a document that doesn't exist; or a find or
+    /// drop with no such index.
     NotFound,
+    /// A find on an index still being built.
+    Building(String),
     /// The engine failed.
     Io(io::Error),
 }
@@ -66,6 +72,10 @@ impl std::fmt::Display for DocError {
             ),
             DocError::Conflict => f.write_str("a document with that id already exists"),
             DocError::NotFound => f.write_str("no document with that id"),
+            DocError::Building(p) => write!(
+                f,
+                "the index on {p:?} is still being built; try again when it's ready"
+            ),
             DocError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -86,6 +96,7 @@ pub(crate) struct Locks {
     stripes: Vec<Mutex<()>>,
     // first inserts take this too, so a collection is registered once
     registry: Mutex<()>,
+    indexes: index::Indexes,
 }
 
 impl Default for Locks {
@@ -93,6 +104,7 @@ impl Default for Locks {
         Locks {
             stripes: (0..STRIPES).map(|_| Mutex::new(())).collect(),
             registry: Mutex::new(()),
+            indexes: index::Indexes::default(),
         }
     }
 }
@@ -103,12 +115,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Locks {
     fn stripe(&self, coll: &str, id: &str) -> MutexGuard<'_, ()> {
+        self.stripe_at(self.stripe_index(coll, id))
+    }
+
+    fn stripe_index(&self, coll: &str, id: &str) -> usize {
         // FNV-1a: fixed, so it needs no randomness
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in coll.bytes().chain([0]).chain(id.bytes()) {
             h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
         }
-        lock(&self.stripes[(h % STRIPES as u64) as usize])
+        (h % STRIPES as u64) as usize
+    }
+
+    fn stripe_at(&self, i: usize) -> MutexGuard<'_, ()> {
+        lock(&self.stripes[i])
     }
 }
 
@@ -180,6 +200,17 @@ fn stored(doc: &Value) -> DocResult<String> {
     Ok(text)
 }
 
+// a batch the engine refuses (over its size limits) is the document's fault
+fn batch_error(e: io::Error) -> DocError {
+    if e.kind() == io::ErrorKind::InvalidInput {
+        DocError::Invalid(format!(
+            "the write is too large with its index entries: {e}"
+        ))
+    } else {
+        DocError::Io(e)
+    }
+}
+
 fn load(text: &str) -> DocResult<Value> {
     // stored text was written by us; failing to parse it is damage. Looser
     // than the write checks, so tightening a limit never strands a
@@ -204,25 +235,55 @@ impl Engine {
             .transpose()
     }
 
-    // Writes a document, registering its collection if this is the first
-    // one. The check outside the registry lock is safe only because
-    // registry keys are never deleted: a future drop-collection must take
-    // the registry lock and recheck.
-    fn doc_write(&self, coll: &str, id: &str, text: String) -> DocResult<()> {
+    // Writes (or with `new` None, deletes) a document and its index
+    // entries in one batch, registering its collection on a first write.
+    // The caller holds the document's stripe and passes what's stored now.
+    // The registry check outside its lock is safe only because registry
+    // keys are never deleted: a future drop-collection must take the
+    // registry lock and recheck.
+    fn doc_write(
+        &self,
+        coll: &str,
+        id: &str,
+        old: Option<&Value>,
+        new: Option<(&Value, String)>,
+    ) -> DocResult<()> {
         let mut batch = WriteBatch::new();
-        batch.put(&doc_key(coll, id), &text);
-        let ck = coll_key(coll);
-        let _registry = if self.get_system(&ck)?.is_none() {
-            let g = lock(&self.doc_locks().registry);
-            if self.get_system(&ck)?.is_none() {
-                batch.put(&ck, "{}");
+        let failing =
+            self.index_changes(coll, id, old, new.as_ref().map(|(v, _)| *v), &mut batch)?;
+        let _registry = match new {
+            None => {
+                batch.delete(&doc_key(coll, id));
+                None
             }
-            Some(g)
-        } else {
-            None
+            Some((_, text)) => {
+                batch.put(&doc_key(coll, id), &text);
+                let ck = coll_key(coll);
+                if self.get_system(&ck)?.is_none() {
+                    let g = lock(&self.doc_locks().registry);
+                    if self.get_system(&ck)?.is_none() {
+                        batch.put(&ck, "{}");
+                    }
+                    Some(g)
+                } else {
+                    None
+                }
+            }
         };
-        self.write_system(batch)?;
+        self.write_system(batch).map_err(batch_error)?;
+        if let Some(f) = failing {
+            self.index_failed(coll, f);
+        }
         Ok(())
+    }
+
+    // the stored document, read only when an index needs it
+    fn old_for_indexes(&self, coll: &str, id: &str) -> DocResult<Option<Value>> {
+        if self.has_maintained_indexes(coll) {
+            self.doc_read(coll, id)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Adds a document. [`DocError::Conflict`] if the id exists.
@@ -234,7 +295,7 @@ impl Engine {
         if self.get_system(&doc_key(coll, id))?.is_some() {
             return Err(DocError::Conflict);
         }
-        self.doc_write(coll, id, text)
+        self.doc_write(coll, id, None, Some((doc, text)))
     }
 
     /// Reads a document.
@@ -253,7 +314,8 @@ impl Engine {
         if self.get_system(&doc_key(coll, id))?.is_none() {
             return Err(DocError::NotFound);
         }
-        self.doc_write(coll, id, text)
+        let old = self.old_for_indexes(coll, id)?;
+        self.doc_write(coll, id, old.as_ref(), Some((doc, text)))
     }
 
     /// Writes a document whether or not it exists.
@@ -262,7 +324,8 @@ impl Engine {
         check_id(id)?;
         let text = stored(doc)?;
         let _g = self.doc_locks().stripe(coll, id);
-        self.doc_write(coll, id, text)
+        let old = self.old_for_indexes(coll, id)?;
+        self.doc_write(coll, id, old.as_ref(), Some((doc, text)))
     }
 
     /// Applies an RFC 7396 merge patch and returns the result. The patch
@@ -276,12 +339,13 @@ impl Engine {
             ));
         }
         let _g = self.doc_locks().stripe(coll, id);
-        let Some(mut doc) = self.doc_read(coll, id)? else {
+        let Some(old) = self.doc_read(coll, id)? else {
             return Err(DocError::NotFound);
         };
+        let mut doc = old.clone();
         doc.merge_patch(patch);
         let text = stored(&doc)?;
-        self.doc_write(coll, id, text)?;
+        self.doc_write(coll, id, Some(&old), Some((&doc, text)))?;
         Ok(doc)
     }
 
@@ -290,14 +354,16 @@ impl Engine {
     pub fn doc_delete(&self, coll: &str, id: &str) -> DocResult<bool> {
         check_collection(coll)?;
         check_id(id)?;
-        let key = doc_key(coll, id);
         let _g = self.doc_locks().stripe(coll, id);
-        if self.get_system(&key)?.is_none() {
+        let Some(text) = self.get_system(&doc_key(coll, id))? else {
             return Ok(false);
-        }
-        let mut batch = WriteBatch::new();
-        batch.delete(&key);
-        self.write_system(batch)?;
+        };
+        let old = if self.has_maintained_indexes(coll) {
+            Some(load(&text)?)
+        } else {
+            None
+        };
+        self.doc_write(coll, id, old.as_ref(), None)?;
         Ok(true)
     }
 

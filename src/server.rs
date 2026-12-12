@@ -786,6 +786,7 @@ fn doc_error(e: crate::docs::DocError) -> Response {
         DocError::TooLarge(_) => ErrorCode::TOO_LARGE,
         DocError::Conflict => ErrorCode::CONFLICT,
         DocError::NotFound => ErrorCode::NOT_FOUND,
+        DocError::Building(_) => ErrorCode::INDEX_BUILDING,
         DocError::Io(e) => return engine_error(io::Error::new(e.kind(), e.to_string())),
     };
     error(WireError::new(code, e.to_string()))

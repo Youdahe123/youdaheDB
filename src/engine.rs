@@ -33,7 +33,8 @@ pub struct Engine {
     docs: Arc<crate::docs::Locks>,
     // Shared by every clone; the last one dropped stops and joins the
     // threads. They hold `inner`, `flush_lock`, `bg` and `comp`, never this.
-    _flusher: Arc<Flusher>,
+    // `None` in the detached handle the index jobs thread (#128) holds.
+    _flusher: Option<Arc<Flusher>>,
 }
 
 /// A group is everything queued when its leader starts, up to these caps
@@ -240,6 +241,10 @@ impl Bg {
 struct Flusher {
     bg: Arc<Bg>,
     comp: Arc<Compactor>,
+    docs: Arc<crate::docs::Locks>,
+    // the index jobs thread (#128): it writes, so it stops first, while the
+    // flush thread can still make room for it
+    jobs: Mutex<Option<Box<dyn EnvThread>>>,
     // in a Mutex only so the Engine stays Sync; Drop has &mut
     thread: Mutex<Option<Box<dyn EnvThread>>>,
     compactor: Mutex<Option<Box<dyn EnvThread>>>,
@@ -261,6 +266,12 @@ impl Drop for Flusher {
         let take = |m: &mut Mutex<Option<Box<dyn EnvThread>>>| {
             m.get_mut().unwrap_or_else(|e| e.into_inner()).take()
         };
+        if let Some(jobs) = take(&mut self.jobs) {
+            self.docs.stop_jobs();
+            if jobs.join().is_err() {
+                eprintln!("the background index thread panicked");
+            }
+        }
         let (compactor, thread) = (take(&mut self.compactor), take(&mut self.thread));
         stop_worker(&self.comp.bg, compactor, "compaction");
         stop_worker(&self.bg, thread, "flush");
@@ -799,9 +810,12 @@ impl Engine {
         let comp = Arc::new(Compactor::default());
         // each thread owns clones of the shared parts; the Flusher stops and
         // joins them, so a thread that failed to start is stopped too
+        let docs: Arc<crate::docs::Locks> = Arc::default();
         let mut flusher = Flusher {
             bg: bg.clone(),
             comp: comp.clone(),
+            docs: docs.clone(),
+            jobs: Mutex::new(None),
             thread: Mutex::new(None),
             compactor: Mutex::new(None),
         };
@@ -830,15 +844,32 @@ impl Engine {
         if behind {
             comp.bg.request();
         }
-        Ok(Self {
+        let engine = Self {
             inner,
             flush_lock,
             commit: Arc::default(),
-            _flusher: Arc::new(flusher),
+            _flusher: Some(Arc::new(flusher)),
             bg,
             comp,
-            docs: Arc::default(),
-        })
+            docs,
+        };
+        engine.start_index_jobs(env)?;
+        Ok(engine)
+    }
+
+    // A handle for the index jobs thread: everything but the Flusher, so
+    // it doesn't keep the engine open; the Flusher joins it first.
+    pub(crate) fn detached(&self) -> Engine {
+        Engine {
+            _flusher: None,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn set_jobs_thread(&self, t: Box<dyn EnvThread>) {
+        if let Some(f) = &self._flusher {
+            *f.jobs.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+        }
     }
 
     pub(crate) fn doc_locks(&self) -> &crate::docs::Locks {
