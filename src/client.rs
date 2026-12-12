@@ -367,7 +367,7 @@ impl Client {
     }
 
     /// The protocol version of the open connection, 0 when not connected.
-    /// Documents need version 2.
+    /// Documents need version 2, graphs version 3.
     pub fn protocol_version(&self) -> u16 {
         if self.stream.is_some() {
             self.version

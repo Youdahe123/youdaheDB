@@ -35,7 +35,7 @@ A body with a field cut short, a string length past the end, invalid UTF-8, a pr
    - `capabilities: u32`, reserved, send 0
    - `mechanism: str`, how the client will authenticate
 2. If the mechanism is `SCRAM-SHA-256`, the client logs in with AUTH frames (see [Logging in](#logging-in)).
-3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak: `min(max_version, 2)`, if that is at least `min_version` and at least 1. The connection speaks that version until it closes. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
+3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak: `min(max_version, 3)`, if that is at least `min_version` and at least 1. The connection speaks that version until it closes. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
 4. Any request other than AUTH before a Welcome is answered `HANDSHAKE_REQUIRED`, and the server closes. Every error during the handshake closes the connection, `BAD_REQUEST` included (a bad magic, a truncated Hello, flags set).
 
 A server offers exactly one mechanism:
@@ -115,7 +115,7 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x28` | GRAPH_NODES | `graph: str`, `after: opt str`, `limit: u32` | ROWS |
 | `0x7F` | STARTTLS | reserved | – |
 
-Kinds `0x10`–`0x1B` need version 2 and kinds `0x20`–`0x28` version 3. On an older connection they are answered `BAD_REQUEST`, and the connection stays open.
+Kinds `0x10`–`0x1B` need version 2 and kinds `0x20`–`0x28` version 3. On an older connection they are answered `BAD_REQUEST`, or `TOO_LARGE` if a field is over the decode limits, and the connection stays open.
 
 Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. Upgrading: a database written before #127 that holds such keys keeps them on disk, but they can no longer be read through the key-value API. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
 
