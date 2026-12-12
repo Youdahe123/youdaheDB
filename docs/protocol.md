@@ -100,9 +100,13 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x15` | DOC_DELETE | `collection: str`, `id: str` | OK |
 | `0x16` | DOC_SCAN | `collection: str`, `after: opt str`, `limit: u32` | ROWS |
 | `0x17` | COLLECTIONS | `after: opt str`, `limit: u32` | ROWS |
+| `0x18` | CREATE_INDEX | `collection: str`, `path: str` | OK |
+| `0x19` | DROP_INDEX | `collection: str`, `path: str` | OK |
+| `0x1A` | INDEXES | `collection: str` | ROWS |
+| `0x1B` | FIND | `collection: str`, `path: str`, `op: u8`, condition, `after: opt str`, `limit: u32` | ROWS |
 | `0x7F` | STARTTLS | reserved | – |
 
-Kinds `0x10`–`0x17` need version 2; on a version 1 connection they are answered `BAD_REQUEST`, and the connection stays open.
+Kinds `0x10`–`0x1B` need version 2; on a version 1 connection they are answered `BAD_REQUEST`, and the connection stays open.
 
 Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. Upgrading: a database written before #127 that holds such keys keeps them on disk, but they can no longer be read through the key-value API. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
 
@@ -151,6 +155,29 @@ Each write is atomic and acknowledged once durable, like PUT. Writes to one docu
 
 Retrying after a dropped connection: replace, upsert and patch give the same result twice. A retried insert may answer `CONFLICT` for its own first attempt, and a retried delete `NOT_FOUND`; read the document to tell. The Rust client never resends an insert.
 
+## Indexes
+
+Version 2 indexes fields of documents ([#128](https://github.com/Youdahe123/youdaheDB/issues/128)), so FIND can answer without reading the whole collection.
+
+- **Paths** name a field by object keys joined with dots, `age` or `address.city`: up to 8 names of 1 to 64 characters from `A-Z a-z 0-9 _ -`.
+- **What is indexed:** the value at the path when it is null, a boolean, a number or a string; for an array, each such element (so `tags = "x"` matches `"tags": ["x", "y"]`). Objects, nested arrays and missing fields are not indexed; `= null` does not match a missing field.
+- **Order:** null < false < true < numbers (by value: `1`, `1.0` and `1e0` are equal) < strings (by UTF-8 bytes).
+- **Limits:** at most 16 indexes per collection, and at most 2,000 index entries per document over all its indexes. A write over that limit on a ready index is answered `INVALID_DOCUMENT`.
+
+Requests:
+
+- **CREATE_INDEX** answers OK once the index exists; documents already stored are added in the background, and writes keep it current meanwhile. `CONFLICT` if it exists.
+- **DROP_INDEX** answers OK at once; the entries are deleted in the background. `NOT_FOUND` if there is no such index.
+- **INDEXES** answers ROWS of (path, JSON) such as `{"state":"ready"}`, without `next`. States: `building`, `ready`, `failed` (with a `reason`, for example a document over the entry limit; drop it, fix the data, create it again) and `dropping`.
+- **FIND** answers ROWS of (id, JSON) for documents whose value at `path` meets the condition, in order of value and then id. It needs a ready index on the path: `NOT_FOUND` without one, `INDEX_BUILDING` while it fills, `INVALID_DOCUMENT` if it failed.
+  - `op` 0, equality: `value: str`.
+  - `op` 1, range: `lower: opt str`, `lower_inclusive: u8`, `upper: opt str`, `upper_inclusive: u8`. At least one bound. A one-sided range stays within its bound's type (`> 5` matches numbers only); two bounds must be the same type.
+  - Values are JSON text of a scalar.
+  - Pages follow the [Scanning](#scanning) rules for size. A document matching through several array elements is returned once. `next`, when present, is an opaque cursor: send it as the next `after`. A page may hold fewer rows than asked for and still carry `next`.
+  - Each document is checked against the condition as it is read, so a write racing the FIND never returns a document that doesn't match. As with SCAN, pages are not a snapshot.
+
+Every write keeps index entries in the same atomic batch as its document, so after a crash an index never disagrees with its documents. A backfill interrupted by a crash or a restart resumes where it stopped.
+
 ## Errors
 
 | code | name | server closes? | meaning |
@@ -165,8 +192,9 @@ Retrying after a dropped connection: replace, upsert and patch give the same res
 | 8 | BUSY | on connect, or a request body over the memory budget | too many connections, or out of memory budget |
 | 9 | SHUTTING_DOWN | yes | the server is stopping; sent to connections waiting between requests |
 | 10 | CONFLICT | no | version 2: DOC_INSERT of an id that exists |
-| 11 | NOT_FOUND | no | version 2: DOC_REPLACE, DOC_PATCH or DOC_DELETE of a document that doesn't exist |
-| 12 | INVALID_DOCUMENT | no | version 2: a bad collection name, id, document or patch |
+| 11 | NOT_FOUND | no | version 2: DOC_REPLACE, DOC_PATCH or DOC_DELETE of a document that doesn't exist; DROP_INDEX or FIND with no such index |
+| 12 | INVALID_DOCUMENT | no | version 2: a bad collection name, id, document, patch, index path or find condition |
+| 13 | INDEX_BUILDING | no | version 2: FIND on an index still being built; retry later |
 
 A client must treat a code it doesn't know as a generic failure: new codes can arrive without a new version.
 
