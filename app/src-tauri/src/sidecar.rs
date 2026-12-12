@@ -98,6 +98,14 @@ pub struct Connected {
     pub ping_ms: f64,
 }
 
+/// Where to reach the server the window talks to. `key` changes whenever
+/// the server or the login does, so a cached connection knows it's stale.
+pub struct Endpoint {
+    pub key: String,
+    pub addr: String,
+    pub login: Option<(String, String)>,
+}
+
 struct Paths {
     app_dir: PathBuf,
     data_dir: PathBuf,
@@ -490,6 +498,25 @@ impl Sidecar {
         }
     }
 
+    /// The total size of the files in the local data folder.
+    pub fn data_dir_bytes(&self) -> Result<u64, String> {
+        fn walk(dir: &Path) -> io::Result<u64> {
+            let mut n = 0;
+            for e in fs::read_dir(dir)? {
+                let e = e?;
+                let t = e.file_type()?;
+                if t.is_dir() {
+                    n += walk(&e.path())?;
+                } else if t.is_file() {
+                    n += e.metadata()?.len();
+                }
+            }
+            Ok(n)
+        }
+        let dir = &self.0.paths.data_dir;
+        walk(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    }
+
     pub fn restart(&self) {
         self.stop();
         self.start();
@@ -557,6 +584,27 @@ impl Sidecar {
         }
     }
 
+    /// The server the window talks to, if it can be reached now: the
+    /// local one once it runs, or the remote one picked by the user.
+    pub fn endpoint(&self) -> Option<Endpoint> {
+        let i = lock(&self.0.inner);
+        match &i.target {
+            Target::Local => match (i.phase, i.addr, &i.credential) {
+                (Phase::Running, Some(a), Some(c)) => Some(Endpoint {
+                    key: format!("local {a}"),
+                    addr: a.to_string(),
+                    login: Some((c.user.clone(), c.password.clone())),
+                }),
+                _ => None,
+            },
+            Target::Remote { addr, login } => Some(Endpoint {
+                key: format!("remote {addr} {}", login.as_ref().map_or("", |l| &l.0)),
+                addr: addr.clone(),
+                login: login.clone(),
+            }),
+        }
+    }
+
     /// Once a second: notices a server that exited on its own, and pings
     /// the server the window talks to over one logged-in connection.
     fn watch(&self) {
@@ -565,23 +613,7 @@ impl Sidecar {
             thread::sleep(Duration::from_secs(1));
             self.reap_exited();
 
-            let target = {
-                let i = lock(&self.0.inner);
-                match &i.target {
-                    Target::Local => match (i.phase, i.addr, &i.credential) {
-                        (Phase::Running, Some(a), Some(c)) => Some((
-                            format!("local {a}"),
-                            a.to_string(),
-                            Some((c.user.clone(), c.password.clone())),
-                        )),
-                        _ => None,
-                    },
-                    Target::Remote { addr, login } => {
-                        Some((format!("remote {addr}"), addr.clone(), login.clone()))
-                    }
-                }
-            };
-            let Some((key, addr, login)) = target else {
+            let Some(Endpoint { key, addr, login }) = self.endpoint() else {
                 // the local server isn't up: nothing to ping
                 conn = None;
                 lock(&self.0.inner).health = Health::default();
@@ -602,12 +634,9 @@ impl Sidecar {
                 },
             };
             let protocol = conn.as_ref().map_or(0, |(_, c)| c.protocol_version());
-            let mut i = lock(&self.0.inner);
             // the target may have changed while this ping ran
-            let same = match &i.target {
-                Target::Local => key.starts_with("local "),
-                Target::Remote { addr: a, .. } => key == format!("remote {a}"),
-            };
+            let same = self.endpoint().is_some_and(|e| e.key == key);
+            let mut i = lock(&self.0.inner);
             if same {
                 i.health = match result {
                     Ok(ms) => Health {
