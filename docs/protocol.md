@@ -1,4 +1,4 @@
-# youdaheDB wire protocol, versions 1 and 2
+# youdaheDB wire protocol, versions 1 to 3
 
 The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)) and version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)); everything else is the same in all three. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
 
@@ -172,7 +172,7 @@ Version 3 stores graphs of nodes and labelled edges. The storage format is in [g
   - Graph names and labels are `[A-Za-z0-9_-]`, 1–64 characters.
   - Node ids are 1–512 bytes of UTF-8 without NUL.
   - Properties are a JSON object, with the same limits as a document.
-  - Anything else is answered `INVALID_DOCUMENT`.
+  - Anything else is answered `INVALID_DOCUMENT`. A field over the decode limits (a name, id or cursor over 512 bytes, a label over 64, properties over 4 MiB) is answered `TOO_LARGE` before it gets that far.
 - **GRAPH_ADD_NODE** adds a node or replaces its properties. A graph exists once a node is added to it, and stays listed after its nodes are removed.
 - **GRAPH_ADD_EDGE** adds an edge or replaces its properties. Both nodes must exist; if one doesn't, the answer is `NOT_FOUND`, naming it.
 - **GRAPH_REMOVE_NODE** removes the node and every edge into or out of it, in one atomic write. If the node doesn't exist: `NOT_FOUND`. If its edges don't fit in one write (16 MiB, about 100,000 edges with short ids): `TOO_LARGE`, and nothing changes. Remove some edges first.

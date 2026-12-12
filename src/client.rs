@@ -787,7 +787,30 @@ impl Client {
         }
     }
 
-    /// Every graph's name, in order.
+    /// One page of graph names after `after`, at most `limit` (capped at
+    /// 1000), as (name, "") rows. Pass [`Page::next`] as the next `after`.
+    pub fn graphs_page(&mut self, after: Option<&str>, limit: u32) -> Result<Page> {
+        if let Some(a) = after {
+            check_graph(a, &[], None)?;
+        }
+        if limit == 0 {
+            return Err(Error::InvalidInput(
+                "graphs limit must be at least 1".into(),
+            ));
+        }
+        self.need_v3()?;
+        let req = Request::Graphs {
+            after: after.map(str::to_string),
+            limit,
+        };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, next } => Ok(Page { rows, next }),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Every graph's name, in order. It collects them all: for a server
+    /// with very many graphs, page with [`Client::graphs_page`].
     pub fn graphs(&mut self) -> Result<Vec<String>> {
         self.need_v3()?;
         let mut out: Vec<String> = Vec::new();
@@ -1585,6 +1608,9 @@ impl Iterator for Neighbours<'_> {
                         let Some((label, id)) = key.split_once('\0') else {
                             return fail(self, "a neighbours row without a NUL");
                         };
+                        if self.label.as_deref().is_some_and(|f| f != label) {
+                            return fail(self, "a neighbours row outside the label filter");
+                        }
                         self.rows.push_back(NeighbourRow {
                             label: label.to_string(),
                             id: id.to_string(),
