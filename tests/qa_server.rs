@@ -208,7 +208,7 @@ fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
 #[test]
 fn handshake_errors_echo_the_request_id_and_close() {
     let (_d, _e, server) = start(|_| {});
-    for (min, max) in [(0u16, 0u16), (2, 1), (1, 0), (2, u16::MAX)] {
+    for (min, max) in [(0u16, 0u16), (2, 1), (1, 0), (3, u16::MAX)] {
         let mut c = Client::raw(&server);
         c.s.write_all(&hello(min, max).encode(4242)).unwrap();
         let (id, r) = c.recv().unwrap();
@@ -227,7 +227,7 @@ fn handshake_errors_echo_the_request_id_and_close() {
         (
             77,
             Response::Welcome {
-                version: 1,
+                version: 2,
                 capabilities: 0
             }
         )
@@ -414,10 +414,11 @@ fn scan_edges_empty_db_reversed_range_nul_and_multibyte_keys() {
             next: None
         }
     );
+    // keys starting with NUL are reserved (#127): "\u{1}" is the first after them
     let keys = [
         "",
-        "\0",
-        "\0\0",
+        "\u{1}",
+        "\u{1}\0",
         "a",
         "a\0",
         "a\0\0",

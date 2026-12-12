@@ -1,4 +1,4 @@
-//! The wire protocol, version 1 (#19). `docs/protocol.md` is the full
+//! The wire protocol, versions 1 and 2 (#19, #127). `docs/protocol.md` is the full
 //! description; this module encodes and decodes it for the server and for
 //! clients.
 //!
@@ -18,7 +18,10 @@ use std::io::{self, Read};
 /// First bytes of a Hello body, so a stray client fails at once.
 pub const MAGIC: [u8; 4] = *b"YDB\0";
 /// The only protocol version so far.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
+/// The oldest version this side still speaks. Version 2 adds the document
+/// requests (#127); a version 1 session refuses them.
+pub const MIN_VERSION: u16 = 1;
 /// Bytes of a frame after `len` and before the body: kind, flags, id.
 pub const HEADER_LEN: usize = 6;
 /// Largest frame accepted before the handshake completes.
@@ -53,6 +56,20 @@ pub mod kind {
     pub const SCAN: u8 = 0x06;
     /// One SCRAM-SHA-256 message from the client, during the handshake (#117).
     pub const AUTH: u8 = 0x07;
+    /// Version 2: JSON documents (#127).
+    pub const DOC_INSERT: u8 = 0x10;
+    pub const DOC_GET: u8 = 0x11;
+    pub const DOC_REPLACE: u8 = 0x12;
+    pub const DOC_UPSERT: u8 = 0x13;
+    pub const DOC_PATCH: u8 = 0x14;
+    pub const DOC_DELETE: u8 = 0x15;
+    pub const DOC_SCAN: u8 = 0x16;
+    pub const COLLECTIONS: u8 = 0x17;
+    /// Version 2: indexes and find-by-field (#128).
+    pub const CREATE_INDEX: u8 = 0x18;
+    pub const DROP_INDEX: u8 = 0x19;
+    pub const INDEXES: u8 = 0x1A;
+    pub const FIND: u8 = 0x1B;
     /// Reserved for upgrading the connection to TLS, not yet accepted.
     pub const STARTTLS: u8 = 0x7F;
 
@@ -91,6 +108,15 @@ impl ErrorCode {
     pub const BUSY: ErrorCode = ErrorCode(8);
     /// The server is stopping. It closes.
     pub const SHUTTING_DOWN: ErrorCode = ErrorCode(9);
+    /// Version 2: an insert of a document id that already exists.
+    pub const CONFLICT: ErrorCode = ErrorCode(10);
+    /// Version 2: a replace, patch or delete of a document that doesn't exist.
+    pub const NOT_FOUND: ErrorCode = ErrorCode(11);
+    /// Version 2: a bad collection name, id, document or patch; the
+    /// message says which, with the byte offset for JSON.
+    pub const INVALID_DOCUMENT: ErrorCode = ErrorCode(12);
+    /// Version 2: a find on an index that is still being built (#128).
+    pub const INDEX_BUILDING: ErrorCode = ErrorCode(13);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +152,113 @@ pub enum Request {
     Auth {
         data: String,
     },
+    /// Version 2. Answered with Ok, or CONFLICT if the id exists.
+    DocInsert {
+        coll: String,
+        id: String,
+        doc: String,
+    },
+    /// Version 2. Answered with Value: the document's JSON, or none.
+    DocGet {
+        coll: String,
+        id: String,
+    },
+    /// Version 2. Answered with Ok, or NOT_FOUND.
+    DocReplace {
+        coll: String,
+        id: String,
+        doc: String,
+    },
+    /// Version 2. Answered with Ok.
+    DocUpsert {
+        coll: String,
+        id: String,
+        doc: String,
+    },
+    /// Version 2. An RFC 7396 merge patch (an object). Answered with Value:
+    /// the patched document. NOT_FOUND if it doesn't exist.
+    DocPatch {
+        coll: String,
+        id: String,
+        patch: String,
+    },
+    /// Version 2. Answered with Ok, or NOT_FOUND.
+    DocDelete {
+        coll: String,
+        id: String,
+    },
+    /// Version 2. Documents in id order after `after`, at most `limit` (capped
+    /// like Scan). Answered with Rows of (id, JSON); `next` is the last id
+    /// when there may be more, to send as the next `after`.
+    DocScan {
+        coll: String,
+        after: Option<String>,
+        limit: u32,
+    },
+    /// Version 2. Collection names after `after`, at most `limit` (capped
+    /// like Scan). Answered with Rows of (name, ""); `next` is the last name
+    /// when there may be more, to send as the next `after`.
+    Collections {
+        after: Option<String>,
+        limit: u32,
+    },
+    /// Version 2. Answered with Ok once the index exists (it fills in the
+    /// background); CONFLICT if it already does.
+    CreateIndex {
+        coll: String,
+        path: String,
+    },
+    /// Version 2. Answered with Ok, or NOT_FOUND.
+    DropIndex {
+        coll: String,
+        path: String,
+    },
+    /// Version 2. Answered with Rows of (path, `{"state":..}` JSON), no `next`.
+    Indexes {
+        coll: String,
+    },
+    /// Version 2. Documents whose value at `path` meets `cond`, via a ready
+    /// index. Answered with Rows of (id, JSON); `next` to send as `after`.
+    /// INDEX_BUILDING while the index fills, NOT_FOUND with no index.
+    Find {
+        coll: String,
+        path: String,
+        cond: FindCond,
+        after: Option<String>,
+        limit: u32,
+    },
+}
+
+/// A FIND condition; values are JSON text of scalars.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FindCond {
+    Eq(String),
+    /// Bounds as (JSON, inclusive).
+    Range {
+        lower: Option<(String, bool)>,
+        upper: Option<(String, bool)>,
+    },
+}
+
+impl Request {
+    /// The protocol version that introduced this request.
+    pub fn since(&self) -> u16 {
+        match self {
+            Request::DocInsert { .. }
+            | Request::DocGet { .. }
+            | Request::DocReplace { .. }
+            | Request::DocUpsert { .. }
+            | Request::DocPatch { .. }
+            | Request::DocDelete { .. }
+            | Request::DocScan { .. }
+            | Request::Collections { .. }
+            | Request::CreateIndex { .. }
+            | Request::DropIndex { .. }
+            | Request::Indexes { .. }
+            | Request::Find { .. } => 2,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,6 +449,38 @@ impl<'a> Reader<'a> {
         }
         Ok(key)
     }
+    // a collection name or document id: bounded before anything else
+    fn name(&mut self, what: &str) -> Result<String, WireError> {
+        let s = self.str(what)?;
+        if s.len() > crate::docs::MAX_ID_LEN {
+            return Err(WireError::new(
+                ErrorCode::TOO_LARGE,
+                format!("{what} of {} bytes is over the limit", s.len()),
+            ));
+        }
+        Ok(s)
+    }
+    // an index path: bounded before anything else
+    fn path(&mut self) -> Result<String, WireError> {
+        let s = self.str("path")?;
+        if s.len() > 1024 {
+            return Err(WireError::new(ErrorCode::TOO_LARGE, "index path too long"));
+        }
+        Ok(s)
+    }
+    fn json(&mut self, what: &str) -> Result<String, WireError> {
+        let s = self.str(what)?;
+        if s.len() > MAX_VALUE_LEN {
+            return Err(WireError::new(
+                ErrorCode::TOO_LARGE,
+                format!(
+                    "{what} of {} bytes is over the limit of {MAX_VALUE_LEN}",
+                    s.len()
+                ),
+            ));
+        }
+        Ok(s)
+    }
     fn end(self) -> Result<(), WireError> {
         if self.0.is_empty() {
             Ok(())
@@ -370,6 +535,98 @@ impl Request {
                 w = Writer::frame(kind::AUTH, id);
                 w.str(data);
             }
+            Request::DocInsert {
+                coll,
+                id: doc_id,
+                doc,
+            }
+            | Request::DocReplace {
+                coll,
+                id: doc_id,
+                doc,
+            }
+            | Request::DocUpsert {
+                coll,
+                id: doc_id,
+                doc,
+            }
+            | Request::DocPatch {
+                coll,
+                id: doc_id,
+                patch: doc,
+            } => {
+                let k = match self {
+                    Request::DocInsert { .. } => kind::DOC_INSERT,
+                    Request::DocReplace { .. } => kind::DOC_REPLACE,
+                    Request::DocUpsert { .. } => kind::DOC_UPSERT,
+                    _ => kind::DOC_PATCH,
+                };
+                w = Writer::frame(k, id);
+                w.str(coll);
+                w.str(doc_id);
+                w.str(doc);
+            }
+            Request::DocGet { coll, id: doc_id } | Request::DocDelete { coll, id: doc_id } => {
+                let k = if matches!(self, Request::DocGet { .. }) {
+                    kind::DOC_GET
+                } else {
+                    kind::DOC_DELETE
+                };
+                w = Writer::frame(k, id);
+                w.str(coll);
+                w.str(doc_id);
+            }
+            Request::DocScan { coll, after, limit } => {
+                w = Writer::frame(kind::DOC_SCAN, id);
+                w.str(coll);
+                w.opt(after.as_deref());
+                w.u32(*limit);
+            }
+            Request::Collections { after, limit } => {
+                w = Writer::frame(kind::COLLECTIONS, id);
+                w.opt(after.as_deref());
+                w.u32(*limit);
+            }
+            Request::CreateIndex { coll, path } | Request::DropIndex { coll, path } => {
+                let k = if matches!(self, Request::CreateIndex { .. }) {
+                    kind::CREATE_INDEX
+                } else {
+                    kind::DROP_INDEX
+                };
+                w = Writer::frame(k, id);
+                w.str(coll);
+                w.str(path);
+            }
+            Request::Indexes { coll } => {
+                w = Writer::frame(kind::INDEXES, id);
+                w.str(coll);
+            }
+            Request::Find {
+                coll,
+                path,
+                cond,
+                after,
+                limit,
+            } => {
+                w = Writer::frame(kind::FIND, id);
+                w.str(coll);
+                w.str(path);
+                match cond {
+                    FindCond::Eq(v) => {
+                        w.u8(0);
+                        w.str(v);
+                    }
+                    FindCond::Range { lower, upper } => {
+                        w.u8(1);
+                        for b in [lower, upper] {
+                            w.opt(b.as_ref().map(|(v, _)| v.as_str()));
+                            w.u8(b.as_ref().is_some_and(|(_, inc)| *inc) as u8);
+                        }
+                    }
+                }
+                w.opt(after.as_deref());
+                w.u32(*limit);
+            }
         }
         w.finish()
     }
@@ -419,6 +676,127 @@ impl Request {
             kind::AUTH => Request::Auth {
                 data: r.str("data")?,
             },
+            kind::DOC_INSERT | kind::DOC_REPLACE | kind::DOC_UPSERT | kind::DOC_PATCH => {
+                let coll = r.name("collection")?;
+                let id = r.name("id")?;
+                let doc = r.json("document")?;
+                match kind {
+                    kind::DOC_INSERT => Request::DocInsert { coll, id, doc },
+                    kind::DOC_REPLACE => Request::DocReplace { coll, id, doc },
+                    kind::DOC_UPSERT => Request::DocUpsert { coll, id, doc },
+                    _ => Request::DocPatch {
+                        coll,
+                        id,
+                        patch: doc,
+                    },
+                }
+            }
+            kind::DOC_GET | kind::DOC_DELETE => {
+                let coll = r.name("collection")?;
+                let id = r.name("id")?;
+                if kind == kind::DOC_GET {
+                    Request::DocGet { coll, id }
+                } else {
+                    Request::DocDelete { coll, id }
+                }
+            }
+            kind::DOC_SCAN => {
+                let coll = r.name("collection")?;
+                let after = r.opt("after")?;
+                if after
+                    .as_ref()
+                    .is_some_and(|a| a.len() > crate::docs::MAX_ID_LEN)
+                {
+                    return Err(WireError::new(
+                        ErrorCode::TOO_LARGE,
+                        "after is over the id limit",
+                    ));
+                }
+                let limit = r.u32("limit")?;
+                if limit == 0 {
+                    return Err(WireError::bad("scan limit 0"));
+                }
+                Request::DocScan { coll, after, limit }
+            }
+            kind::CREATE_INDEX | kind::DROP_INDEX => {
+                let coll = r.name("collection")?;
+                let path = r.path()?;
+                if kind == kind::CREATE_INDEX {
+                    Request::CreateIndex { coll, path }
+                } else {
+                    Request::DropIndex { coll, path }
+                }
+            }
+            kind::INDEXES => Request::Indexes {
+                coll: r.name("collection")?,
+            },
+            kind::FIND => {
+                let coll = r.name("collection")?;
+                let path = r.path()?;
+                let cond = match r.u8("op")? {
+                    0 => FindCond::Eq(r.json("value")?),
+                    1 => {
+                        let mut bound = |what: &str| -> Result<Option<(String, bool)>, WireError> {
+                            let v = r.opt(what)?;
+                            if v.as_ref().is_some_and(|v| v.len() > MAX_VALUE_LEN) {
+                                return Err(WireError::new(
+                                    ErrorCode::TOO_LARGE,
+                                    format!("{what} is over the value limit"),
+                                ));
+                            }
+                            let inc = match r.u8("inclusive")? {
+                                0 => false,
+                                1 => true,
+                                b => {
+                                    return Err(WireError::bad(format!(
+                                        "inclusive byte {b}, not 0 or 1"
+                                    )))
+                                }
+                            };
+                            Ok(v.map(|v| (v, inc)))
+                        };
+                        let lower = bound("lower")?;
+                        let upper = bound("upper")?;
+                        FindCond::Range { lower, upper }
+                    }
+                    op => return Err(WireError::bad(format!("find op {op}, not 0 or 1"))),
+                };
+                let after = r.opt("after")?;
+                if after
+                    .as_ref()
+                    .is_some_and(|a| a.len() > crate::docs::index::MAX_CURSOR_LEN)
+                {
+                    return Err(WireError::new(ErrorCode::TOO_LARGE, "find cursor too long"));
+                }
+                let limit = r.u32("limit")?;
+                if limit == 0 {
+                    return Err(WireError::bad("find limit 0"));
+                }
+                Request::Find {
+                    coll,
+                    path,
+                    cond,
+                    after,
+                    limit,
+                }
+            }
+            kind::COLLECTIONS => {
+                let after = r.opt("after")?;
+                if after
+                    .as_ref()
+                    .is_some_and(|a| a.len() > crate::docs::MAX_COLLECTION_LEN)
+                {
+                    return Err(WireError::new(
+                        ErrorCode::TOO_LARGE,
+                        "after is over the collection name limit",
+                    ));
+                }
+                let limit = r.u32("limit")?;
+                if limit == 0 {
+                    return Err(WireError::bad("collections limit 0"));
+                }
+                Request::Collections { after, limit }
+            }
             other => return Err(WireError::bad(format!("unknown request kind {other:#04x}"))),
         };
         r.end()?;

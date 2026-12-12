@@ -431,12 +431,12 @@ fn add_user(file: &str, name: &str, password: &str, extra: &[&str]) -> std::proc
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
+    // a refused command may exit before reading stdin: a broken pipe is fine
+    let _ = child
         .stdin
         .take()
         .unwrap()
-        .write_all(format!("{password}\n").as_bytes())
-        .unwrap();
+        .write_all(format!("{password}\n").as_bytes());
     child.wait_with_output().unwrap()
 }
 

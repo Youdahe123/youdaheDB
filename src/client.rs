@@ -39,6 +39,7 @@
 
 mod pool;
 
+pub use crate::wire::FindCond;
 pub use pool::{Pool, PooledClient};
 
 use std::collections::VecDeque;
@@ -54,7 +55,7 @@ use crate::env::{std_env, EnvRef, EnvStream};
 use crate::scram::{AuthError, ClientSession, MECHANISM, MIN_ITERATIONS};
 use crate::wire::{
     self, kind, ErrorCode, Request, Response, MAX_KEY_LEN, MAX_RESPONSE_FRAME, MAX_SCAN_ROWS,
-    MAX_VALUE_LEN, VERSION,
+    MAX_VALUE_LEN, MIN_VERSION, VERSION,
 };
 
 /// What went wrong.
@@ -326,6 +327,8 @@ pub struct Client {
     // set from writing a request until its whole answer is read: a client
     // dropped (or panicking) in between holds a stream mid-answer
     in_flight: bool,
+    // the protocol version of the current connection
+    version: u16,
 }
 
 impl fmt::Debug for Client {
@@ -359,7 +362,266 @@ impl Client {
             stream: None,
             next_id: 1,
             in_flight: false,
+            version: 0,
         }
+    }
+
+    /// The protocol version of the open connection, 0 when not connected.
+    /// Documents need version 2.
+    pub fn protocol_version(&self) -> u16 {
+        if self.stream.is_some() {
+            self.version
+        } else {
+            0
+        }
+    }
+
+    /// Adds a JSON document (an object) to a collection; the server answers
+    /// once it's durable. Fails with [`ErrorCode::CONFLICT`] if the id
+    /// exists. Unlike the other calls, an insert is never sent twice: after a
+    /// network error it may or may not have happened, so read it back.
+    pub fn insert(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
+        check_doc(coll, Some(id), Some(json))?;
+        self.need_v2()?;
+        let req = Request::DocInsert {
+            coll: coll.into(),
+            id: id.into(),
+            doc: json.into(),
+        };
+        self.call_once(&req, kind::OK).map(|_| ())
+    }
+
+    /// A document's JSON, or `None`.
+    pub fn get_doc(&mut self, coll: &str, id: &str) -> Result<Option<String>> {
+        check_doc(coll, Some(id), None)?;
+        self.need_v2()?;
+        let req = Request::DocGet {
+            coll: coll.into(),
+            id: id.into(),
+        };
+        match self.call(&req, kind::VALUE)? {
+            Response::Value(v) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Replaces a document; [`ErrorCode::NOT_FOUND`] if it doesn't exist.
+    pub fn replace(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
+        check_doc(coll, Some(id), Some(json))?;
+        self.need_v2()?;
+        let req = Request::DocReplace {
+            coll: coll.into(),
+            id: id.into(),
+            doc: json.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// Writes a document whether or not it exists.
+    pub fn upsert(&mut self, coll: &str, id: &str, json: &str) -> Result<()> {
+        check_doc(coll, Some(id), Some(json))?;
+        self.need_v2()?;
+        let req = Request::DocUpsert {
+            coll: coll.into(),
+            id: id.into(),
+            doc: json.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// Applies an RFC 7396 merge patch (a JSON object) and returns the
+    /// patched document. A merge patch applied twice gives the same result,
+    /// so a retry is safe.
+    pub fn patch(&mut self, coll: &str, id: &str, patch: &str) -> Result<String> {
+        check_doc(coll, Some(id), Some(patch))?;
+        self.need_v2()?;
+        let req = Request::DocPatch {
+            coll: coll.into(),
+            id: id.into(),
+            patch: patch.into(),
+        };
+        match self.call(&req, kind::VALUE)? {
+            Response::Value(Some(v)) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Deletes a document; `false` if it didn't exist. After a retry,
+    /// `false` can also mean the first attempt deleted it.
+    pub fn delete_doc(&mut self, coll: &str, id: &str) -> Result<bool> {
+        check_doc(coll, Some(id), None)?;
+        self.need_v2()?;
+        let req = Request::DocDelete {
+            coll: coll.into(),
+            id: id.into(),
+        };
+        match self.call(&req, kind::OK) {
+            Ok(_) => Ok(true),
+            Err(Error::Server { code, .. }) if code == ErrorCode::NOT_FOUND => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// One page of at most `limit` documents (capped at 1000) after the id
+    /// `after`, as (id, JSON) rows. Pass [`Page::next`] as the next `after`.
+    pub fn doc_page(&mut self, coll: &str, after: Option<&str>, limit: u32) -> Result<Page> {
+        check_doc(coll, after, None)?;
+        self.need_v2()?;
+        if limit == 0 {
+            return Err(Error::InvalidInput("scan limit must be at least 1".into()));
+        }
+        let req = Request::DocScan {
+            coll: coll.into(),
+            after: after.map(str::to_string),
+            limit,
+        };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, next } => Ok(Page { rows, next }),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Every document in a collection, in id order, a page at a time.
+    pub fn docs(&mut self, coll: &str) -> Docs<'_> {
+        Docs {
+            client: self,
+            coll: coll.to_string(),
+            after: None,
+            rows: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// Every collection that has had a document, in name order.
+    pub fn collections(&mut self) -> Result<Vec<String>> {
+        self.need_v2()?;
+        let mut out: Vec<String> = Vec::new();
+        loop {
+            let req = Request::Collections {
+                after: out.last().cloned(),
+                limit: MAX_SCAN_ROWS,
+            };
+            let (rows, next) = match self.call(&req, kind::ROWS)? {
+                Response::Rows { rows, next } => (rows, next),
+                r => return Err(unexpected(&r)),
+            };
+            // names must climb, and the cursor must be the last one of
+            // this page, or a bad server could loop us forever
+            if rows.is_empty() && next.is_some() {
+                return Err(Error::Protocol(
+                    "an empty collections page with a cursor".into(),
+                ));
+            }
+            for (name, _) in rows {
+                if out.last().is_some_and(|l| name <= *l) {
+                    return Err(Error::Protocol("collection names out of order".into()));
+                }
+                out.push(name);
+            }
+            match next {
+                None => return Ok(out),
+                Some(n) if Some(&n) == out.last() => {}
+                Some(_) => {
+                    return Err(Error::Protocol(
+                        "a collections page's cursor doesn't follow its rows".into(),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Adds an index on a field path (`age`, `address.city`) and returns at
+    /// once; existing documents are indexed in the background. Fails with
+    /// [`ErrorCode::CONFLICT`] if the index exists.
+    pub fn create_index(&mut self, coll: &str, path: &str) -> Result<()> {
+        check_doc(coll, None, None)?;
+        self.need_v2()?;
+        let req = Request::CreateIndex {
+            coll: coll.into(),
+            path: path.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// Drops an index; [`ErrorCode::NOT_FOUND`] if there is none.
+    pub fn drop_index(&mut self, coll: &str, path: &str) -> Result<()> {
+        check_doc(coll, None, None)?;
+        self.need_v2()?;
+        let req = Request::DropIndex {
+            coll: coll.into(),
+            path: path.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// A collection's indexes as (path, state JSON such as
+    /// `{"state":"ready"}`; a failed one has a `reason`).
+    pub fn indexes(&mut self, coll: &str) -> Result<Vec<(String, String)>> {
+        check_doc(coll, None, None)?;
+        self.need_v2()?;
+        let req = Request::Indexes { coll: coll.into() };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, .. } => Ok(rows),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// One page of a find: at most `limit` (id, JSON) rows whose value at
+    /// `path` meets `cond`, via a ready index. Pass [`Page::next`] as the
+    /// next `after`. [`ErrorCode::INDEX_BUILDING`] while the index fills.
+    pub fn find_page(
+        &mut self,
+        coll: &str,
+        path: &str,
+        cond: &FindCond,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Page> {
+        check_doc(coll, None, None)?;
+        if limit == 0 {
+            return Err(Error::InvalidInput("find limit must be at least 1".into()));
+        }
+        self.need_v2()?;
+        let req = Request::Find {
+            coll: coll.into(),
+            path: path.into(),
+            cond: cond.clone(),
+            after: after.map(str::to_string),
+            limit,
+        };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, next } => Ok(Page { rows, next }),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Every document whose value at `path` meets `cond`, as (id, JSON),
+    /// a page at a time. Values are JSON text: `FindCond::Eq("36".into())`,
+    /// or a range with `("\"a\"".into(), true)` bounds.
+    pub fn find(&mut self, coll: &str, path: &str, cond: FindCond) -> Find<'_> {
+        Find {
+            client: self,
+            coll: coll.to_string(),
+            path: path.to_string(),
+            cond,
+            after: None,
+            rows: VecDeque::new(),
+            done: false,
+            empty_pages: 0,
+        }
+    }
+
+    // documents need protocol version 2: say so, rather than send a
+    // request a version 1 server calls unknown
+    fn need_v2(&mut self) -> Result<()> {
+        self.with_retry(|c| c.ensure_connected())?;
+        if self.version < 2 {
+            return Err(Error::Protocol(format!(
+                "the server speaks protocol version {}; documents need version 2",
+                self.version
+            )));
+        }
+        Ok(())
     }
 
     /// Whether this client holds an open connection with no answer pending.
@@ -430,6 +692,7 @@ impl Client {
             end,
             rows: VecDeque::new(),
             done: false,
+            page_size: MAX_SCAN_ROWS,
         }
     }
 
@@ -494,14 +757,21 @@ impl Client {
     fn call_once(&mut self, req: &Request, want: u8) -> Result<Response> {
         self.ensure_connected()?;
         let id = self.take_id();
-        let deadline = self.opts.env.now() + self.opts.io_timeout;
+        let deadline = later(self.opts.env.now(), self.opts.io_timeout);
         self.in_flight = true;
         let result = self.exchange(req, id, want, deadline);
         match &result {
             Ok(_) => self.in_flight = false,
-            // only these two leave the connection open (docs/protocol.md)
+            // only these leave the connection open (docs/protocol.md)
             Err(Error::Server { code, .. })
-                if *code == ErrorCode::BAD_REQUEST || *code == ErrorCode::ENGINE =>
+                if matches!(
+                    *code,
+                    ErrorCode::BAD_REQUEST
+                        | ErrorCode::ENGINE
+                        | ErrorCode::CONFLICT
+                        | ErrorCode::NOT_FOUND
+                        | ErrorCode::INVALID_DOCUMENT
+                ) =>
             {
                 self.in_flight = false
             }
@@ -560,7 +830,7 @@ impl Client {
                 Ok(s) => {
                     self.stream = Some(s);
                     self.next_id = 1;
-                    let deadline = self.opts.env.now() + self.opts.io_timeout;
+                    let deadline = later(self.opts.env.now(), self.opts.io_timeout);
                     match self.handshake(deadline) {
                         Ok(()) => return Ok(()),
                         Err(e) => {
@@ -592,7 +862,7 @@ impl Client {
         let (min_iterations, max_iterations) = (self.opts.min_iterations, self.opts.max_iterations);
         let hello_id = self.take_id();
         let hello = Request::Hello {
-            min_version: VERSION,
+            min_version: MIN_VERSION,
             max_version: VERSION,
             capabilities: 0,
             mechanism: if login.is_some() { MECHANISM } else { "NONE" }.to_string(),
@@ -636,11 +906,12 @@ impl Client {
         }
         match read_response(&mut t)? {
             (id, Response::Welcome { version, .. }) if id == hello_id => {
-                if version != VERSION {
+                if !(MIN_VERSION..=VERSION).contains(&version) {
                     return Err(Error::Protocol(format!(
-                        "server picked version {version}; we offered only {VERSION}"
+                        "server picked version {version}; we offered {MIN_VERSION} to {VERSION}"
                     )));
                 }
+                self.version = version;
                 Ok(())
             }
             (id, Response::Error { code, message }) if id == hello_id || id == 0 => {
@@ -701,12 +972,41 @@ fn read_response(t: &mut Timed<'_>) -> Result<(u32, Response)> {
     Ok((f.id, r))
 }
 
+// a deadline `d` from `now`; a huge timeout means no deadline, not a panic
+pub(crate) fn later(now: Duration, d: Duration) -> Duration {
+    now.checked_add(d).unwrap_or(Duration::MAX)
+}
+
 fn resolve(addr: impl ToSocketAddrs) -> Result<Vec<SocketAddr>> {
-    let addrs: Vec<SocketAddr> = addr.to_socket_addrs().map_err(Error::Network)?.collect();
+    let addrs: Vec<SocketAddr> = addr
+        .to_socket_addrs()
+        .map_err(|e| match e.kind() {
+            // not an address at all: retrying won't fix a typo
+            io::ErrorKind::InvalidInput => Error::InvalidInput(format!("bad address: {e}")),
+            _ => Error::Network(e),
+        })?
+        .collect();
     if addrs.is_empty() {
         return Err(Error::InvalidInput("address resolved to nothing".into()));
     }
     Ok(addrs)
+}
+
+// the server's rules, checked before anything is sent
+fn check_doc(coll: &str, id: Option<&str>, json: Option<&str>) -> Result<()> {
+    crate::docs::check_collection(coll).map_err(|e| Error::InvalidInput(e.to_string()))?;
+    if let Some(id) = id {
+        crate::docs::check_id(id).map_err(|e| Error::InvalidInput(e.to_string()))?;
+    }
+    if let Some(j) = json {
+        if j.len() > MAX_VALUE_LEN {
+            return Err(Error::InvalidInput(format!(
+                "the document is {} bytes; the limit is {MAX_VALUE_LEN}",
+                j.len()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_key(key: &str) -> Result<()> {
@@ -837,7 +1137,7 @@ impl ScanRange for RangeFull {
 // A page must move forward: rows in order from `start`, and a cursor past
 // the last of them. Otherwise a broken or hostile server could keep the
 // iterator going forever, or repeat rows.
-fn check_progress(start: Option<&str>, p: &Page) -> Result<()> {
+fn check_progress(start: Option<&str>, end: Option<&str>, p: &Page) -> Result<()> {
     let mut prev = start;
     for (i, (k, _)) in p.rows.iter().enumerate() {
         let ok = match prev {
@@ -847,6 +1147,9 @@ fn check_progress(start: Option<&str>, p: &Page) -> Result<()> {
         };
         if !ok {
             return Err(Error::Protocol("scan rows out of order".into()));
+        }
+        if end.is_some_and(|e| k.as_str() >= e) {
+            return Err(Error::Protocol("scan row past the end of the range".into()));
         }
         prev = Some(k);
     }
@@ -870,6 +1173,16 @@ pub struct Scan<'c> {
     end: Option<String>,
     rows: VecDeque<(String, String)>,
     done: bool,
+    page_size: u32,
+}
+
+impl Scan<'_> {
+    /// Rows to ask for per round trip (1000, the server's cap). Smaller
+    /// when only the first few rows are wanted.
+    pub fn page_size(mut self, rows: u32) -> Self {
+        self.page_size = rows.clamp(1, MAX_SCAN_ROWS);
+        self
+    }
 }
 
 impl Iterator for Scan<'_> {
@@ -885,16 +1198,136 @@ impl Iterator for Scan<'_> {
             }
             let page =
                 self.client
-                    .scan_page(self.next.as_deref(), self.end.as_deref(), MAX_SCAN_ROWS);
+                    .scan_page(self.next.as_deref(), self.end.as_deref(), self.page_size);
             match page {
                 Ok(p) => {
-                    if let Err(e) = check_progress(self.next.as_deref(), &p) {
+                    if let Err(e) = check_progress(self.next.as_deref(), self.end.as_deref(), &p) {
                         self.done = true;
                         return Some(Err(e));
                     }
                     self.rows.extend(p.rows);
                     self.done = p.next.is_none();
                     self.next = p.next;
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+/// Documents of a collection as (id, JSON), fetched a page at a time. See
+/// [`Client::docs`]. After an error the iterator ends.
+pub struct Docs<'c> {
+    client: &'c mut Client,
+    coll: String,
+    after: Option<String>,
+    rows: VecDeque<(String, String)>,
+    done: bool,
+}
+
+impl Iterator for Docs<'_> {
+    type Item = Result<(String, String)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(row) = self.rows.pop_front() {
+                return Some(Ok(row));
+            }
+            if self.done {
+                return None;
+            }
+            match self
+                .client
+                .doc_page(&self.coll, self.after.as_deref(), MAX_SCAN_ROWS)
+            {
+                Ok(p) => {
+                    // ids must climb past the cursor, or a bad server could
+                    // loop us forever
+                    let mut last = self.after.clone();
+                    for (id, _) in &p.rows {
+                        if last.as_deref().is_some_and(|l| id.as_str() <= l) {
+                            self.done = true;
+                            return Some(Err(Error::Protocol("document ids out of order".into())));
+                        }
+                        last = Some(id.clone());
+                    }
+                    if p.next.is_some() && (p.rows.is_empty() || p.next != last) {
+                        self.done = true;
+                        return Some(Err(Error::Protocol(
+                            "a document page's cursor doesn't follow its rows".into(),
+                        )));
+                    }
+                    self.rows.extend(p.rows);
+                    self.done = p.next.is_none();
+                    self.after = p.next;
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+/// Documents found through an index, fetched a page at a time. See
+/// [`Client::find`]. After an error the iterator ends.
+pub struct Find<'c> {
+    client: &'c mut Client,
+    coll: String,
+    path: String,
+    cond: FindCond,
+    after: Option<String>,
+    rows: VecDeque<(String, String)>,
+    done: bool,
+    // a page may be empty with a cursor (its entries all went stale), but
+    // not forever
+    empty_pages: u32,
+}
+
+impl Iterator for Find<'_> {
+    type Item = Result<(String, String)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(row) = self.rows.pop_front() {
+                return Some(Ok(row));
+            }
+            if self.done {
+                return None;
+            }
+            let page = self.client.find_page(
+                &self.coll,
+                &self.path,
+                &self.cond,
+                self.after.as_deref(),
+                MAX_SCAN_ROWS,
+            );
+            match page {
+                Ok(p) => {
+                    // the cursor must move forward, or a bad server could
+                    // loop us forever
+                    let stuck = match (&p.next, &self.after) {
+                        (Some(n), Some(a)) => n <= a,
+                        _ => false,
+                    };
+                    self.empty_pages = if p.rows.is_empty() {
+                        self.empty_pages + 1
+                    } else {
+                        0
+                    };
+                    if stuck || self.empty_pages > 10_000 {
+                        self.done = true;
+                        return Some(Err(Error::Protocol(
+                            "a find page's cursor doesn't move forward".into(),
+                        )));
+                    }
+                    self.rows.extend(p.rows);
+                    self.done = p.next.is_none();
+                    self.after = p.next;
                 }
                 Err(e) => {
                     self.done = true;

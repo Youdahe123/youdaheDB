@@ -82,6 +82,27 @@ Five layers, each owning one concern in the data lifecycle. The storage layer is
 
 ---
 
+## Install
+
+No Rust needed: every [release](https://github.com/Youdahe123/youdaheDB/releases) has the server and the CLI for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64, fully static) and Windows.
+
+```
+# pick your platform from the release page, e.g. Apple Silicon:
+curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.0/youdahedb-0.1.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.0/SHA256SUMS
+shasum -a 256 --ignore-missing -c SHA256SUMS     # Linux: sha256sum --ignore-missing -c SHA256SUMS
+tar xzf youdahedb-0.1.0-aarch64-apple-darwin.tar.gz
+cd youdahedb-0.1.0-aarch64-apple-darwin
+
+./youdahedb-server &
+./youdahedb-cli put greeting "hello world"
+./youdahedb-cli get greeting
+```
+
+The binaries aren't signed. On macOS, a downloaded binary is quarantined: clear it with `xattr -d com.apple.quarantine youdahedb-server youdahedb-cli`, or allow it in System Settings → Privacy & Security. On Windows, unzip and choose More info → Run anyway if SmartScreen asks.
+
+Building from source works too: `cargo build --release` (no dependencies to download).
+
 ## Try it
 
 ```
@@ -140,6 +161,33 @@ $ youdahedb-server --users-file users --dir ./data
 ```
 
 There is no encryption, so the server only listens on loopback unless started with `--allow-plaintext-remote`. To reach it from another machine, use a tunnel (stunnel, spiped, WireGuard).
+
+### From the command line
+
+`youdahedb-cli` ([#21](https://github.com/Youdahe123/youdaheDB/issues/21)) talks to a running server:
+
+```
+$ youdahedb-cli put greeting "hello world"
+OK
+$ youdahedb-cli get greeting
+hello world
+$ youdahedb-cli --json scan --limit 2
+{"key":"greeting","value":"hello world"}
+$ youdahedb-cli get nope; echo $?
+1
+$ youdahedb-cli --user alice --password-file ~/.ydb-pass      # interactive
+ydb> put "two words" 'kept as is'
+OK
+```
+
+- **Exit codes, for scripts:**
+  - 0 success; 1 `get` found nothing; 2 usage.
+  - 3 retry later: the network, or the server busy or stopping.
+  - 4 login; 5 the server refused; 6 protocol.
+- **A script on stdin** stops at its first error, like `set -e`.
+- **Output:** values print with control characters escaped, so a stored value can't take over your terminal. Use `get --raw` or `--json` for exact values.
+- **Passwords** come from a `chmod 600` file or `$YOUDAHEDB_PASSWORD`. Never a flag, since anyone on the machine can see a command line in `ps`.
+- **`--help`** has the details.
 
 ### From Rust
 
@@ -631,7 +679,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Configuration — TOML file + flags, validated at startup, `--print-config` | ✅ built | [#22](https://github.com/Youdahe123/youdaheDB/issues/22) |
 | Authentication — SCRAM-SHA-256, std-only crypto, verifiers-only users file | ✅ built | [#117](https://github.com/Youdahe123/youdaheDB/issues/117) |
 | Rust client library: typed errors, retry with backoff, connection pool | ✅ built | [#20](https://github.com/Youdahe123/youdaheDB/issues/20) |
-| CLI client | 📐 designed | [#53](https://github.com/Youdahe123/youdaheDB/issues/53) |
+| CLI client: one-shot and interactive, JSON output, exit codes for scripts | ✅ built | [#21](https://github.com/Youdahe123/youdaheDB/issues/21) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
 ```bash

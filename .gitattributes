@@ -2,3 +2,9 @@
 # database. Keep them out of GitHub's language stats so the repo reads as Rust.
 web/** linguist-documentation
 supabase/** linguist-documentation
+
+# Release builds read these on Windows runners too, where git would
+# otherwise check them out with CRLF and break bash and the version check (#124)
+*.sh text eol=lf
+*.yml text eol=lf
+Cargo.toml text eol=lf

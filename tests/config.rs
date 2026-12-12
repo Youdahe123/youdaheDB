@@ -266,3 +266,43 @@ fn the_docs_show_the_real_defaults() {
     let end = start + doc[start..].find("```").unwrap();
     assert_eq!(&doc[start..end], Config::default().to_toml());
 }
+
+#[test]
+fn the_server_prints_its_version() {
+    // the release workflow checks this against the tag (#124)
+    for flag in ["--version", "-V"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_youdahedb-server"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flag}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("youdahedb-server {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[test]
+fn version_with_other_flags_starts_nothing() {
+    // `--version` only answers on its own; mixed with real flags it's a usage
+    // error that exits 2 before the data directory is made or a port bound,
+    // never a server that starts and ignores it (#124)
+    let dir = Dir::new("version-mixed");
+    for args in [
+        vec!["--version", "--dir", dir.s()],
+        vec!["--dir", dir.s(), "-V"],
+        vec!["--version", "--print-config"],
+        vec!["--version", "--version"],
+    ] {
+        let out = server(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(!dir.0.exists(), "{args:?} made the data dir");
+    }
+}

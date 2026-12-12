@@ -1,0 +1,380 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
+use super::*;
+use crate::env::dying::{Dying, DyingEnv};
+use crate::env::{EnvRef, MemEnv};
+use std::sync::Arc;
+
+fn db(seed: u64) -> (Arc<MemEnv>, Engine) {
+    let m = Arc::new(MemEnv::new(seed));
+    let env: EnvRef = m.clone();
+    let e = Engine::open_with_env(&env, "db").unwrap();
+    (m, e)
+}
+
+fn j(s: &str) -> Value {
+    json::parse(s, Limits::default()).unwrap()
+}
+
+#[test]
+fn crud_round_trip() {
+    let (_m, e) = db(1);
+    e.doc_insert("users", "1", &j(r#"{"name":"Ada","age":36}"#))
+        .unwrap();
+    assert_eq!(
+        e.doc_get("users", "1").unwrap().unwrap().to_json(),
+        r#"{"name":"Ada","age":36}"#
+    );
+    assert!(matches!(
+        e.doc_insert("users", "1", &j("{}")),
+        Err(DocError::Conflict)
+    ));
+    e.doc_replace("users", "1", &j(r#"{"name":"Ada L"}"#))
+        .unwrap();
+    let p = e
+        .doc_patch("users", "1", &j(r#"{"age":37,"name":null}"#))
+        .unwrap();
+    assert_eq!(p.to_json(), r#"{"age":37}"#);
+    assert!(matches!(
+        e.doc_replace("users", "2", &j("{}")),
+        Err(DocError::NotFound)
+    ));
+    assert!(matches!(
+        e.doc_patch("users", "2", &j("{}")),
+        Err(DocError::NotFound)
+    ));
+    e.doc_upsert("users", "2", &j(r#"{"x":1}"#)).unwrap();
+    assert!(e.doc_delete("users", "1").unwrap());
+    assert!(!e.doc_delete("users", "1").unwrap());
+    assert!(e.doc_get("users", "1").unwrap().is_none());
+    assert_eq!(e.collections().unwrap(), vec!["users".to_string()]);
+}
+
+#[test]
+fn names_ids_and_shapes_are_checked() {
+    let (_m, e) = db(2);
+    for c in ["", "a b", "a/b", "é", &"x".repeat(65)] {
+        assert!(
+            matches!(e.doc_insert(c, "1", &j("{}")), Err(DocError::Invalid(_))),
+            "{c:?}"
+        );
+    }
+    for id in ["", "a\0b", &"x".repeat(513)] {
+        assert!(
+            matches!(e.doc_insert("c", id, &j("{}")), Err(DocError::Invalid(_))),
+            "{id:?}"
+        );
+    }
+    e.doc_insert("c", &"x".repeat(512), &j("{}")).unwrap();
+    e.doc_insert("c", "with/slash and ü", &j("{}")).unwrap();
+    for bad in ["[1]", "1", "\"s\"", "null"] {
+        assert!(
+            matches!(e.doc_insert("c", "z", &j(bad)), Err(DocError::Invalid(_))),
+            "{bad}"
+        );
+        assert!(parse_document(bad).is_err());
+    }
+    e.doc_insert("c", "p", &j(r#"{"a":1}"#)).unwrap();
+    for bad in ["[1]", "null", "\"x\""] {
+        assert!(
+            matches!(e.doc_patch("c", "p", &j(bad)), Err(DocError::Invalid(_))),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        e.doc_get("c", "p").unwrap().unwrap().to_json(),
+        r#"{"a":1}"#
+    );
+}
+
+#[test]
+fn the_size_limit_applies_to_the_stored_text() {
+    let (_m, e) = db(3);
+    // built directly: the parser already refuses text over the limit
+    let big = Value::Object(vec![("s".into(), Value::String("a".repeat(MAX_DOC_LEN)))]);
+    assert!(matches!(
+        e.doc_insert("c", "1", &big),
+        Err(DocError::TooLarge(_))
+    ));
+    assert!(e.doc_get("c", "1").unwrap().is_none());
+    let ok = format!(r#"{{"s":"{}"}}"#, "a".repeat(MAX_DOC_LEN - 8 - 64));
+    e.doc_insert("c", "1", &j(&ok)).unwrap();
+    // a patch that grows it past the limit is refused, and changes nothing
+    let grow = format!(r#"{{"t":"{}"}}"#, "b".repeat(100));
+    assert!(matches!(
+        e.doc_patch("c", "1", &j(&grow)),
+        Err(DocError::TooLarge(_))
+    ));
+    assert!(e.doc_get("c", "1").unwrap().unwrap().get("t").is_none());
+}
+
+#[test]
+fn documents_are_invisible_to_the_key_value_api() {
+    let (_m, e) = db(4);
+    e.put("", "empty key").unwrap();
+    e.put("\u{1}", "just after the reserved range").unwrap();
+    e.put("a", "1").unwrap();
+    e.doc_insert("users", "1", &j("{}")).unwrap();
+    let keys: Vec<String> = e
+        .scan()
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|r| r.unwrap().0)
+        .collect();
+    assert_eq!(keys, ["", "\u{1}", "a"]);
+    let ranged: Vec<String> = e
+        .scan_range(Some(""), Some("b"))
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|r| r.unwrap().0)
+        .collect();
+    assert_eq!(ranged, ["", "\u{1}", "a"]);
+    assert_eq!(e.scan_prefix("\0").unwrap().iter().unwrap().count(), 0);
+    assert_eq!(
+        e.scan_range(Some("\0"), Some("\u{1}"))
+            .unwrap()
+            .iter()
+            .unwrap()
+            .count(),
+        0
+    );
+    for r in [
+        e.put("\0d\0users\u{0}1", "{}"),
+        e.delete("\0c\0users"),
+        e.put_batch(&[("ok", "1"), ("\0x", "2")]),
+        e.get("\0d\0users\u{0}1").map(|_| ()),
+    ] {
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+    assert!(
+        e.get("ok").unwrap().is_none(),
+        "a refused batch writes nothing"
+    );
+    assert!(e.doc_get("users", "1").unwrap().is_some());
+}
+
+#[test]
+fn scans_page_in_id_order() {
+    let (_m, e) = db(5);
+    for id in ["b", "a", "a\u{1}", "c", "aa"] {
+        e.doc_insert("t", id, &j("{}")).unwrap();
+    }
+    e.doc_insert("t2", "a", &j("{}")).unwrap();
+    e.doc_insert("t-", "a", &j("{}")).unwrap();
+    let ids = |after, n| -> Vec<String> {
+        e.doc_scan("t", after, n)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    };
+    assert_eq!(ids(None, 100), ["a", "a\u{1}", "aa", "b", "c"]);
+    assert_eq!(ids(None, 2), ["a", "a\u{1}"]);
+    assert_eq!(ids(Some("a\u{1}"), 2), ["aa", "b"]);
+    assert_eq!(ids(Some("c"), 2), Vec::<String>::new());
+    assert_eq!(e.collections().unwrap(), ["t", "t-", "t2"]);
+}
+
+#[test]
+fn racing_inserts_of_one_id_let_exactly_one_win() {
+    let (_m, e) = db(6);
+    let wins: usize = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..8)
+            .map(|t| {
+                let e = e.clone();
+                s.spawn(move || {
+                    e.doc_insert("c", "same", &j(&format!(r#"{{"t":{t}}}"#)))
+                        .is_ok() as usize
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).sum()
+    });
+    assert_eq!(wins, 1);
+}
+
+#[test]
+fn concurrent_patches_lose_no_updates() {
+    // each patch adds its own field: a lost update would drop another
+    // thread's fields
+    let (_m, e) = db(7);
+    e.doc_insert("c", "n", &j(r#"{"n":0}"#)).unwrap();
+    std::thread::scope(|s| {
+        for t in 0..8 {
+            let e = e.clone();
+            s.spawn(move || {
+                for k in 0..50 {
+                    e.doc_patch("c", "n", &j(&format!(r#"{{"f{t}_{k}":true}}"#)))
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let Value::Object(m) = e.doc_get("c", "n").unwrap().unwrap() else {
+        panic!("not an object")
+    };
+    assert_eq!(m.len(), 1 + 8 * 50);
+}
+
+#[test]
+fn racing_first_inserts_register_a_collection_once() {
+    for seed in 0..20 {
+        let (_m, e) = db(100 + seed);
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let e = e.clone();
+                s.spawn(move || e.doc_insert("fresh", &format!("{t}"), &j("{}")).unwrap());
+            }
+        });
+        assert_eq!(e.collections().unwrap(), ["fresh"]);
+        assert_eq!(e.doc_scan("fresh", None, 100).unwrap().len(), 8);
+    }
+}
+
+// what a crash may leave, op by op
+#[derive(Clone, Debug)]
+enum Op {
+    Insert(&'static str, &'static str, &'static str),
+    Replace(&'static str, &'static str, &'static str),
+    Patch(&'static str, &'static str, &'static str),
+    Delete(&'static str, &'static str),
+}
+
+fn run(e: &Engine, op: &Op) -> DocResult<()> {
+    match op {
+        Op::Insert(c, id, d) => e.doc_insert(c, id, &j(d)),
+        Op::Replace(c, id, d) => e.doc_replace(c, id, &j(d)),
+        Op::Patch(c, id, d) => e.doc_patch(c, id, &j(d)).map(|_| ()),
+        Op::Delete(c, id) => e.doc_delete(c, id).map(|_| ()),
+    }
+}
+
+fn snapshot(e: &Engine) -> Vec<(String, Vec<(String, String)>)> {
+    e.collections()
+        .unwrap()
+        .into_iter()
+        .map(|c| {
+            let docs = e
+                .doc_scan(&c, None, 1000)
+                .unwrap()
+                .into_iter()
+                .map(|(id, v)| (id, v.to_json()))
+                .collect();
+            (c, docs)
+        })
+        .collect()
+}
+
+#[test]
+fn qa_a_crash_at_every_write_leaves_each_operation_whole() {
+    let ops = [
+        Op::Insert("a", "1", r#"{"v":1}"#),
+        Op::Insert("a", "2", r#"{"v":2}"#),
+        Op::Insert("b", "1", r#"{"w":1}"#),
+        Op::Replace("a", "1", r#"{"v":10}"#),
+        Op::Patch("a", "2", r#"{"v":null,"x":[1,2]}"#),
+        Op::Delete("b", "1"),
+        Op::Insert("c", "1", r#"{}"#),
+    ];
+    // every state the database passes through, before and after each op
+    let mut states = Vec::new();
+    {
+        let (_m, e) = db(9);
+        states.push(snapshot(&e));
+        for op in &ops {
+            run(&e, op).unwrap();
+            states.push(snapshot(&e));
+        }
+    }
+    for budget in 0..400u64 {
+        let m = Arc::new(MemEnv::new(9));
+        let dying = Dying::new(&m, budget);
+        let env: EnvRef = Arc::new(DyingEnv(dying.clone()));
+        let mut done = 0;
+        if let Ok(e) = Engine::open_with_env(&env, "db") {
+            for op in &ops {
+                if run(&e, op).is_err() {
+                    break;
+                }
+                done += 1;
+            }
+        }
+        let finished = done == ops.len();
+        let menv: EnvRef = m.clone();
+        let e = Engine::open_with_env(&menv, "db").unwrap();
+        let got = snapshot(&e);
+        // acked ops are all there; the one in flight is whole or absent
+        let ok = got == states[done] || (!finished && got == states[done + 1]);
+        assert!(ok, "budget {budget}, {done} acked: {got:?}");
+        if finished {
+            return;
+        }
+    }
+    panic!("the workload never ran to completion: raise the budget");
+}
+
+fn wide(prefix: &str, n: usize) -> Value {
+    Value::Object(
+        (0..n)
+            .map(|i| {
+                (
+                    format!("{prefix}{i}"),
+                    Value::Number(json::Number::from_i64(0)),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_patch_that_would_pass_the_item_limit_is_refused() {
+    // each half fits; together they'd be unreadable
+    let (_m, e) = db(11);
+    e.doc_upsert("c", "w", &wide("a", 99_000)).unwrap();
+    assert!(matches!(
+        e.doc_patch("c", "w", &wide("b", 99_000)),
+        Err(DocError::TooLarge(_))
+    ));
+    let Value::Object(m) = e.doc_get("c", "w").unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(m.len(), 99_000, "unchanged");
+    assert_eq!(e.doc_scan("c", None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_wide_patch_is_not_quadratic() {
+    let (_m, e) = db(12);
+    e.doc_upsert("c", "w", &wide("a", 50_000)).unwrap();
+    // half overwrite existing keys, half are new
+    let mut patch = wide("a", 25_000);
+    let Value::Object(m) = &mut patch else {
+        panic!()
+    };
+    m.extend(match wide("b", 25_000) {
+        Value::Object(n) => n,
+        _ => unreachable!(),
+    });
+    let t = std::time::Instant::now();
+    e.doc_patch("c", "w", &patch).unwrap();
+    // quadratic took tens of seconds at this size; generous for debug builds
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn shape_counts_like_the_parser() {
+    for (text, want) in [
+        ("{}", (1, 0)),
+        ("[]", (1, 0)),
+        ("1", (0, 0)),
+        (r#"{"a":[1,2,{"b":null}]}"#, (3, 5)),
+    ] {
+        assert_eq!(j(text).shape(), want, "{text}");
+    }
+}

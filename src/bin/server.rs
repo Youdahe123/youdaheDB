@@ -23,7 +23,8 @@ use youdaheDB::server::{is_loopback_addr, Server};
 use youdaheDB::users::{UsersFile, DEFAULT_ITERATIONS};
 use youdaheDB::Engine;
 
-const USAGE: &str = "usage: youdahedb-server [--config FILE] [--print-config] [--dir PATH] \
+const USAGE: &str =
+    "usage: youdahedb-server [--version] [--config FILE] [--print-config] [--dir PATH] \
 [--listen IP:PORT] [--max-connections N] [--memory-budget SIZE] [--memtable-size SIZE] \
 [--compaction-rate SIZE|unlimited] [--allow-plaintext-remote] [--users-file PATH]
        youdahedb-server --users-file PATH --add-user NAME [--iterations N]   (password on stdin)
@@ -146,6 +147,10 @@ fn read_config(path: &str) -> Config {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        println!("youdahedb-server {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.iter().any(|a| a == "-h" || a == "--help")
         && !args
             .iter()
