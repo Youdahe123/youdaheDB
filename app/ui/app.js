@@ -892,7 +892,7 @@
         }
         drop.disabled = true;
         call('db_drop_index', { coll: S.coll, path: x.path }).then(loadIndexes)
-          .catch(function (e) { note($('ix-err'), 'crit', errText(e)); drop.disabled = false; });
+          .catch(function (e) { note($('ix-err'), 'crit', 'Couldn’t drop ' + x.path + ': ' + errText(e)); drop.disabled = false; });
       };
       row.append(h('span', 'p', x.path), pl, drop);
       if (st.reason) row.append(h('span', 'why', st.reason));
@@ -906,7 +906,7 @@
     call('db_create_index', { coll: S.coll, path: path }).then(function () {
       $('ix-path').value = '';
       loadIndexes();
-    }).catch(function (err) { note($('ix-err'), 'crit', errText(err)); });
+    }).catch(function (err) { note($('ix-err'), 'crit', 'Couldn’t add an index on ' + path + ': ' + errText(err)); });
   });
 
   /* ── document detail: view, edit, patch, new ── */

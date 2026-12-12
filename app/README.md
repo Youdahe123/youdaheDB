@@ -1,6 +1,7 @@
 # youdaheDB desktop app
 
-A [Tauri 2](https://tauri.app) window around `youdahedb-server` (#132). It is a
+A [Tauri 2](https://tauri.app) window around `youdahedb-server` (#132), with
+a data browser (#134), a query editor (#135) and node status (#137). It is a
 separate Cargo package with its own workspace and lock file, so the engine
 crate at the repo root keeps zero dependencies.
 
@@ -27,8 +28,8 @@ app/
 - **If the server dies**, the window says so, with its exit status and last
   message, and offers a restart. A server left running by a crashed app is
   stopped on the next launch (`server.pid`).
-- **Connect to another server** by address. Without TLS (#126, not built
-  yet) anything other than loopback shows a warning.
+- **Connect to another server** by address, saved as a project. Without
+  TLS (#126, not built yet) anything other than loopback shows a warning.
 
 **Known gap, Windows:** the engine reads secure random bytes from
 `/dev/urandom`, which Windows doesn't have, so `--add-user` (and SCRAM
@@ -38,7 +39,42 @@ is usable.
 
 App-data folder: `~/Library/Application Support/dev.youdahedb.desktop` on macOS,
 `%APPDATA%\dev.youdahedb.desktop` on Windows, `~/.local/share/dev.youdahedb.desktop`
-on Linux. It holds `data/`, `users`, `credential.json` and `server.pid`.
+on Linux. It holds `data/`, `users`, `credential.json`, `projects.json` and `server.pid`.
+
+## Screens
+
+Every value comes from the server, through the engine's own client
+(`src-tauri/src/db.rs`) over one logged-in connection; the window calls it
+with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
+
+- **Projects** (⌘1). A project is one server: **Local**, the bundled one,
+  plus servers you add by address. They're saved in `projects.json` in the
+  app-data folder (mode 0600); a password only if you tick the box, otherwise
+  the app asks when you open the project. One database per server for now.
+- **Data** (⌘2). Collections in the explorer; documents in a table, a page
+  at a time with the DOC_SCAN cursor (50 to 1000 rows a page, never the
+  whole collection), so 100k+ documents page as fast as 10. View, edit
+  (replace), patch (RFC 7396), delete, insert; a new collection is made by
+  inserting its first document. **Find by index** pages FIND results;
+  indexes are created, watched while they build, and dropped in the right
+  pane. Server errors are shown verbatim (`INVALID_DOCUMENT: ...`). JSON is
+  never round-tripped through `JSON.parse`, so `1.0` and big numbers stay
+  as stored. Keys: ↑ ↓ select, Enter edit, ⌫ delete, ← → page, `n` new,
+  `/` find, `r` reload, ⌘S save, Esc cancel.
+- **Query** (⌘3). The CLI's read commands, one per line; ⌘↵ runs the line
+  at the cursor: `find COLL PATH OP VALUE [OP VALUE]`, `doc get`,
+  `doc list`, `get`, `scan`, `collections`, `index list`, `--limit N`.
+  Results as a table or JSON, Load more for the next page, a history in the
+  explorer. Parse errors point at the column. Writes, unindexed filters,
+  sorting and counts aren't supported yet, and the screen says so.
+- **Status** (⌘4). State, version, address, port, pid, uptime, data folder
+  and its size on disk, login, ping and protocol version, recent warnings and
+  errors. A remote server only reports reachability, ping and protocol: the
+  protocol has no stats request yet, so memtable, compaction and slow
+  queries aren't shown.
+- **Graph** and **Agent** are listed as coming soon.
+
+⌘K jumps to a collection, a view or a project.
 
 ## Run in dev
 
