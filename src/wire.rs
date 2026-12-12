@@ -17,10 +17,11 @@ use std::io::{self, Read};
 
 /// First bytes of a Hello body, so a stray client fails at once.
 pub const MAGIC: [u8; 4] = *b"YDB\0";
-/// The only protocol version so far.
-pub const VERSION: u16 = 2;
+/// The newest protocol version this side speaks.
+pub const VERSION: u16 = 3;
 /// The oldest version this side still speaks. Version 2 adds the document
-/// requests (#127); a version 1 session refuses them.
+/// requests (#127) and version 3 the graph requests (#147); a session at an
+/// older version refuses them.
 pub const MIN_VERSION: u16 = 1;
 /// Bytes of a frame after `len` and before the body: kind, flags, id.
 pub const HEADER_LEN: usize = 6;
@@ -70,6 +71,16 @@ pub mod kind {
     pub const DROP_INDEX: u8 = 0x19;
     pub const INDEXES: u8 = 0x1A;
     pub const FIND: u8 = 0x1B;
+    /// Version 3: graphs (#147).
+    pub const GRAPH_ADD_NODE: u8 = 0x20;
+    pub const GRAPH_NODE: u8 = 0x21;
+    pub const GRAPH_REMOVE_NODE: u8 = 0x22;
+    pub const GRAPH_ADD_EDGE: u8 = 0x23;
+    pub const GRAPH_EDGE: u8 = 0x24;
+    pub const GRAPH_REMOVE_EDGE: u8 = 0x25;
+    pub const GRAPH_NEIGHBOURS: u8 = 0x26;
+    pub const GRAPHS: u8 = 0x27;
+    pub const GRAPH_NODES: u8 = 0x28;
     /// Reserved for upgrading the connection to TLS, not yet accepted.
     pub const STARTTLS: u8 = 0x7F;
 
@@ -227,6 +238,71 @@ pub enum Request {
         after: Option<String>,
         limit: u32,
     },
+    /// Version 3. Adds a node or replaces its properties (a JSON object).
+    /// Answered with Ok.
+    GraphAddNode {
+        graph: String,
+        id: String,
+        props: String,
+    },
+    /// Version 3. Answered with Value: the node's properties, or none.
+    GraphNode {
+        graph: String,
+        id: String,
+    },
+    /// Version 3. Removes a node and every edge naming it, atomically.
+    /// Answered with Ok, NOT_FOUND, or TOO_LARGE past one batch.
+    GraphRemoveNode {
+        graph: String,
+        id: String,
+    },
+    /// Version 3. Adds an edge or replaces its properties. Answered with Ok,
+    /// or NOT_FOUND naming a missing node.
+    GraphAddEdge {
+        graph: String,
+        src: String,
+        label: String,
+        dst: String,
+        props: String,
+    },
+    /// Version 3. Answered with Value: the edge's properties, or none.
+    GraphEdge {
+        graph: String,
+        src: String,
+        label: String,
+        dst: String,
+    },
+    /// Version 3. Answered with Ok, or NOT_FOUND.
+    GraphRemoveEdge {
+        graph: String,
+        src: String,
+        label: String,
+        dst: String,
+    },
+    /// Version 3. A node's edges in (label, id) order, `out` or in, only
+    /// labelled `label` if given, after the cursor `after` (a row's key).
+    /// Answered with Rows of (`<label>\0<id>`, properties JSON for out, ""
+    /// for in); `next` is the last row's key when there may be more.
+    GraphNeighbours {
+        graph: String,
+        id: String,
+        out: bool,
+        label: Option<String>,
+        after: Option<String>,
+        limit: u32,
+    },
+    /// Version 3. Graph names after `after`. Answered like Collections.
+    Graphs {
+        after: Option<String>,
+        limit: u32,
+    },
+    /// Version 3. A graph's nodes in id order after `after`. Answered with
+    /// Rows of (id, properties JSON), `next` as DocScan.
+    GraphNodes {
+        graph: String,
+        after: Option<String>,
+        limit: u32,
+    },
 }
 
 /// A FIND condition; values are JSON text of scalars.
@@ -256,6 +332,15 @@ impl Request {
             | Request::DropIndex { .. }
             | Request::Indexes { .. }
             | Request::Find { .. } => 2,
+            Request::GraphAddNode { .. }
+            | Request::GraphNode { .. }
+            | Request::GraphRemoveNode { .. }
+            | Request::GraphAddEdge { .. }
+            | Request::GraphEdge { .. }
+            | Request::GraphRemoveEdge { .. }
+            | Request::GraphNeighbours { .. }
+            | Request::Graphs { .. }
+            | Request::GraphNodes { .. } => 3,
             _ => 1,
         }
     }
@@ -597,6 +682,91 @@ impl Request {
                 w.str(coll);
                 w.str(path);
             }
+            Request::GraphAddNode {
+                graph,
+                id: n,
+                props,
+            } => {
+                w = Writer::frame(kind::GRAPH_ADD_NODE, id);
+                w.str(graph);
+                w.str(n);
+                w.str(props);
+            }
+            Request::GraphNode { graph, id: n } | Request::GraphRemoveNode { graph, id: n } => {
+                let k = if matches!(self, Request::GraphNode { .. }) {
+                    kind::GRAPH_NODE
+                } else {
+                    kind::GRAPH_REMOVE_NODE
+                };
+                w = Writer::frame(k, id);
+                w.str(graph);
+                w.str(n);
+            }
+            Request::GraphAddEdge {
+                graph,
+                src,
+                label,
+                dst,
+                props,
+            } => {
+                w = Writer::frame(kind::GRAPH_ADD_EDGE, id);
+                for s in [graph, src, label, dst, props] {
+                    w.str(s);
+                }
+            }
+            Request::GraphEdge {
+                graph,
+                src,
+                label,
+                dst,
+            }
+            | Request::GraphRemoveEdge {
+                graph,
+                src,
+                label,
+                dst,
+            } => {
+                let k = if matches!(self, Request::GraphEdge { .. }) {
+                    kind::GRAPH_EDGE
+                } else {
+                    kind::GRAPH_REMOVE_EDGE
+                };
+                w = Writer::frame(k, id);
+                for s in [graph, src, label, dst] {
+                    w.str(s);
+                }
+            }
+            Request::GraphNeighbours {
+                graph,
+                id: n,
+                out,
+                label,
+                after,
+                limit,
+            } => {
+                w = Writer::frame(kind::GRAPH_NEIGHBOURS, id);
+                w.str(graph);
+                w.str(n);
+                w.u8(if *out { 0 } else { 1 });
+                w.opt(label.as_deref());
+                w.opt(after.as_deref());
+                w.u32(*limit);
+            }
+            Request::Graphs { after, limit } => {
+                w = Writer::frame(kind::GRAPHS, id);
+                w.opt(after.as_deref());
+                w.u32(*limit);
+            }
+            Request::GraphNodes {
+                graph,
+                after,
+                limit,
+            } => {
+                w = Writer::frame(kind::GRAPH_NODES, id);
+                w.str(graph);
+                w.opt(after.as_deref());
+                w.u32(*limit);
+            }
             Request::Indexes { coll } => {
                 w = Writer::frame(kind::INDEXES, id);
                 w.str(coll);
@@ -797,6 +967,122 @@ impl Request {
                 }
                 Request::Collections { after, limit }
             }
+            kind::GRAPH_ADD_NODE => Request::GraphAddNode {
+                graph: r.name("graph")?,
+                id: r.name("id")?,
+                props: r.json("props")?,
+            },
+            kind::GRAPH_NODE | kind::GRAPH_REMOVE_NODE => {
+                let graph = r.name("graph")?;
+                let id = r.name("id")?;
+                if kind == kind::GRAPH_NODE {
+                    Request::GraphNode { graph, id }
+                } else {
+                    Request::GraphRemoveNode { graph, id }
+                }
+            }
+            kind::GRAPH_ADD_EDGE => Request::GraphAddEdge {
+                graph: r.name("graph")?,
+                src: r.name("src")?,
+                label: r.name("label")?,
+                dst: r.name("dst")?,
+                props: r.json("props")?,
+            },
+            kind::GRAPH_EDGE | kind::GRAPH_REMOVE_EDGE => {
+                let graph = r.name("graph")?;
+                let src = r.name("src")?;
+                let label = r.name("label")?;
+                let dst = r.name("dst")?;
+                if kind == kind::GRAPH_EDGE {
+                    Request::GraphEdge {
+                        graph,
+                        src,
+                        label,
+                        dst,
+                    }
+                } else {
+                    Request::GraphRemoveEdge {
+                        graph,
+                        src,
+                        label,
+                        dst,
+                    }
+                }
+            }
+            kind::GRAPH_NEIGHBOURS => {
+                let graph = r.name("graph")?;
+                let id = r.name("id")?;
+                let out = match r.u8("dir")? {
+                    0 => true,
+                    1 => false,
+                    b => return Err(WireError::bad(format!("dir byte {b}, not 0 or 1"))),
+                };
+                let label = r.opt("label")?;
+                let after = r.opt("after")?;
+                // a label, NUL and an id
+                let longest = crate::graph::MAX_NAME_LEN + 1 + crate::graph::MAX_ID_LEN;
+                if label
+                    .as_ref()
+                    .is_some_and(|l| l.len() > crate::graph::MAX_NAME_LEN)
+                    || after.as_ref().is_some_and(|a| a.len() > longest)
+                {
+                    return Err(WireError::new(
+                        ErrorCode::TOO_LARGE,
+                        "label or cursor over the limit",
+                    ));
+                }
+                let limit = r.u32("limit")?;
+                if limit == 0 {
+                    return Err(WireError::bad("neighbours limit 0"));
+                }
+                Request::GraphNeighbours {
+                    graph,
+                    id,
+                    out,
+                    label,
+                    after,
+                    limit,
+                }
+            }
+            kind::GRAPHS => {
+                let after = r.opt("after")?;
+                if after
+                    .as_ref()
+                    .is_some_and(|a| a.len() > crate::graph::MAX_NAME_LEN)
+                {
+                    return Err(WireError::new(
+                        ErrorCode::TOO_LARGE,
+                        "after is over the graph name limit",
+                    ));
+                }
+                let limit = r.u32("limit")?;
+                if limit == 0 {
+                    return Err(WireError::bad("graphs limit 0"));
+                }
+                Request::Graphs { after, limit }
+            }
+            kind::GRAPH_NODES => {
+                let graph = r.name("graph")?;
+                let after = r.opt("after")?;
+                if after
+                    .as_ref()
+                    .is_some_and(|a| a.len() > crate::graph::MAX_ID_LEN)
+                {
+                    return Err(WireError::new(
+                        ErrorCode::TOO_LARGE,
+                        "after is over the id limit",
+                    ));
+                }
+                let limit = r.u32("limit")?;
+                if limit == 0 {
+                    return Err(WireError::bad("nodes limit 0"));
+                }
+                Request::GraphNodes {
+                    graph,
+                    after,
+                    limit,
+                }
+            }
             other => return Err(WireError::bad(format!("unknown request kind {other:#04x}"))),
         };
         r.end()?;
@@ -923,8 +1209,68 @@ mod tests {
                 end: None,
                 limit: 1,
             },
+            Request::GraphAddNode {
+                graph: "g".into(),
+                id: "ada é".into(),
+                props: r#"{"a":1}"#.into(),
+            },
+            Request::GraphNode {
+                graph: "g".into(),
+                id: "a".into(),
+            },
+            Request::GraphRemoveNode {
+                graph: "g".into(),
+                id: "a".into(),
+            },
+            Request::GraphAddEdge {
+                graph: "g".into(),
+                src: "a".into(),
+                label: "L".into(),
+                dst: "b".into(),
+                props: "{}".into(),
+            },
+            Request::GraphEdge {
+                graph: "g".into(),
+                src: "a".into(),
+                label: "L".into(),
+                dst: "b".into(),
+            },
+            Request::GraphRemoveEdge {
+                graph: "g".into(),
+                src: "a".into(),
+                label: "L".into(),
+                dst: "b".into(),
+            },
+            Request::GraphNeighbours {
+                graph: "g".into(),
+                id: "a".into(),
+                out: false,
+                label: Some("L".into()),
+                after: Some("L\0b".into()),
+                limit: 3,
+            },
+            Request::GraphNeighbours {
+                graph: "g".into(),
+                id: "a".into(),
+                out: true,
+                label: None,
+                after: None,
+                limit: 1,
+            },
+            Request::Graphs {
+                after: Some("g".into()),
+                limit: 2,
+            },
+            Request::GraphNodes {
+                graph: "g".into(),
+                after: None,
+                limit: 5,
+            },
         ];
         for (i, req) in requests.iter().enumerate() {
+            if matches!(req, Request::GraphNode { .. }) {
+                assert_eq!(req.since(), 3);
+            }
             let f = split(&req.encode(i as u32 + 40));
             assert_eq!((f.flags, f.id), (0, i as u32 + 40));
             assert_eq!(&Request::decode(f.kind, &f.body).unwrap(), req);
@@ -1007,6 +1353,72 @@ mod tests {
         assert!(Request::decode(kind::HELLO, &hello[4 + HEADER_LEN..]).is_err());
         // a ROWS count that lies about how many rows follow
         assert!(Response::decode(kind::ROWS, &[0xFF, 0xFF, 0xFF, 0xFF, 0]).is_err());
+    }
+
+    #[test]
+    fn graph_bodies_cut_or_mangled_are_errors_not_panics() {
+        let reqs = [
+            Request::GraphAddEdge {
+                graph: "g".into(),
+                src: "a".into(),
+                label: "L".into(),
+                dst: "b".into(),
+                props: r#"{"x":1}"#.into(),
+            },
+            Request::GraphNeighbours {
+                graph: "g".into(),
+                id: "a".into(),
+                out: true,
+                label: Some("L".into()),
+                after: Some("L\0b".into()),
+                limit: 9,
+            },
+            Request::GraphNodes {
+                graph: "g".into(),
+                after: Some("a".into()),
+                limit: 9,
+            },
+            Request::Graphs {
+                after: None,
+                limit: 9,
+            },
+            Request::GraphRemoveEdge {
+                graph: "g".into(),
+                src: "a".into(),
+                label: "L".into(),
+                dst: "b".into(),
+            },
+        ];
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for req in &reqs {
+            let frame = req.encode(1);
+            let k = frame[4];
+            let body = &frame[4 + HEADER_LEN..];
+            // every truncation is a bad request
+            for cut in 0..body.len() {
+                assert_eq!(
+                    Request::decode(k, &body[..cut]).unwrap_err().code,
+                    ErrorCode::BAD_REQUEST,
+                    "{req:?} cut at {cut}"
+                );
+            }
+            // random byte flips decode or fail, but never panic
+            for _ in 0..2000 {
+                let mut b = body.to_vec();
+                for _ in 0..3 {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let i = (seed % b.len() as u64) as usize;
+                    b[i] = (seed >> 32) as u8;
+                }
+                let _ = Request::decode(k, &b);
+            }
+        }
+        // a direction byte that is neither 0 nor 1
+        let mut nb = reqs[1].encode(1)[4 + HEADER_LEN..].to_vec();
+        nb[4 + 1 + 4 + 1] = 2;
+        assert!(Request::decode(kind::GRAPH_NEIGHBOURS, &nb).is_err());
     }
 
     #[test]

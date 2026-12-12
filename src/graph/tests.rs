@@ -719,3 +719,72 @@ fn a_writer_goes_on_while_neighbours_is_mid_way() {
     assert_eq!(rest.len(), PAGE_ROWS * 2 + 5);
     assert_eq!(rest.last().unwrap(), "zzz");
 }
+
+#[test]
+fn row_budget_matches_the_wire() {
+    assert_eq!(super::ROW_OVERHEAD, crate::wire::ROW_OVERHEAD);
+}
+
+#[test]
+fn graphs_and_nodes_page() {
+    let (_m, e) = db(26);
+    for g in ["a", "b", "c", "c-", "c2"] {
+        e.graph_add_node(g, "x", &empty()).unwrap();
+    }
+    assert_eq!(e.graphs_after(None, 2).unwrap(), ["a", "b"]);
+    assert_eq!(e.graphs_after(Some("b"), 10).unwrap(), ["c", "c-", "c2"]);
+    assert_eq!(
+        e.graphs_after(Some("c2"), 10).unwrap(),
+        Vec::<String>::new()
+    );
+    for id in ["n", "n\u{1}", "na", "o"] {
+        e.graph_add_node("g", id, &j(r#"{"k":1}"#)).unwrap();
+    }
+    let mut got = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = e
+            .graph_nodes_page("g", after.as_deref(), 1, usize::MAX)
+            .unwrap();
+        let Some((id, v)) = page.into_iter().next() else {
+            break;
+        };
+        assert_eq!(v.to_json(), r#"{"k":1}"#);
+        after = Some(id.clone());
+        got.push(id);
+    }
+    assert_eq!(got, ["n", "n\u{1}", "na", "o"]);
+    // another graph's nodes stay out
+    assert_eq!(
+        e.graph_nodes_page("c", None, 10, usize::MAX).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_page_stops_before_a_row_that_would_overflow_it() {
+    let (_m, e) = db(27);
+    e.graph_add_node("g", "s", &empty()).unwrap();
+    for d in ["a", "b", "c"] {
+        e.graph_add_node("g", d, &empty()).unwrap();
+        e.graph_add_edge("g", "s", "L", d, &j(r#"{"pad":"xxxxxxxxxxxxxxxxxxxx"}"#))
+            .unwrap();
+    }
+    let one = row_bytes("L", "a", r#"{"pad":"xxxxxxxxxxxxxxxxxxxx"}"#);
+    // room for two rows and most of a third: two, never three
+    let (rows, bytes, more) = e
+        .graph_neighbour_rows("g", "s", Dir::Out, None, None, 10, 3 * one - 1)
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(bytes, 2 * one);
+    assert!(more, "the third row is still there");
+    // the limit ends a page with `more` too, and the last page without it
+    let (rows, _, more) = e
+        .graph_neighbour_rows("g", "s", Dir::Out, None, None, 3, usize::MAX)
+        .unwrap();
+    assert_eq!((rows.len(), more), (3, false));
+    let (rows, _, more) = e
+        .graph_neighbour_rows("g", "s", Dir::Out, None, None, 2, usize::MAX)
+        .unwrap();
+    assert_eq!((rows.len(), more), (2, true));
+}

@@ -676,9 +676,10 @@ impl Engine {
 
     /// One page of [`Engine::graph_neighbours`]: the rows strictly after
     /// the `(label, id)` cursor `after`, at most `limit` of them (0 counts
-    /// as 1), ending early once their key and value bytes reach
-    /// `max_bytes`. Holds at least one row if any remain; empty means
-    /// done. With a label filter, the cursor's label must be that label.
+    /// as 1). A row that would take the page past `max_bytes`, counting
+    /// each as [`row_bytes`], is left for the next page, except that a page
+    /// always holds at least one row if any remain; empty means done. With
+    /// a label filter, the cursor's label must be that label.
     #[allow(clippy::too_many_arguments)]
     pub fn graph_neighbours_page(
         &self,
@@ -690,6 +691,33 @@ impl Engine {
         limit: usize,
         max_bytes: usize,
     ) -> GraphResult<Vec<Neighbour>> {
+        let (rows, _, _) =
+            self.graph_neighbour_rows(graph, id, dir, label, after, limit, max_bytes)?;
+        rows.into_iter()
+            .map(|(label, id, text)| {
+                let props = match dir {
+                    Dir::Out => Some(load(&text)?),
+                    Dir::In => None,
+                };
+                Ok(Neighbour { label, id, props })
+            })
+            .collect()
+    }
+
+    /// [`Engine::graph_neighbours_page`] as stored: (label, id, properties
+    /// JSON, empty for `In`), the page's size in [`row_bytes`], and whether
+    /// another row exists after it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn graph_neighbour_rows(
+        &self,
+        graph: &str,
+        id: &str,
+        dir: Dir,
+        label: Option<&str>,
+        after: Option<(&str, &str)>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> GraphResult<RawPage<(String, String, String)>> {
         check_graph(graph)?;
         check_id(id)?;
         if let Some(l) = label {
@@ -725,35 +753,115 @@ impl Engine {
         let scan = self.scan_range_system(Some(&start), Some(&end))?;
         let mut rows = Vec::new();
         let mut bytes = 0usize;
+        let mut more = false;
         for row in scan.iter()? {
             let (k, v) = row?;
-            bytes += k.len() + v.len();
-            let n = match dir {
-                Dir::Out => {
-                    let e = parse_out(graph, &k).ok_or_else(|| damaged(&k))?;
-                    Neighbour {
-                        label: e.label,
-                        id: e.dst,
-                        props: Some(load(&v)?),
-                    }
-                }
-                Dir::In => {
-                    let e = parse_in(graph, &k).ok_or_else(|| damaged(&k))?;
-                    Neighbour {
-                        label: e.label,
-                        id: e.src,
-                        props: None,
-                    }
-                }
-            };
-            rows.push(n);
-            if rows.len() >= limit.max(1) || bytes >= max_bytes {
+            let e = match dir {
+                Dir::Out => parse_out(graph, &k),
+                Dir::In => parse_in(graph, &k),
+            }
+            .ok_or_else(|| damaged(&k))?;
+            let other = if dir == Dir::Out { e.dst } else { e.src };
+            let size = row_bytes(&e.label, &other, &v);
+            // a row that doesn't fit: there's more
+            if rows.len() >= limit.max(1) || (!rows.is_empty() && bytes + size > max_bytes) {
+                more = true;
                 break;
             }
+            bytes += size;
+            rows.push((e.label, other, v));
         }
-        Ok(rows)
+        Ok((rows, bytes, more))
+    }
+
+    /// Graph names after `after`, in order, at most `limit`.
+    pub fn graphs_after(&self, after: Option<&str>, limit: usize) -> GraphResult<Vec<String>> {
+        let start = match after {
+            Some(a) => {
+                check_graph(a)?;
+                format!("{GRAPH}{a}\0")
+            }
+            None => GRAPH.to_string(),
+        };
+        let end = prefix_end(GRAPH);
+        let scan = self.scan_range_system(Some(&start), Some(&end))?;
+        let mut out = Vec::new();
+        for row in scan.iter()?.take(limit) {
+            let (k, _) = row?;
+            out.push(k[GRAPH.len()..].to_string());
+        }
+        Ok(out)
+    }
+
+    /// One page of a graph's nodes in id order, after the id `after`: at
+    /// most `limit` (0 counts as 1), within `max_bytes` as
+    /// [`Engine::graph_neighbours_page`] counts them, with their
+    /// properties.
+    pub fn graph_nodes_page(
+        &self,
+        graph: &str,
+        after: Option<&str>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> GraphResult<Vec<(String, Value)>> {
+        let (rows, _, _) = self.graph_node_rows(graph, after, limit, max_bytes)?;
+        rows.into_iter()
+            .map(|(id, text)| Ok((id, load(&text)?)))
+            .collect()
+    }
+
+    /// [`Engine::graph_nodes_page`] as stored: (id, properties JSON), the
+    /// page's size, and whether another row exists after it.
+    pub(crate) fn graph_node_rows(
+        &self,
+        graph: &str,
+        after: Option<&str>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> GraphResult<RawPage<(String, String)>> {
+        check_graph(graph)?;
+        let prefix = format!("{NODE}{graph}\0");
+        let start = match after {
+            Some(a) => {
+                check_id(a)?;
+                format!("{prefix}{a}\0")
+            }
+            None => prefix.clone(),
+        };
+        let end = prefix_end(&prefix);
+        let scan = self.scan_range_system(Some(&start), Some(&end))?;
+        let mut rows = Vec::new();
+        let mut bytes = 0usize;
+        let mut more = false;
+        for row in scan.iter()? {
+            let (k, v) = row?;
+            let id = parse_node(graph, &k).ok_or_else(|| damaged(&k))?;
+            let size = id.len() + v.len() + ROW_OVERHEAD;
+            if rows.len() >= limit.max(1) || (!rows.is_empty() && bytes + size > max_bytes) {
+                more = true;
+                break;
+            }
+            bytes += size;
+            rows.push((id.to_string(), v));
+        }
+        Ok((rows, bytes, more))
     }
 }
+
+/// Bytes a row counts for in a page's budget: its label, a separator, the
+/// other node's id and the properties, plus the two lengths a ROWS frame
+/// adds. The server sends a neighbour row as (`<label>\0<id>`, properties),
+/// so this is its size on the wire.
+pub fn row_bytes(label: &str, id: &str, props: &str) -> usize {
+    label.len() + 1 + id.len() + props.len() + ROW_OVERHEAD
+}
+
+/// A page as stored: its rows, their size as [`row_bytes`] counts it, and
+/// whether another row exists after them.
+pub(crate) type RawPage<T> = (Vec<T>, usize, bool);
+
+// what a ROWS frame adds per row: two u32 lengths (wire::ROW_OVERHEAD)
+const ROW_OVERHEAD: usize = 8;
 
 // a node removal being gathered
 struct Cascade {

@@ -611,6 +611,228 @@ impl Client {
         }
     }
 
+    // ---- graphs (#147, protocol version 3) ----
+
+    /// Adds a node, or replaces the properties (a JSON object) of one that
+    /// exists.
+    pub fn add_node(&mut self, graph: &str, id: &str, props: &str) -> Result<()> {
+        check_graph(graph, &[id], None)?;
+        check_json(props)?;
+        self.need_v3()?;
+        let req = Request::GraphAddNode {
+            graph: graph.into(),
+            id: id.into(),
+            props: props.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// A node's properties as JSON, or `None` if it doesn't exist.
+    pub fn node(&mut self, graph: &str, id: &str) -> Result<Option<String>> {
+        check_graph(graph, &[id], None)?;
+        self.need_v3()?;
+        let req = Request::GraphNode {
+            graph: graph.into(),
+            id: id.into(),
+        };
+        match self.call(&req, kind::VALUE)? {
+            Response::Value(v) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Removes a node and every edge naming it, atomically; `false` if it
+    /// didn't exist. After a retry, `false` can also mean the first attempt
+    /// removed it. [`ErrorCode::TOO_LARGE`] for a node with more edges than
+    /// one atomic write holds.
+    pub fn remove_node(&mut self, graph: &str, id: &str) -> Result<bool> {
+        check_graph(graph, &[id], None)?;
+        self.need_v3()?;
+        let req = Request::GraphRemoveNode {
+            graph: graph.into(),
+            id: id.into(),
+        };
+        found(self.call(&req, kind::OK))
+    }
+
+    /// Adds an edge, or replaces its properties. Both nodes must exist:
+    /// [`ErrorCode::NOT_FOUND`] names the missing one.
+    pub fn add_edge(
+        &mut self,
+        graph: &str,
+        src: &str,
+        label: &str,
+        dst: &str,
+        props: &str,
+    ) -> Result<()> {
+        check_graph(graph, &[src, dst], Some(label))?;
+        check_json(props)?;
+        self.need_v3()?;
+        let req = Request::GraphAddEdge {
+            graph: graph.into(),
+            src: src.into(),
+            label: label.into(),
+            dst: dst.into(),
+            props: props.into(),
+        };
+        self.call(&req, kind::OK).map(|_| ())
+    }
+
+    /// An edge's properties as JSON, or `None` if there's no such edge.
+    pub fn edge(
+        &mut self,
+        graph: &str,
+        src: &str,
+        label: &str,
+        dst: &str,
+    ) -> Result<Option<String>> {
+        check_graph(graph, &[src, dst], Some(label))?;
+        self.need_v3()?;
+        let req = Request::GraphEdge {
+            graph: graph.into(),
+            src: src.into(),
+            label: label.into(),
+            dst: dst.into(),
+        };
+        match self.call(&req, kind::VALUE)? {
+            Response::Value(v) => Ok(v),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Removes an edge; `false` if there was none (or, after a retry, the
+    /// first attempt removed it).
+    pub fn remove_edge(&mut self, graph: &str, src: &str, label: &str, dst: &str) -> Result<bool> {
+        check_graph(graph, &[src, dst], Some(label))?;
+        self.need_v3()?;
+        let req = Request::GraphRemoveEdge {
+            graph: graph.into(),
+            src: src.into(),
+            label: label.into(),
+            dst: dst.into(),
+        };
+        found(self.call(&req, kind::OK))
+    }
+
+    /// One page of a node's edges in `dir`, only labelled `label` if given:
+    /// rows of (`<label>\0<id>`, properties JSON, or "" for
+    /// [`Dir::In`](crate::graph::Dir::In)). Pass [`Page::next`] as the next
+    /// `after`.
+    pub fn neighbours_page(
+        &mut self,
+        graph: &str,
+        id: &str,
+        dir: crate::graph::Dir,
+        label: Option<&str>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Page> {
+        check_graph(graph, &[id], label)?;
+        if limit == 0 {
+            return Err(Error::InvalidInput(
+                "neighbours limit must be at least 1".into(),
+            ));
+        }
+        self.need_v3()?;
+        let req = Request::GraphNeighbours {
+            graph: graph.into(),
+            id: id.into(),
+            out: dir == crate::graph::Dir::Out,
+            label: label.map(str::to_string),
+            after: after.map(str::to_string),
+            limit,
+        };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, next } => Ok(Page { rows, next }),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// A node's edges in (label, id) order, a page at a time.
+    pub fn neighbours(
+        &mut self,
+        graph: &str,
+        id: &str,
+        dir: crate::graph::Dir,
+        label: Option<&str>,
+    ) -> Neighbours<'_> {
+        Neighbours {
+            client: self,
+            graph: graph.to_string(),
+            id: id.to_string(),
+            dir,
+            label: label.map(str::to_string),
+            after: None,
+            rows: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// One page of a graph's nodes after the id `after`, as (id, properties
+    /// JSON) rows. Pass [`Page::next`] as the next `after`.
+    pub fn nodes_page(&mut self, graph: &str, after: Option<&str>, limit: u32) -> Result<Page> {
+        check_graph(graph, after.as_slice(), None)?;
+        if limit == 0 {
+            return Err(Error::InvalidInput("nodes limit must be at least 1".into()));
+        }
+        self.need_v3()?;
+        let req = Request::GraphNodes {
+            graph: graph.into(),
+            after: after.map(str::to_string),
+            limit,
+        };
+        match self.call(&req, kind::ROWS)? {
+            Response::Rows { rows, next } => Ok(Page { rows, next }),
+            r => Err(unexpected(&r)),
+        }
+    }
+
+    /// Every graph's name, in order.
+    pub fn graphs(&mut self) -> Result<Vec<String>> {
+        self.need_v3()?;
+        let mut out: Vec<String> = Vec::new();
+        loop {
+            let req = Request::Graphs {
+                after: out.last().cloned(),
+                limit: MAX_SCAN_ROWS,
+            };
+            let (rows, next) = match self.call(&req, kind::ROWS)? {
+                Response::Rows { rows, next } => (rows, next),
+                r => return Err(unexpected(&r)),
+            };
+            if rows.is_empty() && next.is_some() {
+                return Err(Error::Protocol("an empty graphs page with a cursor".into()));
+            }
+            for (name, _) in rows {
+                if out.last().is_some_and(|l| name <= *l) {
+                    return Err(Error::Protocol("graph names out of order".into()));
+                }
+                out.push(name);
+            }
+            match next {
+                None => return Ok(out),
+                Some(n) if Some(&n) == out.last() => {}
+                Some(_) => {
+                    return Err(Error::Protocol(
+                        "a graphs page's cursor doesn't follow its rows".into(),
+                    ))
+                }
+            }
+        }
+    }
+
+    // graphs need protocol version 3
+    fn need_v3(&mut self) -> Result<()> {
+        self.with_retry(|c| c.ensure_connected())?;
+        if self.version < 3 {
+            return Err(Error::Protocol(format!(
+                "the server speaks protocol version {}; graphs need version 3",
+                self.version
+            )));
+        }
+        Ok(())
+    }
+
     // documents need protocol version 2: say so, rather than send a
     // request a version 1 server calls unknown
     fn need_v2(&mut self) -> Result<()> {
@@ -993,6 +1215,37 @@ fn resolve(addr: impl ToSocketAddrs) -> Result<Vec<SocketAddr>> {
 }
 
 // the server's rules, checked before anything is sent
+fn check_graph(graph: &str, ids: &[&str], label: Option<&str>) -> Result<()> {
+    let bad = |e: crate::graph::GraphError| Error::InvalidInput(e.to_string());
+    crate::graph::check_graph(graph).map_err(bad)?;
+    for id in ids {
+        crate::graph::check_id(id).map_err(bad)?;
+    }
+    if let Some(l) = label {
+        crate::graph::check_label(l).map_err(bad)?;
+    }
+    Ok(())
+}
+
+fn check_json(text: &str) -> Result<()> {
+    if text.len() > MAX_VALUE_LEN {
+        return Err(Error::InvalidInput(format!(
+            "properties are {} bytes; the limit is {MAX_VALUE_LEN}",
+            text.len()
+        )));
+    }
+    Ok(())
+}
+
+// an OK answer, or NOT_FOUND as false
+fn found(r: Result<Response>) -> Result<bool> {
+    match r {
+        Ok(_) => Ok(true),
+        Err(Error::Server { code, .. }) if code == ErrorCode::NOT_FOUND => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn check_doc(coll: &str, id: Option<&str>, json: Option<&str>) -> Result<()> {
     crate::docs::check_collection(coll).map_err(|e| Error::InvalidInput(e.to_string()))?;
     if let Some(id) = id {
@@ -1261,6 +1514,87 @@ impl Iterator for Docs<'_> {
                         )));
                     }
                     self.rows.extend(p.rows);
+                    self.done = p.next.is_none();
+                    self.after = p.next;
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+/// One edge from a node, as [`Client::neighbours`] yields it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeighbourRow {
+    pub label: String,
+    /// The node at the other end.
+    pub id: String,
+    /// The edge's properties as JSON for an outgoing edge; `None` for an
+    /// incoming one (ask [`Client::edge`]).
+    pub props: Option<String>,
+}
+
+/// A node's edges, fetched a page at a time. See [`Client::neighbours`].
+/// After an error the iterator ends.
+pub struct Neighbours<'c> {
+    client: &'c mut Client,
+    graph: String,
+    id: String,
+    dir: crate::graph::Dir,
+    label: Option<String>,
+    after: Option<String>,
+    rows: VecDeque<NeighbourRow>,
+    done: bool,
+}
+
+impl Iterator for Neighbours<'_> {
+    type Item = Result<NeighbourRow>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(row) = self.rows.pop_front() {
+                return Some(Ok(row));
+            }
+            if self.done {
+                return None;
+            }
+            let page = self.client.neighbours_page(
+                &self.graph,
+                &self.id,
+                self.dir,
+                self.label.as_deref(),
+                self.after.as_deref(),
+                MAX_SCAN_ROWS,
+            );
+            let fail = |s: &mut Self, m: &str| {
+                s.done = true;
+                Some(Err(Error::Protocol(m.into())))
+            };
+            match page {
+                Ok(p) => {
+                    // keys must climb past the cursor, or a bad server could
+                    // loop us forever
+                    let mut last = self.after.clone();
+                    for (key, props) in p.rows {
+                        if last.as_deref().is_some_and(|l| key.as_str() <= l) {
+                            return fail(self, "neighbours out of order");
+                        }
+                        let Some((label, id)) = key.split_once('\0') else {
+                            return fail(self, "a neighbours row without a NUL");
+                        };
+                        self.rows.push_back(NeighbourRow {
+                            label: label.to_string(),
+                            id: id.to_string(),
+                            props: (self.dir == crate::graph::Dir::Out).then_some(props),
+                        });
+                        last = Some(key);
+                    }
+                    if p.next.is_some() && (self.rows.is_empty() || p.next != last) {
+                        return fail(self, "a neighbours page's cursor doesn't follow its rows");
+                    }
                     self.done = p.next.is_none();
                     self.after = p.next;
                 }
