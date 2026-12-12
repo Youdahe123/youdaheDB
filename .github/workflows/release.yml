@@ -1,0 +1,133 @@
+# Release binaries (#124). On a v* tag: build the server and CLI for every
+# platform, smoke-test each build, then publish one GitHub Release with every
+# archive and SHA256SUMS. A pull request that changes this file builds and
+# smoke-tests without publishing.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/release-smoke.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest        # cross-built; the smoke test runs it under Rosetta
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable ${{ matrix.target }}
+
+      # the tag must name the version the binaries report
+      - name: Version
+        id: version
+        run: |
+          version="$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} doesn't match Cargo.toml version ${version}"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: >
+          cargo +stable build --release --locked --target ${{ matrix.target }}
+          --bin youdahedb-server --bin youdahedb-cli
+
+      - name: Smoke test
+        run: .github/release-smoke.sh target/${{ matrix.target }}/release ${{ steps.version.outputs.version }}
+
+      - name: Package
+        id: package
+        env:
+          COPYFILE_DISABLE: '1'   # no macOS ._ files in the tarball
+        run: |
+          name="youdahedb-${{ steps.version.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          ext=""
+          [ "${{ runner.os }}" = Windows ] && ext=".exe"
+          for b in youdahedb-server youdahedb-cli; do
+            cp "target/${{ matrix.target }}/release/$b$ext" "dist/$name/"
+          done
+          cp README.md LICENSE "dist/$name/"
+          cd dist
+          if [ "${{ runner.os }}" = Windows ]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+            echo "file=$name.zip" >> "$GITHUB_OUTPUT"
+          else
+            # bsdtar on macOS would otherwise store xattrs that GNU tar warns about
+            flags=""
+            [ "${{ runner.os }}" = macOS ] && flags="--no-xattrs --no-mac-metadata"
+            tar $flags -czf "$name.tar.gz" "$name"
+            echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/${{ steps.package.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: publish
+    if: github.event_name == 'push' && github.ref_type == 'tag'   # a manual run never publishes
+    needs: build               # every platform built and passed, or nothing is published
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      # pinned by SHA: this job can write to the repo
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum youdahedb-* > SHA256SUMS && cat SHA256SUMS
+
+      # a draft first, published only once every file is attached, so a
+      # failed upload never leaves a public release missing a platform.
+      # An existing release for the tag makes this fail: never overwritten.
+      - name: Publish
+        working-directory: dist
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "youdaheDB $TAG" --generate-notes youdahedb-* SHA256SUMS
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
