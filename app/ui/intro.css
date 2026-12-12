@@ -1,63 +1,76 @@
-/* app: first launch (intro.js). The intro covers the views only, so the
-   tabs, logs and status bar keep showing the server while it plays. Built
-   from the tokens in app.css; the only new colours are Google's own "G"
-   mark, inline in index.html, which Google asks not to recolour. */
+/* app: first launch (intro.js): a black screen, the intro, the sign-in
+   screen, then the walkthrough. Built from the tokens in app.css; the only
+   new colours are Google's own "G" mark, inline in index.html, which Google
+   asks not to recolour. The black is --bg0, the window's own background. */
 
-/* ── intro: LSM layers assemble, compact, resolve into the wordmark ── */
-.intro{position:absolute;inset:0;z-index:5;background:var(--bg0);display:grid;place-items:center;overflow:hidden;transition:opacity .2s}
-.intro.out{opacity:0}
-.intro-err{position:absolute;top:0;left:0;right:0;background:var(--bg1)}
-.stage{position:relative;width:420px;height:300px}
+/* ── the gate: covers the whole window, title bar included ── */
+.gate{position:fixed;inset:0;z-index:20;background:var(--bg0);overflow:auto;transition:opacity .24s}
+.gate.gone{opacity:0;pointer-events:none}
+/* failsafe: if the scripts never take over, the app shows after 4 s */
+.gate.boot{animation:gate-off 0s 4s forwards}
+@keyframes gate-off{to{visibility:hidden;pointer-events:none}}
+.gate-drag{position:fixed;top:0;left:0;right:0;height:32px;z-index:2}
 
-.layers{position:absolute;left:0;right:0;top:0;height:220px;transition:opacity .22s}
-.ly{position:absolute;left:0;right:0;height:0;transition:transform .3s cubic-bezier(.5,0,.75,0)}
-.ly:nth-child(1){top:52px;z-index:5}.ly:nth-child(2){top:80px;z-index:4}.ly:nth-child(3){top:108px;z-index:3}
-.ly:nth-child(4){top:136px;z-index:2}.ly:nth-child(5){top:164px;z-index:1}
-.lz{position:absolute;left:0;right:0;top:0;animation:ly-in .28s cubic-bezier(.2,.7,.2,1) both}
-.ly:nth-child(2) .lz{animation-delay:.11s}.ly:nth-child(3) .lz{animation-delay:.22s}
-.ly:nth-child(4) .lz{animation-delay:.33s}.ly:nth-child(5) .lz{animation-delay:.44s}
-@keyframes ly-in{from{opacity:0;transform:translateY(-26px)}}
-/* a plane: a square seen from above at an angle; each level is bigger, as in an LSM tree */
-.ly i{position:absolute;left:50%;top:0;width:130px;height:130px;margin:-65px 0 0 -65px;border:1px solid var(--t4);background:var(--bg2);opacity:.78}
-.ly:nth-child(1) i{border-color:var(--blue);transform:rotateX(60deg) rotateZ(45deg) scale(.62)}
-.ly:nth-child(2) i{transform:rotateX(60deg) rotateZ(45deg) scale(.74)}
-.ly:nth-child(3) i{transform:rotateX(60deg) rotateZ(45deg) scale(.86)}
-.ly:nth-child(4) i{transform:rotateX(60deg) rotateZ(45deg)}
-.ly:nth-child(5) i{transform:rotateX(60deg) rotateZ(45deg) scale(1.14)}
-.ly span{position:absolute;top:-8px;font-family:var(--mono);font-size:10.5px;color:var(--t3);white-space:nowrap;transition:opacity .15s}
-.ly:nth-child(1) span{left:calc(50% + 70px);color:var(--blue)}.ly:nth-child(2) span{left:calc(50% + 80px)}
-.ly:nth-child(3) span{left:calc(50% + 91px)}.ly:nth-child(4) span{left:calc(50% + 104px)}.ly:nth-child(5) span{left:calc(50% + 117px)}
-/* compaction: every level merges into the middle one */
-.intro.a2 .ly:nth-child(1){transform:translateY(56px)}.intro.a2 .ly:nth-child(2){transform:translateY(28px)}
-.intro.a2 .ly:nth-child(4){transform:translateY(-28px)}.intro.a2 .ly:nth-child(5){transform:translateY(-56px)}
-.intro.a2 .ly span{opacity:0}
-.intro.a3 .layers{opacity:0}
+/* ── the intro: the website's slab mark and counter, then a zoom through ── */
+.gi{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;z-index:1}
+.gi-in{display:flex;flex-direction:column;align-items:center;gap:20px}
+.gi.on .gi-in{animation:gi-zoom 1.18s cubic-bezier(.16,1,.3,1) both}
+@keyframes gi-zoom{from{transform:scale(.9)}}
+.gi.out .gi-in{transform:scale(3.2);opacity:0;transition:transform .78s cubic-bezier(.76,0,.24,1),opacity .5s cubic-bezier(.76,0,.24,1) .2s}
+.gi-mark{width:54px;height:54px;color:var(--t0)}
+.gi-mark svg{width:100%;height:100%;display:block}
+.gi-mark .s{fill:currentColor;opacity:0;transform:translateY(7px)}
+.gi.on .gi-mark .s{animation:slab .62s cubic-bezier(.16,1,.3,1) forwards}
+.gi.on .gi-mark .s1{animation-delay:.04s}
+.gi.on .gi-mark .s2{animation-delay:.19s;animation-name:slab-dim;--o:.62}
+.gi.on .gi-mark .s3{animation-delay:.34s;animation-name:slab-dim;--o:.32}
+@keyframes slab{to{opacity:1;transform:none}}
+@keyframes slab-dim{to{opacity:var(--o);transform:none}}
+.gi-n{font-family:var(--mono);font-size:11px;letter-spacing:.22em;color:var(--t3)}
 
-.say{position:absolute;left:0;right:0;top:98px;margin:0;text-align:center;font-size:15px;font-weight:500;color:var(--t0);animation:say-in .25s ease-out both}
-.say .wm{font-family:var(--mono);font-weight:500}
-.say3{top:122px;font-weight:400;color:var(--t1);animation-delay:.3s}
-.say3 .wm{color:var(--t0)}
-@keyframes say-in{from{opacity:0;transform:translateY(5px)}}
+/* ── the sign-in screen: a centred panel on black ── */
+.si{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:48px 20px 28px}
+.si.rise .r{animation:si-in .6s cubic-bezier(.16,1,.3,1) both}
+.si.rise .si-brand{animation-delay:.18s}.si.rise .si-what{animation-delay:.22s}.si.rise .si-auth{animation-delay:.26s}
+.si.rise .si-local{animation-delay:.3s}.si.rise .si-srv{animation-delay:.34s}.si.rise .si-links{animation-delay:.4s}
+@keyframes si-in{from{opacity:0;transform:translateY(8px)}}
+.si-panel{width:360px;max-width:100%;background:var(--bg1);border:1px solid var(--line);padding:26px 26px 0}
+.si-brand{display:flex;align-items:center;gap:10px}
+.si-mark{width:22px;height:22px;color:var(--t0);flex:none}
+.si-mark svg{width:100%;height:100%;display:block}
+.si-mark .s{fill:currentColor}.si-mark .s2{opacity:.62}.si-mark .s3{opacity:.32}
+.si-brand h1{margin:0;font-family:var(--mono);font-size:15px;font-weight:500;color:var(--t0)}
+.si-what{margin:10px 0 20px;font-size:12px;line-height:1.55;color:var(--t2)}
 
-/* Continue with Google: the dark "neutral" button from Google's guidance,
-   with the house's square corners and Geist instead of Roboto */
-.gsi{position:absolute;left:0;right:0;top:146px;display:flex;flex-direction:column;align-items:center;gap:10px;animation:say-in .2s ease-out both}
-.gbtn{display:inline-flex;align-items:center;gap:10px;height:32px;padding:0 12px;background:var(--bg1);border:1px solid var(--t3);color:var(--t1);font-size:12.5px;font-weight:500}
-.gbtn:hover{background:var(--hl);color:var(--t0)}
-.gbtn:focus-visible{outline:1px solid var(--blue);outline-offset:1px}
-.gbtn svg{width:16px;height:16px;flex:none}
-.gsi .later{margin:0;max-width:400px;text-align:center;font-size:11px;line-height:1.5;color:var(--t2)}
+.si-auth{display:flex;flex-direction:column;gap:6px}
+.si-btn{display:flex;align-items:center;justify-content:center;gap:9px;height:32px;padding:0 12px;border:1px solid var(--line);background:var(--bg0);color:var(--t1);font-size:12px;font-weight:500}
+.si-btn:hover{background:var(--hl);color:var(--t0)}
+.si-btn svg{width:15px;height:15px;flex:none}
+.si-or{display:flex;align-items:center;gap:10px;margin:8px 0 4px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3)}
+.si-or::before,.si-or::after{content:"";flex:1;height:1px;background:var(--line)}
+.si-auth label{font-size:11px;color:var(--t2);margin-top:2px}
+.si-auth .in{height:30px}
+.si-wide{width:100%;height:30px;margin-top:4px}
+.si-msg{margin:12px 0 0}
+.si-msg::before{background:var(--blue)}
 
-/* home: the levels again, edge on, growing like an LSM tree's */
-.bars{position:absolute;left:0;right:0;top:72px;display:flex;flex-direction:column;align-items:center;gap:5px}
-.bars b{display:block;height:1px;background:var(--t4);animation:bar-in .32s cubic-bezier(.2,.7,.2,1) both}
-.bars b:nth-child(1){width:44px;background:var(--blue)}
-.bars b:nth-child(2){width:84px;animation-delay:.06s}.bars b:nth-child(3){width:132px;animation-delay:.12s}
-.bars b:nth-child(4){width:190px;animation-delay:.18s}.bars b:nth-child(5){width:260px;animation-delay:.24s}
-@keyframes bar-in{from{transform:scaleX(0)}}
+.si-local{margin:16px -26px 0;padding:16px 26px;border-top:1px solid var(--line2)}
+.si-local .si-wide{margin:0}
+.si-hint{margin:8px 0 0;font-size:11px;line-height:1.5;color:var(--t2)}
 
-/* a skip shows the end state at once; the text still shows */
-.intro.now *{animation:none!important;transition:none!important}
+/* the bundled server, starting in the background meanwhile */
+.si-srv{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin:0 -26px;padding:9px 26px;border-top:1px solid var(--line2);font-size:11px}
+.si-srv-l{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3)}
+.si-srv .msg{flex:1 0 100%;order:3;font-family:var(--mono);font-size:11px;color:var(--t2);overflow-wrap:anywhere}
+.si-srv:not(.fail) .msg{flex:1 1 auto;order:0;text-align:right}
+.si-srv.fail .msg{color:var(--t1)}
+.si-srv .btn{order:4}
+
+.si-links{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 18px;max-width:560px}
+.si-links button{font-size:11.5px;color:var(--t2);padding:2px 0}
+.si-links button::after{content:" ↗";color:var(--t3)}
+.si-links button:hover{color:var(--t0)}
+.si-linkerr{margin:0;font-family:var(--mono);font-size:11px;color:var(--t1)}
 
 /* ── walkthrough: a tab in the bottom panel ── */
 .pt-tour{display:inline-flex;align-items:center;gap:6px}
@@ -83,5 +96,6 @@
 .spot.low span{bottom:auto;top:100%}
 
 @media (prefers-reduced-motion:reduce){
-  .intro *,.intro,.spot{animation:none!important;transition:none!important}
+  .gate,.gate *,.spot{animation:none!important;transition:none!important}
+  .gate.boot{animation:gate-off 0s 4s forwards!important}
 }

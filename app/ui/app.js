@@ -229,8 +229,7 @@
       $('banner-msg').textContent = s.error || 'The server stopped.';
     }
     $('banner-restart').disabled = busy;
-    if (isLocal && s.phase === 'failed') pill($('intro-err-pill'), 'crit', 'stopped');
-    YIntro.down(isLocal && s.phase === 'failed' ? (s.error || 'The server stopped.') : null, true);
+    YIntro.server({ phase: s.phase, addr: s.addr, error: s.error });   // the bundled server, whichever project is open
     $('st-banner').hidden = !down;
     if (down) {
       pill($('st-pill'), 'crit', isLocal ? 'stopped' : 'unreachable');
@@ -335,8 +334,7 @@
     pill($('conn-state'), 'crit', 'no');
     S.ready = false;
     S.offlineMsg = err || 'This window runs inside the youdaheDB app; opened on its own it has no server to talk to.';
-    pill($('intro-err-pill'), 'crit', 'not connected');
-    YIntro.down($('banner-msg').textContent, false);
+    YIntro.server({ phase: 'offline', error: $('banner-msg').textContent });
     drawProjects();
     drawData();
   }
@@ -1326,6 +1324,7 @@
 
   /* ── keys ── */
   document.addEventListener('keydown', function (e) {
+    if (YIntro.open()) return;     // the first-launch screens cover the app
     var mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('search-in').focus(); return; }
     if (mod && /^[1-4]$/.test(e.key)) { e.preventDefault(); setView(ORDER[+e.key - 1]); return; }
@@ -1346,7 +1345,7 @@
   setView('data');
   drawLogs(true);
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
-  // first launch: the intro and walkthrough (intro.js), while the server starts
+  // first launch: black screen, intro, sign-in, walkthrough (intro.js), while the server starts
   YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke });
   if (invoke) { loadProjects(); poll(); } else offline();
 })();
