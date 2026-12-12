@@ -517,3 +517,36 @@ fn split_entry_inverts_the_key_layout() {
         assert_eq!(split_entry(bad), None, "{bad:?}");
     }
 }
+
+#[test]
+fn one_write_over_the_cap_on_two_building_indexes_fails_both() {
+    let (_m, e) = db(12);
+    // enough documents that the backfill is still running when the write
+    // lands, for both indexes
+    for i in 0..3000 {
+        e.doc_insert("c", &format!("{i:05}"), &j(r#"{"t":1,"s":1}"#))
+            .unwrap();
+    }
+    e.create_index("c", "t").unwrap();
+    e.create_index("c", "s").unwrap();
+    let many: Vec<String> = (0..MAX_ENTRIES_PER_DOC + 1)
+        .map(|i| i.to_string())
+        .collect();
+    let many = many.join(",");
+    let doc = j(&format!(r#"{{"t":[{many}],"s":[{many}]}}"#));
+    match e.doc_upsert("c", "00000", &doc) {
+        // both were still building: both fail
+        Ok(()) => {
+            settle(&e, "c");
+            for d in e.indexes("c").unwrap() {
+                assert!(matches!(d.state, IndexState::Failed(_)), "{d:?}");
+            }
+        }
+        // one already ready: the write is refused, nothing changes
+        Err(DocError::Invalid(_)) => {
+            settle(&e, "c");
+            assert_exact(&e, "c");
+        }
+        Err(other) => panic!("{other:?}"),
+    }
+}

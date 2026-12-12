@@ -501,10 +501,12 @@ impl Engine {
         old: Option<&Value>,
         new: Option<&Value>,
         batch: &mut WriteBatch,
-    ) -> DocResult<Option<Failing>> {
+    ) -> DocResult<Vec<Failing>> {
         let defs = self.doc_locks().defs_of(coll);
         let mut total = 0;
-        let mut failing = None;
+        // every building index the write pushes over the cap fails, not
+        // just the first: one left building would go ready without it
+        let mut failing = Vec::new();
         let mut order: Vec<&IndexDef> = defs.iter().filter(|d| d.state.maintained()).collect();
         // ready indexes count first: a building one gives way to them
         order.sort_by_key(|d| d.state != IndexState::Ready);
@@ -521,7 +523,7 @@ impl Engine {
                         def.path
                     )));
                 }
-                failing.get_or_insert(Failing {
+                failing.push(Failing {
                     gen: def.gen,
                     path: def.path.clone(),
                     reason,
@@ -536,7 +538,7 @@ impl Engine {
                 batch.put(k, "");
             }
         }
-        if let Some(f) = &failing {
+        for f in &failing {
             if let Some(def) = defs.iter().find(|d| d.gen == f.gen) {
                 let failed = IndexDef {
                     state: IndexState::Failed(f.reason.clone()),
@@ -555,39 +557,43 @@ impl Engine {
             .any(|d| d.state.maintained())
     }
 
-    // Commits a write that fails a building index, its `failed`
-    // definition in the batch. If the index went ready meanwhile, it can't
-    // fail any more: the write is refused, like any write a ready index
-    // can't take. Disk and cache change together under the definitions lock.
+    // Commits a write that fails building indexes, their `failed`
+    // definitions in the batch. If one went ready meanwhile, it can't fail
+    // any more: the write is refused, like any write a ready index can't
+    // take. Disk and cache change together under the definitions lock.
     pub(super) fn commit_failing(
         &self,
         coll: &str,
-        f: Failing,
+        failing: Vec<Failing>,
         batch: WriteBatch,
     ) -> DocResult<()> {
         let mut defs = self.doc_locks().defs();
-        let state = defs
-            .get(coll)
-            .and_then(|ds| ds.iter().find(|d| d.gen == f.gen))
-            .map(|d| d.state.clone());
-        match state {
-            Some(IndexState::Building) => {}
-            Some(IndexState::Ready) => {
-                return Err(DocError::Invalid(format!(
-                    "{}; the index on {:?} needs one per distinct value at its path",
-                    f.reason, f.path
-                )))
-            }
-            // failed or dropping already: the failed definition in the
-            // batch would undo that, so it goes without it
-            _ => {
-                return Err(DocError::Invalid(
-                    "the collection's indexes changed during the write; retry it".into(),
-                ))
+        for f in &failing {
+            let state = defs
+                .get(coll)
+                .and_then(|ds| ds.iter().find(|d| d.gen == f.gen))
+                .map(|d| d.state.clone());
+            match state {
+                Some(IndexState::Building) => {}
+                Some(IndexState::Ready) => {
+                    return Err(DocError::Invalid(format!(
+                        "{}; the index on {:?} needs one per distinct value at its path",
+                        f.reason, f.path
+                    )))
+                }
+                // failed or dropping already: the failed definition in the
+                // batch would undo that, so it goes without it
+                _ => {
+                    return Err(DocError::Invalid(
+                        "the collection's indexes changed during the write; retry it".into(),
+                    ))
+                }
             }
         }
         self.write_system(batch).map_err(super::batch_error)?;
-        set_state_locked(&mut defs, coll, f.gen, IndexState::Failed(f.reason));
+        for f in failing {
+            set_state_locked(&mut defs, coll, f.gen, IndexState::Failed(f.reason));
+        }
         Ok(())
     }
 }

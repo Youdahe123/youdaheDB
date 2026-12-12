@@ -270,12 +270,13 @@ impl Engine {
                 }
             }
         };
-        match failing {
-            None => self.write_system(batch).map_err(batch_error)?,
-            // the index's state is checked and changed under the
+        if failing.is_empty() {
+            self.write_system(batch).map_err(batch_error)?;
+        } else {
+            // the indexes' states are checked and changed under the
             // definitions lock, held through the commit, so the backfill
-            // can't mark it ready in between
-            Some(f) => self.commit_failing(coll, f, batch)?,
+            // can't mark one ready in between
+            self.commit_failing(coll, failing, batch)?;
         }
         Ok(())
     }
