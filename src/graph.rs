@@ -675,10 +675,10 @@ impl Engine {
     }
 
     /// One page of [`Engine::graph_neighbours`]: the rows strictly after
-    /// the `(label, id)` cursor `after`, at most `limit` of them, ending
-    /// early once their key and value bytes reach `max_bytes`. Holds at
-    /// least one row if any remain; empty means done. With a label filter,
-    /// the cursor's label must be that label.
+    /// the `(label, id)` cursor `after`, at most `limit` of them (0 counts
+    /// as 1), ending early once their key and value bytes reach
+    /// `max_bytes`. Holds at least one row if any remain; empty means
+    /// done. With a label filter, the cursor's label must be that label.
     #[allow(clippy::too_many_arguments)]
     pub fn graph_neighbours_page(
         &self,
