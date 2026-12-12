@@ -42,10 +42,11 @@ fn model_prefix(m: &Model, p: &str) -> Vec<(String, String)> {
 }
 
 // keys that are prefixes of each other, the empty key, NUL, multibyte UTF-8
-// and the highest code point
+// and the highest code point. A key can't start with NUL (that range is
+// reserved, #127), so "\u{1}", the first key after it, stands in.
 const KEYS: &[&str] = &[
     "",
-    "\0",
+    "\u{1}",
     "a",
     "a\0",
     "a\0\0",

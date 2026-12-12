@@ -173,7 +173,7 @@ fn every_command_in_json() {
 }
 
 #[test]
-fn control_characters_are_escaped_unless_raw_or_json() {
+fn control_characters_are_escaped_unless_raw() {
     let srv = start(false);
     let nasty = "a\u{1b}[2Jb\tc\nd\\e\u{0}f\u{202e}g";
     // a NUL can't go through argv: send the value on stdin
@@ -189,7 +189,7 @@ fn control_characters_are_escaped_unless_raw_or_json() {
     assert_eq!(ok(&run(&srv, &["get", "--raw", "k"])), nasty);
     assert_eq!(
         ok(&run(&srv, &["--json", "get", "k"])),
-        "{\"key\":\"k\",\"value\":\"a\\u001b[2Jb\\tc\\nd\\\\e\\u0000f\u{202e}g\"}\n"
+        "{\"key\":\"k\",\"value\":\"a\\u001b[2Jb\\tc\\nd\\\\e\\u0000f\\u202eg\"}\n"
     );
 }
 
@@ -592,4 +592,161 @@ fn a_script_whose_reader_goes_away_fails() {
         String::from_utf8_lossy(&o.stderr)
     );
     assert_eq!(run(&srv, &["get", "k19999"]).code, 1, "the script stopped");
+}
+
+// ---- documents (#127) ----
+
+#[test]
+fn documents_from_the_command_line() {
+    let srv = start(false);
+    let addr = srv.addr();
+    assert_eq!(
+        ok(&run(
+            &srv,
+            &["doc", "insert", "users", "ada", r#"{ "name": "Ada" }"#]
+        )),
+        "OK\n"
+    );
+    let dup = run(&srv, &["doc", "insert", "users", "ada", "{}"]);
+    assert_eq!(dup.code, 7, "{}", dup.stderr);
+    assert_eq!(
+        ok(&run(&srv, &["doc", "get", "users", "ada"])),
+        "{\"name\":\"Ada\"}\n"
+    );
+    assert_eq!(run(&srv, &["doc", "get", "users", "nobody"]).code, 1);
+    assert_eq!(
+        ok(&run(
+            &srv,
+            &["doc", "patch", "users", "ada", r#"{"age":36}"#]
+        )),
+        "{\"name\":\"Ada\",\"age\":36}\n"
+    );
+    assert_eq!(run(&srv, &["doc", "replace", "users", "zed", "{}"]).code, 1);
+    assert_eq!(run(&srv, &["doc", "patch", "users", "zed", "{}"]).code, 1);
+    // the JSON from stdin, with a string that needs escapes
+    let o = cli(
+        &[
+            "--addr",
+            &addr,
+            "--no-retry",
+            "doc",
+            "upsert",
+            "users",
+            "zed",
+            "-",
+        ],
+        "{\"bio\":\"line1\\nline2 \u{202e}evil\"}",
+    );
+    assert_eq!(ok(&o), "OK\n");
+    // still JSON, with the bidi override escaped
+    assert_eq!(
+        ok(&run(&srv, &["doc", "get", "users", "zed"])),
+        "{\"bio\":\"line1\\nline2 \\u202eevil\"}\n"
+    );
+    assert_eq!(
+        ok(&run(&srv, &["doc", "list", "users"])),
+        "ada\t{\"name\":\"Ada\",\"age\":36}\nzed\t{\"bio\":\"line1\\nline2 \\u202eevil\"}\n"
+    );
+    assert_eq!(
+        ok(&run(&srv, &["doc", "list", "--limit", "1", "users"])),
+        "ada\t{\"name\":\"Ada\",\"age\":36}\n"
+    );
+    assert_eq!(ok(&run(&srv, &["collections"])), "users\n");
+    assert_eq!(
+        ok(&run(&srv, &["--json", "doc", "get", "users", "ada"])),
+        "{\"collection\":\"users\",\"id\":\"ada\",\"doc\":{\"name\":\"Ada\",\"age\":36}}\n"
+    );
+    assert_eq!(
+        ok(&run(&srv, &["--json", "collections"])),
+        "{\"collection\":\"users\"}\n"
+    );
+    assert_eq!(ok(&run(&srv, &["doc", "delete", "users", "zed"])), "OK\n");
+    assert_eq!(run(&srv, &["doc", "delete", "users", "zed"]).code, 1);
+    // bad input
+    let bad = run(&srv, &["doc", "insert", "users", "x", "[1]"]);
+    assert_eq!(bad.code, 5, "{}", bad.stderr);
+    assert!(bad.stderr.contains("object"), "{}", bad.stderr);
+    assert_eq!(run(&srv, &["doc", "insert", "bad name", "x", "{}"]).code, 2);
+    assert_eq!(run(&srv, &["doc"]).code, 2);
+    assert_eq!(run(&srv, &["doc", "frob", "a"]).code, 2);
+    assert_eq!(run(&srv, &["doc", "get", "users"]).code, 2);
+    // interactive
+    let o = cli(
+        &["--addr", &addr, "--no-retry"],
+        "doc insert notes n1 \"{\\\"t\\\":1}\"\ndoc get notes n1\ndoc get notes n2\ncollections\n",
+    );
+    assert_eq!(ok(&o), "OK\n{\"t\":1}\n(nil)\nnotes\nusers\n");
+}
+
+#[test]
+fn indexes_and_find_from_the_command_line() {
+    let srv = start(false);
+    for (id, doc) in [
+        ("ada", r#"{"age":36,"city":"London"}"#),
+        ("bob", r#"{"age":17,"city":"Paris"}"#),
+        ("cy", r#"{"age":52,"city":"London"}"#),
+    ] {
+        ok(&run(&srv, &["doc", "insert", "users", id, doc]));
+    }
+    assert_eq!(ok(&run(&srv, &["index", "create", "users", "age"])), "OK\n");
+    assert_eq!(
+        ok(&run(&srv, &["index", "create", "users", "city"])),
+        "OK\n"
+    );
+    assert_eq!(run(&srv, &["index", "create", "users", "age"]).code, 7);
+    let t = std::time::Instant::now();
+    loop {
+        let o = ok(&run(&srv, &["index", "list", "users"])).to_string();
+        if o == "age\tready\ncity\tready\n" {
+            break;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "{o}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let find = |args: &[&str]| {
+        let mut a = vec!["doc", "find", "users"];
+        a.extend_from_slice(args);
+        ok(&run(&srv, &a))
+            .lines()
+            .map(|l| l.split('\t').next().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(find(&["city", "=", "London"]), ["ada", "cy"]);
+    assert_eq!(find(&["city", "eq", "\"London\""]), ["ada", "cy"]);
+    assert_eq!(find(&["age", "gt", "18"]), ["ada", "cy"]);
+    assert_eq!(find(&["age", ">=", "17", "<", "40"]), ["bob", "ada"]);
+    assert_eq!(
+        ok(&run(
+            &srv,
+            &["doc", "find", "--limit", "1", "users", "age", "gte", "0"]
+        )),
+        "bob\t{\"age\":17,\"city\":\"Paris\"}\n"
+    );
+    assert_eq!(
+        ok(&run(
+            &srv,
+            &["--json", "doc", "find", "users", "age", "=", "36"]
+        )),
+        "{\"id\":\"ada\",\"doc\":{\"age\":36,\"city\":\"London\"}}\n"
+    );
+    assert_eq!(
+        ok(&run(&srv, &["--json", "index", "list", "users"])),
+        "{\"path\":\"age\",\"index\":{\"state\":\"ready\"}}\n{\"path\":\"city\",\"index\":{\"state\":\"ready\"}}\n"
+    );
+    // no index; bad operators and shapes
+    assert_eq!(
+        run(&srv, &["doc", "find", "users", "name", "=", "x"]).code,
+        1
+    );
+    for bad in [
+        &["doc", "find", "users", "age", "~", "1"][..],
+        &["doc", "find", "users", "age", "=", "1", "=", "2"],
+        &["doc", "find", "users", "age", ">", "1", ">", "2"],
+        &["doc", "find", "users", "age"],
+        &["index", "make", "users", "age"],
+    ] {
+        assert_eq!(run(&srv, bad).code, 2, "{bad:?}");
+    }
+    assert_eq!(ok(&run(&srv, &["index", "drop", "users", "city"])), "OK\n");
+    assert_eq!(run(&srv, &["index", "drop", "users", "nope"]).code, 1);
 }

@@ -59,7 +59,7 @@ pub struct MemEnv {
     rng: AtomicU64,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -726,8 +726,6 @@ mod tests {
     // QA (#71): adversarial tests against MemEnv and the engine on MemEnv
     // ---------------------------------------------------------------------
 
-    use std::sync::atomic::AtomicBool;
-
     fn qa_rng(state: &mut u64) -> u64 {
         *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = *state;
@@ -736,191 +734,7 @@ mod tests {
         z ^ (z >> 31)
     }
 
-    /// Wraps a MemEnv and "pulls the plug" right before the `budget`-th
-    /// mutating operation: MemEnv::crash() runs and every later call, through
-    /// the env or any handle it gave out, fails without touching state.
-    struct Dying {
-        mem: Arc<MemEnv>,
-        budget: Mutex<u64>,
-        dead: AtomicBool,
-        ticks: AtomicU64,
-    }
-
-    fn dead_err() -> io::Error {
-        io::Error::other("qa: process is dead")
-    }
-
-    impl Dying {
-        fn new(mem: &Arc<MemEnv>, budget: u64) -> Arc<Dying> {
-            Arc::new(Dying {
-                mem: mem.clone(),
-                budget: Mutex::new(budget),
-                dead: AtomicBool::new(false),
-                ticks: AtomicU64::new(0),
-            })
-        }
-        fn check(&self) -> io::Result<()> {
-            if self.dead.load(Ordering::SeqCst) {
-                Err(dead_err())
-            } else {
-                Ok(())
-            }
-        }
-        fn tick(&self) -> io::Result<()> {
-            self.check()?;
-            let mut b = lock(&self.budget);
-            if *b == 0 {
-                self.dead.store(true, Ordering::SeqCst);
-                self.mem.crash();
-                return Err(dead_err());
-            }
-            *b -= 1;
-            self.ticks.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn wrap(self: &Arc<Self>, f: Box<dyn EnvFile>) -> Box<dyn EnvFile> {
-            Box::new(DyingFile {
-                inner: f,
-                env: self.clone(),
-            })
-        }
-    }
-
-    struct DyingFile {
-        inner: Box<dyn EnvFile>,
-        env: Arc<Dying>,
-    }
-
-    impl Read for DyingFile {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.env.check()?;
-            self.inner.read(buf)
-        }
-    }
-    impl Write for DyingFile {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.env.tick()?;
-            self.inner.write(buf)
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            self.env.check()?;
-            self.inner.flush()
-        }
-    }
-    impl Seek for DyingFile {
-        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-            self.env.check()?;
-            self.inner.seek(pos)
-        }
-    }
-    impl EnvFile for DyingFile {
-        fn sync_all(&self) -> io::Result<()> {
-            self.env.tick()?;
-            self.inner.sync_all()
-        }
-        fn set_len(&self, len: u64) -> io::Result<()> {
-            self.env.tick()?;
-            self.inner.set_len(len)
-        }
-        fn len(&self) -> io::Result<u64> {
-            self.env.check()?;
-            self.inner.len()
-        }
-    }
-
-    // newtype so we can implement Env on Arc<Dying> and keep `wrap`
-    struct DyingEnv(Arc<Dying>);
-
-    impl Env for DyingEnv {
-        fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
-            self.0.check()?;
-            Ok(self.0.wrap(self.0.mem.open_read(path)?))
-        }
-        fn open_rw(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
-            self.0.check()?;
-            Ok(self.0.wrap(self.0.mem.open_rw(path)?))
-        }
-        fn open_append(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
-            self.0.tick()?;
-            Ok(self.0.wrap(self.0.mem.open_append(path)?))
-        }
-        fn create_truncate(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
-            self.0.tick()?;
-            Ok(self.0.wrap(self.0.mem.create_truncate(path)?))
-        }
-        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            self.0.tick()?;
-            self.0.mem.rename(from, to)
-        }
-        fn remove_file(&self, path: &Path) -> io::Result<()> {
-            self.0.tick()?;
-            self.0.mem.remove_file(path)
-        }
-        fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-            self.0.check()?;
-            self.0.mem.read_dir(path)
-        }
-        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-            self.0.tick()?;
-            self.0.mem.create_dir_all(path)
-        }
-        fn exists(&self, path: &Path) -> bool {
-            self.0.mem.exists(path)
-        }
-        fn sync_dir(&self, path: &Path) -> io::Result<()> {
-            self.0.tick()?;
-            self.0.mem.sync_dir(path)
-        }
-        fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>> {
-            self.0.tick()?;
-            self.0.mem.lock_file(path)
-        }
-        fn now(&self) -> Duration {
-            self.0.mem.now()
-        }
-        fn next_u64(&self) -> u64 {
-            self.0.mem.next_u64()
-        }
-        fn spawn(
-            &self,
-            name: &str,
-            body: crate::env::ThreadBody,
-        ) -> io::Result<Box<dyn crate::env::EnvThread>> {
-            self.0.mem.spawn(name, body)
-        }
-        fn sleep(&self, d: Duration) {
-            self.0.mem.sleep(d)
-        }
-        fn listen(
-            &self,
-            addr: std::net::SocketAddr,
-        ) -> std::io::Result<Box<dyn crate::env::EnvListener>> {
-            self.0.mem.listen(addr)
-        }
-        fn connect(
-            &self,
-            addr: std::net::SocketAddr,
-            timeout: Duration,
-        ) -> std::io::Result<Box<dyn crate::env::EnvStream>> {
-            self.0.mem.connect(addr, timeout)
-        }
-
-        fn fill_secure_random(&self, buf: &mut [u8]) -> std::io::Result<()> {
-            self.0.mem.fill_secure_random(buf)
-        }
-
-        fn create_private(
-            &self,
-
-            path: &std::path::Path,
-        ) -> std::io::Result<Box<dyn crate::env::EnvFile>> {
-            self.0.mem.create_private(path)
-        }
-
-        fn is_private(&self, path: &std::path::Path) -> std::io::Result<bool> {
-            self.0.mem.is_private(path)
-        }
-    }
+    use crate::env::dying::{Dying, DyingEnv};
 
     const QA_KEYS: u64 = 40;
 

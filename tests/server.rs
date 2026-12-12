@@ -278,16 +278,16 @@ fn the_handshake_must_come_first_and_agree() {
 
     let mut c = Client::raw(&server);
     assert_eq!(
-        code(c.call(&hello(2, 5, "NONE"))),
+        code(c.call(&hello(3, 5, "NONE"))),
         ErrorCode::UNSUPPORTED_VERSION
     );
     assert!(c.closed());
 
-    // a range that includes 1 is fine
+    // a wide range gets the newest version the server speaks (#127)
     let mut c = Client::raw(&server);
     assert!(matches!(
         c.call(&hello(0, 9, "NONE")),
-        Response::Welcome { version: 1, .. }
+        Response::Welcome { version: 2, .. }
     ));
 
     let mut c = Client::raw(&server);

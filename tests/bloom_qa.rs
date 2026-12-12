@@ -152,7 +152,8 @@ fn adversarially_similar_keys_have_no_false_negatives() {
     let dir = fresh_dir("similar");
     let path = dir.to_str().unwrap().to_string();
     let mut keys: Vec<String> = vec![String::new()];
-    for b in 0u8..=255 {
+    // keys starting with NUL are reserved (#127); 1 is the lowest user byte
+    for b in 1u8..=255 {
         keys.push(char::from(b).to_string());
         keys.push(format!("{}{}", char::from(b), char::from(b)));
     }

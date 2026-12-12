@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::time::Duration;
 
-use youdaheDB::client::{Client, Error, Options, Retry};
+use youdaheDB::client::{Client, Error, FindCond, Options, Retry};
 use youdaheDB::wire::{ErrorCode, MAX_VALUE_LEN};
 
 const HELP: &str = "\
@@ -46,6 +46,30 @@ commands:
                         rows with START <= key < END, one per line
   ping
 
+documents (#127; the server must speak protocol version 2):
+  doc insert COLL ID JSON   add a JSON object; fails (exit 7) if ID exists
+  doc get COLL ID           print it as JSON (bidi and invisible
+                            characters as \\uXXXX escapes)
+  doc replace COLL ID JSON  swap the whole document; it must exist
+  doc upsert COLL ID JSON   write it whether or not it exists
+  doc patch COLL ID PATCH   RFC 7396 merge patch (null removes a field);
+                            prints the result
+  doc delete COLL ID
+  doc list [--limit N] COLL documents in id order, `ID<TAB>JSON` per line
+  collections               every collection that has had a document
+  doc find [--limit N] COLL PATH OP VALUE [OP VALUE]
+                            documents whose field PATH (a.b.c) meets the
+                            condition, via an index on it. OP is = > >= < <=
+                            (or eq gt gte lt lte, no shell quoting needed);
+                            two for a range. VALUE is JSON (36, true,
+                            \"36\"); a bare word is a string: city = London
+  index create COLL PATH    index a field; existing documents are added in
+                            the background (index list shows progress)
+  index drop COLL PATH
+  index list COLL           PATH<TAB>STATE (building, ready, failed, dropping)
+                        JSON or PATCH `-` reads it from stdin. COLL is 1-64
+                        of A-Z a-z 0-9 _ -; ID is 1-512 bytes.
+
   `--` after the command ends its options: `get -- --odd-key`.
 
 output: values are printed with control characters escaped (\\t \\n \\r \\e
@@ -54,14 +78,18 @@ break the one-row-per-line format. Use --raw or --json for exact values.
 
 exit codes:
   0  success
-  1  get: the key has no value
+  1  get: the key has no value; doc get, replace, patch, delete: no such
+     document
   2  usage: bad options or command, password file, value too large
   3  retry later: couldn't connect, timed out, connection lost, server busy
-     or stopping (a put or delete that failed this way may have happened)
+     or stopping (a put or delete that failed this way may have happened);
+     doc find on an index still being built
   4  login failed, or the server needs a login
   5  the server refused the request
   6  protocol: the server sent something wrong, or couldn't prove it's
      the real server
+  7  doc insert: a document with that id already exists;
+     index create: that index exists
 
 interactive: commands one per line; \"double quotes\" hold spaces and take
 \\\" \\\\ \\n \\t \\r \\e \\xHH (00-7F) \\u{HEX}; 'single quotes' are literal.
@@ -79,6 +107,7 @@ const RETRY_LATER: i32 = 3;
 const AUTH: i32 = 4;
 const SERVER: i32 = 5;
 const PROTOCOL: i32 = 6;
+const CONFLICT: i32 = 7;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -179,6 +208,14 @@ fn classify(e: &Error) -> Fail {
         Error::Server { code, .. } if *code == ErrorCode::UNSUPPORTED_VERSION => {
             (PROTOCOL, "protocol")
         }
+        Error::Server { code, .. } if *code == ErrorCode::CONFLICT => (CONFLICT, "conflict"),
+        Error::Server { code, .. } if *code == ErrorCode::INDEX_BUILDING => {
+            (RETRY_LATER, "index_building")
+        }
+        Error::Server { code, .. } if *code == ErrorCode::NOT_FOUND => (NOT_FOUND, "not_found"),
+        Error::Server { code, .. } if *code == ErrorCode::INVALID_DOCUMENT => {
+            (SERVER, "invalid_document")
+        }
         Error::Server { .. } => (SERVER, "server"),
         Error::Protocol(_) => (PROTOCOL, "protocol"),
         Error::InvalidInput(_) => (USAGE, "invalid_input"),
@@ -263,6 +300,43 @@ enum Cmd {
         limit: Option<u64>,
     },
     Ping,
+    /// doc insert, replace, upsert or patch
+    DocWrite {
+        op: &'static str,
+        coll: String,
+        id: String,
+        body: Value,
+    },
+    DocGet {
+        coll: String,
+        id: String,
+    },
+    DocDelete {
+        coll: String,
+        id: String,
+    },
+    DocList {
+        coll: String,
+        limit: Option<u64>,
+    },
+    Collections,
+    DocFind {
+        coll: String,
+        path: String,
+        cond: FindCond,
+        limit: Option<u64>,
+    },
+    IndexCreate {
+        coll: String,
+        path: String,
+    },
+    IndexDrop {
+        coll: String,
+        path: String,
+    },
+    IndexList {
+        coll: String,
+    },
 }
 
 enum Value {
@@ -391,6 +465,12 @@ fn parse_duration(s: &str) -> Option<Duration> {
 /// `COMMAND [COMMAND OPTIONS] [--] ARGS...`. Arguments may start with `-`
 /// (`put counter -1`); only option values are checked.
 fn parse_cmd(words: &[String], interactive: bool) -> Result<Cmd, Fail> {
+    if words[0] == "doc" {
+        return parse_doc(&words[1..], interactive);
+    }
+    if words[0] == "index" {
+        return parse_index(&words[1..]);
+    }
     let name = words[0].as_str();
     let mut raw = false;
     let mut limit = None;
@@ -469,8 +549,212 @@ fn parse_cmd(words: &[String], interactive: bool) -> Result<Cmd, Fail> {
             want(0..=0, "")?;
             Cmd::Ping
         }
+        "collections" => {
+            want(0..=0, "")?;
+            Cmd::Collections
+        }
         other => return Err(usage(format!("unknown command {other:?} (see --help)"))),
     })
+}
+
+fn parse_doc(words: &[String], interactive: bool) -> Result<Cmd, Fail> {
+    const SUBS: &str = "insert, get, replace, upsert, patch, delete, list or find";
+    let Some(sub) = words.first() else {
+        return Err(usage(format!("usage: doc {{{SUBS}}} ...")));
+    };
+    let mut limit = None;
+    let mut i = 1;
+    while i < words.len() {
+        match (sub.as_str(), words[i].as_str()) {
+            (_, "--") => {
+                i += 1;
+                break;
+            }
+            ("list" | "find", "--limit") => {
+                i += 1;
+                let v = words.get(i).map(String::as_str).unwrap_or("");
+                limit = Some(v.parse::<u64>().ok().filter(|&n| n > 0).ok_or_else(|| {
+                    usage(format!("--limit needs a count of 1 or more, got {v:?}"))
+                })?);
+            }
+            (_, o) if o.starts_with("--") => {
+                return Err(usage(format!(
+                    "doc {sub}: unknown option {o} (use -- before an argument that starts with --)"
+                )))
+            }
+            _ => break,
+        }
+        i += 1;
+    }
+    let pos = &words[i..];
+    let want = |n: usize, shape: &str| -> Result<(), Fail> {
+        if pos.len() == n {
+            Ok(())
+        } else {
+            Err(usage(format!("usage: doc {sub} {shape}")))
+        }
+    };
+    Ok(match sub.as_str() {
+        "insert" | "replace" | "upsert" | "patch" => {
+            let op = match sub.as_str() {
+                "insert" => "insert",
+                "replace" => "replace",
+                "upsert" => "upsert",
+                _ => "patch",
+            };
+            want(
+                3,
+                if op == "patch" {
+                    "COLL ID PATCH"
+                } else {
+                    "COLL ID JSON"
+                },
+            )?;
+            let body = if pos[2] == "-" {
+                if interactive {
+                    return Err(usage(
+                        "`-` reads stdin, which is the script here; give the JSON",
+                    ));
+                }
+                Value::Stdin
+            } else {
+                Value::Given(pos[2].clone())
+            };
+            Cmd::DocWrite {
+                op,
+                coll: pos[0].clone(),
+                id: pos[1].clone(),
+                body,
+            }
+        }
+        "get" | "delete" => {
+            want(2, "COLL ID")?;
+            let (coll, id) = (pos[0].clone(), pos[1].clone());
+            if sub == "get" {
+                Cmd::DocGet { coll, id }
+            } else {
+                Cmd::DocDelete { coll, id }
+            }
+        }
+        "find" => {
+            const SHAPE: &str = "[--limit N] COLL PATH OP VALUE [OP VALUE]";
+            if pos.len() != 4 && pos.len() != 6 {
+                return Err(usage(format!("usage: doc find {SHAPE}")));
+            }
+            let mut cond: Option<FindCond> = None;
+            for pair in pos[2..].chunks(2) {
+                let (op, v) = (pair[0].as_str(), find_value(&pair[1]));
+                let (lower, upper) = match op {
+                    "=" | "eq" => {
+                        if cond.is_some() {
+                            return Err(usage("doc find: = can't be combined"));
+                        }
+                        cond = Some(FindCond::Eq(v));
+                        continue;
+                    }
+                    ">" | "gt" => (Some((v, false)), None),
+                    ">=" | "gte" => (Some((v, true)), None),
+                    "<" | "lt" => (None, Some((v, false))),
+                    "<=" | "lte" => (None, Some((v, true))),
+                    other => {
+                        return Err(usage(format!(
+                            "doc find: unknown operator {other:?}; use = > >= < <= (or eq gt gte lt lte)"
+                        )))
+                    }
+                };
+                cond = Some(match cond {
+                    None => FindCond::Range { lower, upper },
+                    Some(FindCond::Range {
+                        lower: l0,
+                        upper: u0,
+                    }) if (l0.is_none() || lower.is_none())
+                        && (u0.is_none() || upper.is_none()) =>
+                    {
+                        FindCond::Range {
+                            lower: l0.or(lower),
+                            upper: u0.or(upper),
+                        }
+                    }
+                    _ => {
+                        return Err(usage(
+                            "doc find: give one lower and one upper bound, or one =",
+                        ))
+                    }
+                });
+            }
+            Cmd::DocFind {
+                coll: pos[0].clone(),
+                path: pos[1].clone(),
+                cond: cond.expect("at least one pair"),
+                limit,
+            }
+        }
+        "list" => {
+            want(1, "[--limit N] COLL")?;
+            Cmd::DocList {
+                coll: pos[0].clone(),
+                limit,
+            }
+        }
+        other => return Err(usage(format!("doc {other:?}: use {SUBS}"))),
+    })
+}
+
+// A find value: JSON if it parses as one, else a bare word as a string
+fn find_value(w: &str) -> String {
+    match youdaheDB::json::parse(w, youdaheDB::json::Limits::default()) {
+        Ok(_) => w.to_string(),
+        Err(_) => youdaheDB::json::Value::String(w.to_string()).to_json(),
+    }
+}
+
+fn parse_index(words: &[String]) -> Result<Cmd, Fail> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let words = match words.iter().position(|w| *w == "--") {
+        Some(i) => [&words[..i], &words[i + 1..]].concat(),
+        None => words,
+    };
+    Ok(match words.as_slice() {
+        ["create", coll, path] => Cmd::IndexCreate {
+            coll: coll.to_string(),
+            path: path.to_string(),
+        },
+        ["drop", coll, path] => Cmd::IndexDrop {
+            coll: coll.to_string(),
+            path: path.to_string(),
+        },
+        ["list", coll] => Cmd::IndexList {
+            coll: coll.to_string(),
+        },
+        _ => {
+            return Err(usage(
+                "usage: index create COLL PATH | index drop COLL PATH | index list COLL",
+            ))
+        }
+    })
+}
+
+// The server's JSON, checked before it's printed: in --json output it's
+// embedded as is, so it must be one valid value
+fn checked_json(text: String) -> Result<String, Fail> {
+    match youdaheDB::json::parse(&text, youdaheDB::json::Limits::default()) {
+        Ok(v) => Ok(safe_json(&v.to_json())),
+        Err(e) => Err(Fail {
+            exit: PROTOCOL,
+            kind: "protocol",
+            server_code: None,
+            message: format!("the server sent a document that isn't JSON: {e}"),
+        }),
+    }
+}
+
+fn not_found() -> Fail {
+    Fail {
+        exit: NOT_FOUND,
+        kind: "not_found",
+        server_code: None,
+        message: "no document with that id".into(),
+    }
 }
 
 fn password(g: &Global, cmd: Option<&Cmd>) -> Result<Option<String>, Fail> {
@@ -479,10 +763,15 @@ fn password(g: &Global, cmd: Option<&Cmd>) -> Result<Option<String>, Fail> {
         Some("-") => {
             if matches!(
                 cmd,
-                Some(Cmd::Put {
-                    value: Value::Stdin,
-                    ..
-                })
+                Some(
+                    Cmd::Put {
+                        value: Value::Stdin,
+                        ..
+                    } | Cmd::DocWrite {
+                        body: Value::Stdin,
+                        ..
+                    }
+                )
             ) || cmd.is_none()
             {
                 return Err(usage(
@@ -598,6 +887,122 @@ fn exec<W: Write>(c: &mut Client, cmd: Cmd, out: &mut Out<W>, one_shot: bool) ->
             }
             Ok(OK)
         }
+        Cmd::DocWrite { op, coll, id, body } => {
+            let body = match body {
+                Value::Given(v) => v,
+                Value::Stdin => read_value()?,
+            };
+            match op {
+                "insert" => c.insert(&coll, &id, &body).map_err(fail)?,
+                "replace" => c.replace(&coll, &id, &body).map_err(fail)?,
+                "upsert" => c.upsert(&coll, &id, &body).map_err(fail)?,
+                _ => {
+                    let doc = checked_json(c.patch(&coll, &id, &body).map_err(fail)?)?;
+                    print_doc(out, &coll, &id, &doc)?;
+                    return Ok(OK);
+                }
+            }
+            ok(out)
+        }
+        Cmd::DocGet { coll, id } => match c.get_doc(&coll, &id).map_err(fail)? {
+            Some(doc) => {
+                print_doc(out, &coll, &id, &checked_json(doc)?)?;
+                Ok(OK)
+            }
+            None if one_shot => Err(not_found().into()),
+            None => {
+                if out.json {
+                    writeln!(
+                        out.w,
+                        "{{\"collection\":{},\"id\":{},\"doc\":null}}",
+                        json_str(&coll),
+                        json_str(&id)
+                    )?;
+                } else {
+                    writeln!(out.w, "(nil)")?;
+                }
+                Ok(OK)
+            }
+        },
+        Cmd::DocDelete { coll, id } => {
+            if c.delete_doc(&coll, &id).map_err(fail)? {
+                ok(out)
+            } else {
+                Err(not_found().into())
+            }
+        }
+        Cmd::DocList { coll, limit } => {
+            for row in c.docs(&coll).take(limit.map_or(usize::MAX, |n| n as usize)) {
+                let (id, doc) = row.map_err(fail)?;
+                let doc = checked_json(doc)?;
+                if out.json {
+                    writeln!(out.w, "{{\"id\":{},\"doc\":{doc}}}", json_str(&id))?;
+                } else {
+                    writeln!(out.w, "{}\t{doc}", human(&id))?;
+                }
+            }
+            Ok(OK)
+        }
+        Cmd::DocFind {
+            coll,
+            path,
+            cond,
+            limit,
+        } => {
+            for row in c
+                .find(&coll, &path, cond)
+                .take(limit.map_or(usize::MAX, |n| n as usize))
+            {
+                let (id, doc) = row.map_err(fail)?;
+                let doc = checked_json(doc)?;
+                if out.json {
+                    writeln!(out.w, "{{\"id\":{},\"doc\":{doc}}}", json_str(&id))?;
+                } else {
+                    writeln!(out.w, "{}\t{doc}", human(&id))?;
+                }
+            }
+            Ok(OK)
+        }
+        Cmd::IndexCreate { coll, path } => {
+            c.create_index(&coll, &path).map_err(fail)?;
+            ok(out)
+        }
+        Cmd::IndexDrop { coll, path } => {
+            c.drop_index(&coll, &path).map_err(fail)?;
+            ok(out)
+        }
+        Cmd::IndexList { coll } => {
+            for (path, state) in c.indexes(&coll).map_err(fail)? {
+                let state = checked_json(state)?;
+                if out.json {
+                    writeln!(out.w, "{{\"path\":{},\"index\":{state}}}", json_str(&path))?;
+                } else {
+                    let v = youdaheDB::json::parse(&state, youdaheDB::json::Limits::default())
+                        .expect("checked");
+                    let field = |k: &str| match v.get(k) {
+                        Some(youdaheDB::json::Value::String(s)) => human(s).into_owned(),
+                        _ => String::new(),
+                    };
+                    let reason = field("reason");
+                    if reason.is_empty() {
+                        writeln!(out.w, "{}\t{}", human(&path), field("state"))?;
+                    } else {
+                        writeln!(out.w, "{}\t{}\t{reason}", human(&path), field("state"))?;
+                    }
+                }
+            }
+            Ok(OK)
+        }
+        Cmd::Collections => {
+            for name in c.collections().map_err(fail)? {
+                if out.json {
+                    writeln!(out.w, "{{\"collection\":{}}}", json_str(&name))?;
+                } else {
+                    writeln!(out.w, "{}", human(&name))?;
+                }
+            }
+            Ok(OK)
+        }
         Cmd::Scan { start, end, limit } => {
             let page = limit.map_or(u32::MAX, |n| n.min(u32::MAX as u64) as u32);
             let rows: Box<dyn Iterator<Item = _>> = match (start.as_deref(), end.as_deref()) {
@@ -620,6 +1025,19 @@ fn exec<W: Write>(c: &mut Client, cmd: Cmd, out: &mut Out<W>, one_shot: bool) ->
             }
             Ok(OK)
         }
+    }
+}
+
+fn print_doc<W: Write>(out: &mut Out<W>, coll: &str, id: &str, doc: &str) -> io::Result<()> {
+    if out.json {
+        writeln!(
+            out.w,
+            "{{\"collection\":{},\"id\":{},\"doc\":{doc}}}",
+            json_str(coll),
+            json_str(id)
+        )
+    } else {
+        writeln!(out.w, "{doc}")
     }
 }
 
@@ -802,6 +1220,22 @@ fn needs_escape(c: char) -> bool {
         )
 }
 
+/// Normalized JSON with the characters [`needs_escape`] flags (outside
+/// the backslash, which JSON already escapes) written as `\uXXXX`: still
+/// the same JSON, and safe on a terminal. Normalized JSON has non-ASCII
+/// only inside strings, and every flagged character is in the BMP.
+fn safe_json(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c != '\\' && needs_escape(c) {
+            let _ = write!(o, "\\u{:04x}", c as u32);
+        } else {
+            o.push(c);
+        }
+    }
+    o
+}
+
 /// For people: control and bidi characters escaped.
 fn human(s: &str) -> Cow<'_, str> {
     if !s.chars().any(needs_escape) {
@@ -835,7 +1269,9 @@ fn json_str(s: &str) -> String {
             '\n' => o.push_str("\\n"),
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+            // controls (C1 too), bidi and invisible characters: escaped,
+            // so a --json line can't rewrite the terminal either
+            c if needs_escape(c) => {
                 let _ = write!(o, "\\u{:04x}", c as u32);
             }
             c => o.push(c),

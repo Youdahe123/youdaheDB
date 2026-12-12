@@ -157,7 +157,7 @@ fn frame_length_edges_never_crash_or_desync() {
 #[test]
 fn hello_edge_cases_never_crash() {
     let (_d, _e, server) = start(|_| {});
-    for (min, max) in [(1, 0), (2, 1), (0, 0), (u16::MAX, 0), (2, u16::MAX)] {
+    for (min, max) in [(1, 0), (2, 1), (0, 0), (u16::MAX, 0), (3, u16::MAX)] {
         let mut c = raw(&server);
         c.write_all(&hello(min, max, "NONE")).unwrap();
         let r = recv(&mut c).unwrap().1;
@@ -168,7 +168,7 @@ fn hello_edge_cases_never_crash() {
     c.write_all(&hello(0, u16::MAX, "NONE")).unwrap();
     assert!(matches!(
         recv(&mut c).unwrap().1,
-        Response::Welcome { version: 1, .. }
+        Response::Welcome { version: 2, .. }
     ));
     // a Hello of exactly MAX_HELLO_FRAME, mechanism of control chars that
     // Debug-escapes to ~6x its size
