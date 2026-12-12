@@ -4,6 +4,7 @@ use youdaheDB::json::{self, Limits, Value};
 use youdaheDB::Engine;
 
 const DATA_DIR: &str = "data";
+const GRAPH_COMMANDS: [&str; 7] = ["use", "node", "edge", "out", "in", "rmnode", "rmedge"];
 
 fn main() -> io::Result<()> {
     // open replays the wal and loads existing sstables
@@ -14,7 +15,7 @@ fn main() -> io::Result<()> {
         "commands: put <key> <value> | get <key> | delete <key> | scan | flush | compact | quit"
     );
     println!(
-        "graph:    use <graph> | node <id> [json] | edge <src> <label> <dst> [json] | out <id> [label] | in <id> [label] | rmnode <id> | rmedge <src> <label> <dst>"
+        "graph:    use <graph> | node <id> (show) | node <id> <json> (write) | edge <src> <label> <dst> [json] | out <id> [label] | in <id> [label] | rmnode <id> | rmedge <src> <label> <dst>"
     );
     println!();
     let mut graph = String::from("default");
@@ -33,8 +34,15 @@ fn main() -> io::Result<()> {
         }
 
         let parts: Vec<&str> = line.splitn(3, ' ').collect();
+        // graph commands split on any whitespace (see `args`)
+        let word = line.split_whitespace().next().unwrap_or("");
+        let word = if GRAPH_COMMANDS.contains(&word) {
+            word
+        } else {
+            parts[0]
+        };
 
-        match parts[0] {
+        match word {
             "put" => {
                 if parts.len() < 3 {
                     println!("usage: put <key> <value>");
@@ -87,13 +95,11 @@ fn main() -> io::Result<()> {
                 println!("OK · {} sstable(s)", db.sstable_count()?);
             }
 
-            "use" | "node" | "edge" | "out" | "in" | "rmnode" | "rmedge" => {
-                match graph_command(&db, &mut graph, line) {
-                    Ok(()) => {}
-                    Err(GraphError::Io(e)) => return Err(e),
-                    Err(e) => println!("error: {e}"),
-                }
-            }
+            w if GRAPH_COMMANDS.contains(&w) => match graph_command(&db, &mut graph, line) {
+                Ok(()) => {}
+                Err(GraphError::Io(e)) => return Err(e),
+                Err(e) => println!("error: {e}"),
+            },
 
             "quit" | "exit" => {
                 println!("bye");
@@ -143,7 +149,7 @@ fn graph_command(db: &Engine, graph: &mut String, line: &str) -> Result<(), Grap
         "node" => {
             let (w, rest) = args(line, 1);
             if w.len() != 2 {
-                return usage("node <id> [json]");
+                return usage("node <id> to show it, node <id> <json> to write it");
             }
             match rest {
                 Some(_) => {
@@ -167,8 +173,9 @@ fn graph_command(db: &Engine, graph: &mut String, line: &str) -> Result<(), Grap
             for n in db.graph_neighbours(graph, w[1], dir, w.get(2).copied())? {
                 let n = n?;
                 match &n.props {
-                    Some(p) => println!("  -{}-> {} {}", n.label, n.id, p.to_json()),
-                    None => println!("  <-{}- {}", n.label, n.id),
+                    // ids can hold control characters: escape them
+                    Some(p) => println!("  -{}-> {} {}", n.label, n.id.escape_debug(), p.to_json()),
+                    None => println!("  <-{}- {}", n.label, n.id.escape_debug()),
                 }
                 count += 1;
             }
