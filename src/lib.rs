@@ -53,6 +53,7 @@ mod lsm;
 mod manifest;
 mod memtable;
 mod merge;
+pub mod raft;
 mod rate;
 mod record;
 pub mod scram;

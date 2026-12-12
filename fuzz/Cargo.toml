@@ -25,6 +25,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "open_raft_damaged"
+path = "fuzz_targets/open_raft_damaged.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ops_model"
 path = "fuzz_targets/ops_model.rs"
 test = false

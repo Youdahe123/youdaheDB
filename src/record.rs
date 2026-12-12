@@ -114,6 +114,10 @@ pub enum Damage {
     BadFooter,
     /// a batch frame passed its checksum but its entries don't add up
     BadBatch,
+    /// entries or files don't follow on from each other (raft log, #23)
+    BadOrder,
+    /// a file that must exist alongside the others is missing
+    Missing,
 }
 
 /// On-disk corruption, carried inside an `io::Error` of kind `InvalidData`.
@@ -123,17 +127,28 @@ pub struct Corruption {
     pub file: PathBuf,
     pub offset: u64,
     pub damage: Damage,
+    /// what exactly was wrong, when the damage kind alone doesn't say
+    pub detail: Option<String>,
 }
 
 impl Corruption {
     pub fn error(file: &Path, offset: u64, damage: Damage) -> io::Error {
-        let file = file.to_path_buf();
+        Self::build(file, offset, damage, None)
+    }
+
+    /// Like [`Corruption::error`], with a sentence on what was wrong.
+    pub fn detailed(file: &Path, offset: u64, damage: Damage, detail: String) -> io::Error {
+        Self::build(file, offset, damage, Some(detail))
+    }
+
+    fn build(file: &Path, offset: u64, damage: Damage, detail: Option<String>) -> io::Error {
         io::Error::new(
             io::ErrorKind::InvalidData,
             Corruption {
-                file,
+                file: file.to_path_buf(),
                 offset,
                 damage,
+                detail,
             },
         )
     }
@@ -156,13 +171,19 @@ impl fmt::Display for Corruption {
             }
             Damage::BadFooter => "footer points outside the file",
             Damage::BadBatch => "batch entries don't match the batch length",
+            Damage::BadOrder => "entries out of order",
+            Damage::Missing => "a required file is missing",
         };
         write!(
             f,
             "corrupt {} at offset {}: {what}",
             self.file.display(),
             self.offset
-        )
+        )?;
+        match &self.detail {
+            Some(d) => write!(f, " ({d})"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -188,7 +209,7 @@ pub(crate) fn crc_matches(stored: u32, computed: u32) -> bool {
     cfg!(fuzzing) || stored == computed
 }
 
-fn salted_crc(salt: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn salted_crc(salt: u32, bytes: &[u8]) -> u32 {
     !crc32_update(crc32_update(!0, &salt.to_le_bytes()), bytes)
 }
 
