@@ -39,7 +39,8 @@ is usable.
 
 App-data folder: `~/Library/Application Support/dev.youdahedb.desktop` on macOS,
 `%APPDATA%\dev.youdahedb.desktop` on Windows, `~/.local/share/dev.youdahedb.desktop`
-on Linux. It holds `data/`, `users`, `credential.json`, `projects.json` and `server.pid`.
+on Linux. It holds `data/`, `users`, `credential.json`, `projects.json`, `server.pid`
+and `intro-seen`.
 
 ## Screens
 
@@ -75,6 +76,24 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
 - **Graph** and **Agent** are listed as coming soon.
 
 ⌘K jumps to a collection, a view or a project.
+
+## First launch
+
+The first time the app opens it plays a short intro over the main view (the
+LSM levels assemble and compact into "Welcome to youdaheDB."), shows
+**Continue with Google**, then "YoudaheDB. Welcome to youdaheDB." and a
+walkthrough in the bottom panel's **Getting started** tab, with each part
+of the window it explains outlined in blue. The server starts in the
+background the whole time; its logs keep streaming, and if it fails the
+error shows over the intro.
+
+**Continue with Google signs nobody in yet.** Google sign-in comes with
+youdaheDB Cloud; for now the button only moves on, and says so.
+
+Finishing or closing the walkthrough writes `intro-seen` to the app-data
+folder. Type **Replay intro** in ⌘K to see it again, or delete that file to
+get the whole first launch back. With reduced motion turned on in the OS,
+the intro shows its text without animating.
 
 ## Run in dev
 

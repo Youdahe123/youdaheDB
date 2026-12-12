@@ -229,6 +229,8 @@
       $('banner-msg').textContent = s.error || 'The server stopped.';
     }
     $('banner-restart').disabled = busy;
+    if (isLocal && s.phase === 'failed') pill($('intro-err-pill'), 'crit', 'stopped');
+    YIntro.down(isLocal && s.phase === 'failed' ? (s.error || 'The server stopped.') : null, true);
     $('st-banner').hidden = !down;
     if (down) {
       pill($('st-pill'), 'crit', isLocal ? 'stopped' : 'unreachable');
@@ -333,6 +335,8 @@
     pill($('conn-state'), 'crit', 'no');
     S.ready = false;
     S.offlineMsg = err || 'This window runs inside the youdaheDB app; opened on its own it has no server to talk to.';
+    pill($('intro-err-pill'), 'crit', 'not connected');
+    YIntro.down($('banner-msg').textContent, false);
     drawProjects();
     drawData();
   }
@@ -373,12 +377,15 @@
     if (!probs.length) st.appendChild(h('div', 'empty', 'No warnings or errors since the app started.'));
     $('st-prob-n').textContent = probs.length ? probs.length + ' since the app started' : '';
   }
+  // 'tour' is the first-launch walkthrough (intro.js), a tab of its own
   function setLogTab(t) {
     tab = t;
-    $('pt-logs').classList.toggle('on', t === 'logs');
-    $('pt-problems').classList.toggle('on', t === 'problems');
-    $('pt-logs').setAttribute('aria-selected', t === 'logs');
-    $('pt-problems').setAttribute('aria-selected', t === 'problems');
+    ['logs', 'problems', 'tour'].forEach(function (k) {
+      $('pt-' + k).classList.toggle('on', t === k);
+      $('pt-' + k).setAttribute('aria-selected', t === k);
+    });
+    $('logs').hidden = t === 'tour';
+    $('tour').hidden = t !== 'tour';
     drawLogs(true);
   }
   $('pt-logs').onclick = function () { setLogTab('logs'); };
@@ -1280,6 +1287,7 @@
     ORDER.forEach(function (v) { items.push({ label: VIEWS[v].name, k: 'view', go: function () { setView(v); } }); });
     (S.colls || []).forEach(function (c) { items.push({ label: c, k: 'collection', go: function () { setView('data'); openColl(c); } }); });
     [null].concat(S.projects).forEach(function (p) { items.push({ label: p ? p.name : 'Local', k: 'project', go: function () { openProject(p); } }); });
+    items.push({ label: 'Replay intro', k: 'help', go: function () { YIntro.replay(); } });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
   }
   function drawSearch() {
@@ -1338,5 +1346,7 @@
   setView('data');
   drawLogs(true);
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
+  // first launch: the intro and walkthrough (intro.js), while the server starts
+  YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke });
   if (invoke) { loadProjects(); poll(); } else offline();
 })();

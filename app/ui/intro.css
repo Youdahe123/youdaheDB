@@ -1,0 +1,87 @@
+/* app: first launch (intro.js). The intro covers the views only, so the
+   tabs, logs and status bar keep showing the server while it plays. Built
+   from the tokens in app.css; the only new colours are Google's own "G"
+   mark, inline in index.html, which Google asks not to recolour. */
+
+/* ── intro: LSM layers assemble, compact, resolve into the wordmark ── */
+.intro{position:absolute;inset:0;z-index:5;background:var(--bg0);display:grid;place-items:center;overflow:hidden;transition:opacity .2s}
+.intro.out{opacity:0}
+.intro-err{position:absolute;top:0;left:0;right:0;background:var(--bg1)}
+.stage{position:relative;width:420px;height:300px}
+
+.layers{position:absolute;left:0;right:0;top:0;height:220px;transition:opacity .22s}
+.ly{position:absolute;left:0;right:0;height:0;transition:transform .3s cubic-bezier(.5,0,.75,0)}
+.ly:nth-child(1){top:52px;z-index:5}.ly:nth-child(2){top:80px;z-index:4}.ly:nth-child(3){top:108px;z-index:3}
+.ly:nth-child(4){top:136px;z-index:2}.ly:nth-child(5){top:164px;z-index:1}
+.lz{position:absolute;left:0;right:0;top:0;animation:ly-in .28s cubic-bezier(.2,.7,.2,1) both}
+.ly:nth-child(2) .lz{animation-delay:.11s}.ly:nth-child(3) .lz{animation-delay:.22s}
+.ly:nth-child(4) .lz{animation-delay:.33s}.ly:nth-child(5) .lz{animation-delay:.44s}
+@keyframes ly-in{from{opacity:0;transform:translateY(-26px)}}
+/* a plane: a square seen from above at an angle; each level is bigger, as in an LSM tree */
+.ly i{position:absolute;left:50%;top:0;width:130px;height:130px;margin:-65px 0 0 -65px;border:1px solid var(--t4);background:var(--bg2);opacity:.78}
+.ly:nth-child(1) i{border-color:var(--blue);transform:rotateX(60deg) rotateZ(45deg) scale(.62)}
+.ly:nth-child(2) i{transform:rotateX(60deg) rotateZ(45deg) scale(.74)}
+.ly:nth-child(3) i{transform:rotateX(60deg) rotateZ(45deg) scale(.86)}
+.ly:nth-child(4) i{transform:rotateX(60deg) rotateZ(45deg)}
+.ly:nth-child(5) i{transform:rotateX(60deg) rotateZ(45deg) scale(1.14)}
+.ly span{position:absolute;top:-8px;font-family:var(--mono);font-size:10.5px;color:var(--t3);white-space:nowrap;transition:opacity .15s}
+.ly:nth-child(1) span{left:calc(50% + 70px);color:var(--blue)}.ly:nth-child(2) span{left:calc(50% + 80px)}
+.ly:nth-child(3) span{left:calc(50% + 91px)}.ly:nth-child(4) span{left:calc(50% + 104px)}.ly:nth-child(5) span{left:calc(50% + 117px)}
+/* compaction: every level merges into the middle one */
+.intro.a2 .ly:nth-child(1){transform:translateY(56px)}.intro.a2 .ly:nth-child(2){transform:translateY(28px)}
+.intro.a2 .ly:nth-child(4){transform:translateY(-28px)}.intro.a2 .ly:nth-child(5){transform:translateY(-56px)}
+.intro.a2 .ly span{opacity:0}
+.intro.a3 .layers{opacity:0}
+
+.say{position:absolute;left:0;right:0;top:98px;margin:0;text-align:center;font-size:15px;font-weight:500;color:var(--t0);animation:say-in .25s ease-out both}
+.say .wm{font-family:var(--mono);font-weight:500}
+.say3{top:122px;font-weight:400;color:var(--t1);animation-delay:.3s}
+.say3 .wm{color:var(--t0)}
+@keyframes say-in{from{opacity:0;transform:translateY(5px)}}
+
+/* Continue with Google: the dark "neutral" button from Google's guidance,
+   with the house's square corners and Geist instead of Roboto */
+.gsi{position:absolute;left:0;right:0;top:146px;display:flex;flex-direction:column;align-items:center;gap:10px;animation:say-in .2s ease-out both}
+.gbtn{display:inline-flex;align-items:center;gap:10px;height:32px;padding:0 12px;background:var(--bg1);border:1px solid var(--t3);color:var(--t1);font-size:12.5px;font-weight:500}
+.gbtn:hover{background:var(--hl);color:var(--t0)}
+.gbtn:focus-visible{outline:1px solid var(--blue);outline-offset:1px}
+.gbtn svg{width:16px;height:16px;flex:none}
+.gsi .later{margin:0;max-width:400px;text-align:center;font-size:11px;line-height:1.5;color:var(--t2)}
+
+/* home: the levels again, edge on, growing like an LSM tree's */
+.bars{position:absolute;left:0;right:0;top:72px;display:flex;flex-direction:column;align-items:center;gap:5px}
+.bars b{display:block;height:1px;background:var(--t4);animation:bar-in .32s cubic-bezier(.2,.7,.2,1) both}
+.bars b:nth-child(1){width:44px;background:var(--blue)}
+.bars b:nth-child(2){width:84px;animation-delay:.06s}.bars b:nth-child(3){width:132px;animation-delay:.12s}
+.bars b:nth-child(4){width:190px;animation-delay:.18s}.bars b:nth-child(5){width:260px;animation-delay:.24s}
+@keyframes bar-in{from{transform:scaleX(0)}}
+
+/* a skip shows the end state at once; the text still shows */
+.intro.now *{animation:none!important;transition:none!important}
+
+/* ── walkthrough: a tab in the bottom panel ── */
+.pt-tour{display:inline-flex;align-items:center;gap:6px}
+.pt-tour .x{color:var(--t4);padding:4px 2px;letter-spacing:0;font-size:11px}
+.pt-tour .x:hover{color:var(--t1)}
+.tour{flex:1;min-height:0;display:flex;flex-direction:column}
+.tour-body{flex:1;min-height:0;overflow:auto;padding:10px 14px 6px}
+.tour-h{display:flex;align-items:baseline;gap:10px;margin:0 0 6px;font-size:14px;font-weight:500;color:var(--t0)}
+.tour-h .n{font-family:var(--mono);font-size:11px;font-weight:400;color:var(--t3)}
+.tour p{margin:0;max-width:760px;font-size:12px;line-height:1.6;color:var(--t2)}
+.tour p b{color:var(--t1);font-weight:500}
+.tour p code{font-family:var(--mono);font-size:11px;color:var(--t1);background:var(--bg3);padding:0 4px}
+.tour-f{display:flex;align-items:center;gap:6px;padding:6px 14px;border-top:1px solid var(--line2)}
+.tour-f .sp{flex:1}
+.dots{display:flex;gap:5px}
+.dots i{width:7px;height:7px;background:var(--t4)}
+.dots i.done{background:var(--t3)}
+.dots i.on{background:var(--blue)}
+
+/* the spotlight: a blue hairline around the part of the window a step is about */
+.spot{position:fixed;z-index:8;pointer-events:none;border:1px solid var(--blue);transition:top .18s,left .18s,width .18s,height .18s}
+.spot span{position:absolute;right:-1px;bottom:100%;background:var(--blue);color:#fff;font-family:var(--mono);font-size:10px;line-height:15px;padding:0 6px;white-space:nowrap}
+.spot.low span{bottom:auto;top:100%}
+
+@media (prefers-reduced-motion:reduce){
+  .intro *,.intro,.spot{animation:none!important;transition:none!important}
+}

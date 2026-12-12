@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>youdaheDB</title>
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="intro.css">
 </head>
 <body>
 <div class="app">
@@ -41,7 +42,7 @@
       <button class="grp" aria-expanded="true"><span class="car">▾</span>Query history</button>
       <div class="items" id="tree-history"></div>
       <button class="grp" aria-expanded="true"><span class="car">▾</span>Coming soon</button>
-      <div class="items">
+      <div class="items" id="tree-soon">
         <div class="it off" aria-disabled="true"><span class="dot fol"></span>Graph<span class="r">coming soon</span></div>
         <p class="soon">Nodes, edges and traversals, once the server speaks them.</p>
         <div class="it off" aria-disabled="true"><span class="dot fol"></span>Agent<span class="r">coming soon</span></div>
@@ -238,15 +239,54 @@
         <div class="pane-h">Recent problems <span id="st-prob-n"></span></div>
         <div class="logs inline" id="st-probs"></div>
       </div>
+
+      <!-- ── first launch: intro over the views (intro.js) ── -->
+      <div class="intro" id="intro" hidden role="region" aria-label="Welcome">
+        <div class="toolbar intro-err" id="intro-err" role="alert" hidden>
+          <span class="pill crit" id="intro-err-pill">stopped</span>
+          <span class="msg" id="intro-err-msg"></span>
+          <span class="sp"></span>
+          <button class="btn pri" id="intro-restart" type="button">Restart server</button>
+        </div>
+        <div class="stage" id="intro-stage">
+          <div class="layers" id="intro-layers" aria-hidden="true">
+            <div class="ly"><div class="lz"><i></i><span>memtable</span></div></div>
+            <div class="ly"><div class="lz"><i></i><span>L0</span></div></div>
+            <div class="ly"><div class="lz"><i></i><span>L1</span></div></div>
+            <div class="ly"><div class="lz"><i></i><span>L2</span></div></div>
+            <div class="ly"><div class="lz"><i></i><span>L3</span></div></div>
+          </div>
+          <p class="say" id="intro-say1" aria-live="polite" hidden>Welcome to <span class="wm">youdaheDB</span>.</p>
+          <div class="gsi" id="intro-gsi" hidden>
+            <button class="gbtn" id="intro-google" type="button" aria-describedby="intro-later"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><span>Continue with Google</span></button>
+            <p class="later" id="intro-later">Sign-in comes later, with youdaheDB Cloud. For now this continues without an account.</p>
+          </div>
+          <div class="bars" id="intro-bars" aria-hidden="true" hidden><b></b><b></b><b></b><b></b><b></b></div>
+          <p class="say say3" id="intro-say3" aria-live="polite" hidden><span class="wm">YoudaheDB.</span> Welcome to youdaheDB.</p>
+        </div>
+      </div>
     </div>
 
     <div class="panel">
       <div class="ptabs" role="tablist">
         <button class="on" id="pt-logs" role="tab" aria-selected="true">Logs</button>
         <button id="pt-problems" role="tab" aria-selected="false">Problems <span class="n" id="prob-n"></span></button>
+        <span class="pt-tour" id="pt-tour-wrap" hidden><button id="pt-tour" role="tab" aria-selected="false">Getting started</button><button class="x" id="pt-tour-x" type="button" title="Close the walkthrough" aria-label="Close the walkthrough">×</button></span>
         <span class="sp"></span><span class="n" id="log-n">0 lines</span>
       </div>
       <div class="logs" id="logs" role="log" aria-live="polite"><div class="empty">No output yet.</div></div>
+      <div class="tour" id="tour" role="tabpanel" aria-labelledby="pt-tour" hidden>
+        <div class="tour-body">
+          <h3 class="tour-h"><span id="tour-h"></span><span class="n" id="tour-n"></span></h3>
+          <p id="tour-p" aria-live="polite"></p>
+        </div>
+        <div class="tour-f">
+          <span class="dots" id="tour-dots" aria-hidden="true"></span>
+          <span class="sp"></span>
+          <button class="btn" id="tour-back" type="button">Back</button>
+          <button class="btn pri" id="tour-next" type="button">Next</button>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -261,8 +301,10 @@
     <span class="sp"></span><span id="s-coll"></span><span id="s-ping"></span><span id="s-version"></span>
   </footer>
 </div>
+<div class="spot" id="spot" aria-hidden="true" hidden><span id="spot-l"></span></div>
 <script src="json.js"></script>
 <script src="query.js"></script>
+<script src="intro.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
