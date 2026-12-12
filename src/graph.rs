@@ -1,0 +1,520 @@
+//! Graphs of nodes and labelled edges (#97), stored as reserved keys in the
+//! engine so an adjacency list is one prefix scan.
+//!
+//! - a graph:         `\0g\0<graph>` → `{}`, written with its first node
+//! - a node:          `\0gn\0<graph>\0<id>` → its properties, a JSON object
+//! - an outgoing edge: `\0ge\0<graph>\0<src>\0<label>\0<dst>` → its properties
+//! - an incoming edge: `\0gr\0<graph>\0<dst>\0<label>\0<src>` → empty
+//!
+//! Graph names and labels are `[A-Za-z0-9_-]`, 1–64 characters; node ids are
+//! 1–512 bytes of UTF-8 without NUL. NUL appears in no component, so it
+//! separates them unambiguously, and since it sorts below every other
+//! character the prefix `\0ge\0<graph>\0<src>\0` lists a node's outgoing
+//! edges in (label, dst) order, and `\0gr\0<graph>\0<dst>\0` its incoming
+//! edges in (label, src) order.
+//!
+//! An edge is two keys. Adding or removing one writes both in one engine
+//! batch, so after a crash both are there or neither is. Removing a node
+//! deletes it and both keys of every edge naming it, also in one batch.
+//!
+//! Writes take this module's own stripe locks, one per (graph, node id):
+//! adding an edge locks both ends and checks both nodes exist, and removing
+//! a node locks it while it collects its edges and commits. So an edge can't
+//! be added to a node mid-removal and left dangling. Graph stripes are taken
+//! in ascending order, before any engine lock, and never together with the
+//! document stripes.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::sync::{Mutex, MutexGuard};
+
+use crate::engine::{Engine, WriteBatch};
+use crate::json::{self, Limits, Value};
+
+/// Lock stripes for graph writes.
+pub const STRIPES: usize = 64;
+/// Longest graph name or edge label, in characters.
+pub const MAX_NAME_LEN: usize = 64;
+/// Longest node id, in bytes.
+pub const MAX_ID_LEN: usize = 512;
+/// Largest stored properties object: its normalized JSON, in bytes.
+pub const MAX_PROPS_LEN: usize = crate::record::MAX_VALUE_LEN;
+
+const GRAPH: &str = "\0g\0";
+const NODE: &str = "\0gn\0";
+const OUT: &str = "\0ge\0";
+const IN: &str = "\0gr\0";
+
+/// What can go wrong with a graph operation, apart from I/O.
+#[derive(Debug)]
+pub enum GraphError {
+    /// A bad graph name, node id, label or properties object.
+    Invalid(String),
+    /// An edge names a node that doesn't exist.
+    NotFound(String),
+    /// Removing the node would delete this many edges, more than one
+    /// atomic batch holds. Remove some of its edges first.
+    TooLarge(usize),
+    /// The engine failed.
+    Io(io::Error),
+}
+
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GraphError::Invalid(m) => f.write_str(m),
+            GraphError::NotFound(id) => write!(f, "no node with id {id:?}"),
+            GraphError::TooLarge(n) => write!(
+                f,
+                "removing this node deletes {n} edges, more than one atomic write holds; remove some of its edges first"
+            ),
+            GraphError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for GraphError {}
+
+impl From<io::Error> for GraphError {
+    fn from(e: io::Error) -> Self {
+        GraphError::Io(e)
+    }
+}
+
+pub type GraphResult<T> = Result<T, GraphError>;
+
+/// An edge as its outgoing key names it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Edge {
+    pub src: String,
+    pub label: String,
+    pub dst: String,
+}
+
+// ---- keys ----
+
+pub(crate) fn graph_key(graph: &str) -> String {
+    format!("{GRAPH}{graph}")
+}
+
+pub(crate) fn node_key(graph: &str, id: &str) -> String {
+    format!("{NODE}{graph}\0{id}")
+}
+
+pub(crate) fn out_key(graph: &str, src: &str, label: &str, dst: &str) -> String {
+    format!("{OUT}{graph}\0{src}\0{label}\0{dst}")
+}
+
+pub(crate) fn in_key(graph: &str, dst: &str, label: &str, src: &str) -> String {
+    format!("{IN}{graph}\0{dst}\0{label}\0{src}")
+}
+
+/// Every outgoing edge of `id`, in (label, dst) order.
+pub(crate) fn out_prefix(graph: &str, id: &str) -> String {
+    format!("{OUT}{graph}\0{id}\0")
+}
+
+/// Every incoming edge of `id`, in (label, src) order.
+pub(crate) fn in_prefix(graph: &str, id: &str) -> String {
+    format!("{IN}{graph}\0{id}\0")
+}
+
+// the first key after every key starting with `prefix`; prefixes here end
+// in NUL, so bumping it to \u{1} is exact
+fn prefix_end(prefix: &str) -> String {
+    let mut s = prefix.to_string();
+    let last = s.pop();
+    debug_assert_eq!(last, Some('\0'), "graph prefixes end in NUL");
+    s.push('\u{1}');
+    s
+}
+
+// splits the rest of a key after its tag and graph into exactly `n` parts
+fn parts<'a>(key: &'a str, tag: &str, graph: &str, n: usize) -> Option<Vec<&'a str>> {
+    let rest = key
+        .strip_prefix(tag)?
+        .strip_prefix(graph)?
+        .strip_prefix('\0')?;
+    let p: Vec<&str> = rest.split('\0').collect();
+    (p.len() == n && p.iter().all(|s| !s.is_empty())).then_some(p)
+}
+
+/// Parses an outgoing-edge key of `graph`.
+pub(crate) fn parse_out(graph: &str, key: &str) -> Option<Edge> {
+    let p = parts(key, OUT, graph, 3)?;
+    Some(Edge {
+        src: p[0].into(),
+        label: p[1].into(),
+        dst: p[2].into(),
+    })
+}
+
+/// Parses an incoming-edge key of `graph`.
+pub(crate) fn parse_in(graph: &str, key: &str) -> Option<Edge> {
+    let p = parts(key, IN, graph, 3)?;
+    Some(Edge {
+        dst: p[0].into(),
+        label: p[1].into(),
+        src: p[2].into(),
+    })
+}
+
+/// Parses a node key of `graph` into its id.
+pub(crate) fn parse_node<'a>(graph: &str, key: &'a str) -> Option<&'a str> {
+    parts(key, NODE, graph, 1).map(|p| p[0])
+}
+
+// ---- checks ----
+
+fn check_name(what: &str, s: &str) -> GraphResult<()> {
+    if s.is_empty()
+        || s.len() > MAX_NAME_LEN
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
+        return Err(GraphError::Invalid(format!(
+            "{what} {s:?}: use 1 to {MAX_NAME_LEN} letters, digits, '_' or '-'"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks a graph name.
+pub fn check_graph(graph: &str) -> GraphResult<()> {
+    check_name("graph name", graph)
+}
+
+/// Checks an edge label.
+pub fn check_label(label: &str) -> GraphResult<()> {
+    check_name("edge label", label)
+}
+
+/// Checks a node id.
+pub fn check_id(id: &str) -> GraphResult<()> {
+    if id.is_empty() || id.len() > MAX_ID_LEN || id.contains('\0') {
+        return Err(GraphError::Invalid(format!(
+            "node id: use 1 to {MAX_ID_LEN} bytes, without NUL"
+        )));
+    }
+    Ok(())
+}
+
+// the stored text of a properties object, within the limits a read parses
+// it with
+fn stored(props: &Value) -> GraphResult<String> {
+    if !matches!(props, Value::Object(_)) {
+        return Err(GraphError::Invalid(
+            "properties must be a JSON object, like {\"name\": \"Ada\"}".into(),
+        ));
+    }
+    let limits = Limits::default();
+    let (depth, items) = props.shape();
+    if depth > limits.max_depth || items > limits.max_items {
+        return Err(GraphError::Invalid(format!(
+            "properties nest {depth} deep with {items} items, over the limits of {} and {}",
+            limits.max_depth, limits.max_items
+        )));
+    }
+    let text = props.to_json();
+    if text.len() > MAX_PROPS_LEN {
+        return Err(GraphError::Invalid(format!(
+            "properties are {} bytes as stored, over the limit of {MAX_PROPS_LEN}",
+            text.len()
+        )));
+    }
+    Ok(text)
+}
+
+fn load(text: &str) -> GraphResult<Value> {
+    let read = Limits {
+        max_depth: Limits::default().max_depth,
+        max_bytes: usize::MAX,
+        max_items: usize::MAX,
+    };
+    json::parse(text, read).map_err(|e| {
+        GraphError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("stored graph properties don't parse: {e}"),
+        ))
+    })
+}
+
+// ---- locks ----
+
+/// The graph stripe locks, shared by every clone of an engine.
+pub(crate) struct Locks {
+    stripes: Vec<Mutex<()>>,
+    // first nodes take this too, so a graph is registered once
+    registry: Mutex<()>,
+}
+
+impl Default for Locks {
+    fn default() -> Self {
+        Locks {
+            stripes: (0..STRIPES).map(|_| Mutex::new(())).collect(),
+            registry: Mutex::new(()),
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Held stripes; dropping releases them.
+pub(crate) struct Held<'a> {
+    _first: MutexGuard<'a, ()>,
+    _second: Option<MutexGuard<'a, ()>>,
+}
+
+impl Locks {
+    fn index(graph: &str, id: &str) -> usize {
+        // FNV-1a: fixed, so it needs no randomness
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in graph.bytes().chain([0]).chain(id.bytes()) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        (h % STRIPES as u64) as usize
+    }
+
+    /// Locks one node.
+    pub(crate) fn one(&self, graph: &str, id: &str) -> Held<'_> {
+        Held {
+            _first: lock(&self.stripes[Self::index(graph, id)]),
+            _second: None,
+        }
+    }
+
+    /// Locks two nodes, in ascending stripe order so two callers locking
+    /// the same pair the other way round can't deadlock.
+    pub(crate) fn two(&self, graph: &str, a: &str, b: &str) -> Held<'_> {
+        let (i, j) = (Self::index(graph, a), Self::index(graph, b));
+        let (lo, hi) = (i.min(j), i.max(j));
+        let first = lock(&self.stripes[lo]);
+        let second = (lo != hi).then(|| lock(&self.stripes[hi]));
+        Held {
+            _first: first,
+            _second: second,
+        }
+    }
+}
+
+// a batch the engine refuses is over its size limit: every key and value
+// here was checked against the per-entry limits already
+fn batch_error(e: io::Error, edges: usize) -> GraphError {
+    if e.kind() == io::ErrorKind::InvalidInput {
+        GraphError::TooLarge(edges)
+    } else {
+        GraphError::Io(e)
+    }
+}
+
+// ---- operations ----
+
+impl Engine {
+    // every key in [start, end): collected, so the scan's read lock is
+    // dropped before the caller writes
+    fn keys_in(&self, prefix: &str) -> io::Result<Vec<String>> {
+        let end = prefix_end(prefix);
+        let scan = self.scan_range_system(Some(prefix), Some(&end))?;
+        let keys = scan
+            .iter()?
+            .map(|r| r.map(|(k, _)| k))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(keys)
+    }
+
+    /// Adds a node, or replaces the properties of one that exists.
+    pub fn graph_add_node(&self, graph: &str, id: &str, props: &Value) -> GraphResult<()> {
+        check_graph(graph)?;
+        check_id(id)?;
+        let text = stored(props)?;
+        let _g = self.graph_locks().one(graph, id);
+        let mut batch = WriteBatch::new();
+        batch.put(&node_key(graph, id), &text);
+        let gk = graph_key(graph);
+        // graph keys are never deleted, so a registered graph stays so
+        // without the registry lock; a future drop-graph must take it
+        let _registry = if self.get_system(&gk)?.is_none() {
+            let r = lock(&self.graph_locks().registry);
+            if self.get_system(&gk)?.is_none() {
+                batch.put(&gk, "{}");
+            }
+            Some(r)
+        } else {
+            None
+        };
+        self.write_system(batch)?;
+        Ok(())
+    }
+
+    /// A node's properties, or `None` if it doesn't exist.
+    pub fn graph_node(&self, graph: &str, id: &str) -> GraphResult<Option<Value>> {
+        check_graph(graph)?;
+        check_id(id)?;
+        self.get_system(&node_key(graph, id))?
+            .map(|t| load(&t))
+            .transpose()
+    }
+
+    /// Adds an edge, or replaces the properties of one that exists. Both
+    /// nodes must exist: otherwise [`GraphError::NotFound`] names the
+    /// missing one and nothing is written.
+    pub fn graph_add_edge(
+        &self,
+        graph: &str,
+        src: &str,
+        label: &str,
+        dst: &str,
+        props: &Value,
+    ) -> GraphResult<()> {
+        check_graph(graph)?;
+        check_id(src)?;
+        check_label(label)?;
+        check_id(dst)?;
+        let text = stored(props)?;
+        let _g = self.graph_locks().two(graph, src, dst);
+        for id in [src, dst] {
+            if self.get_system(&node_key(graph, id))?.is_none() {
+                return Err(GraphError::NotFound(id.to_string()));
+            }
+        }
+        let mut batch = WriteBatch::new();
+        batch
+            .put(&out_key(graph, src, label, dst), &text)
+            .put(&in_key(graph, dst, label, src), "");
+        self.write_system(batch).map_err(|e| batch_error(e, 1))
+    }
+
+    /// Removes an edge; `false` if there was none.
+    pub fn graph_remove_edge(
+        &self,
+        graph: &str,
+        src: &str,
+        label: &str,
+        dst: &str,
+    ) -> GraphResult<bool> {
+        check_graph(graph)?;
+        check_id(src)?;
+        check_label(label)?;
+        check_id(dst)?;
+        let _g = self.graph_locks().two(graph, src, dst);
+        let ok = out_key(graph, src, label, dst);
+        if self.get_system(&ok)?.is_none() {
+            return Ok(false);
+        }
+        let mut batch = WriteBatch::new();
+        batch.delete(&ok).delete(&in_key(graph, dst, label, src));
+        self.write_system(batch).map_err(|e| batch_error(e, 1))?;
+        Ok(true)
+    }
+
+    /// Removes a node and every edge into or out of it, in one atomic
+    /// write; `false` if there was no such node. A node with more edges
+    /// than one write holds (16 MiB of keys, about 100,000 edges with short
+    /// ids) is refused with [`GraphError::TooLarge`] and left whole.
+    ///
+    /// Deletes leave tombstones until compaction, so removing a hub node
+    /// slows prefix scans over its old edges until then.
+    pub fn graph_remove_node(&self, graph: &str, id: &str) -> GraphResult<bool> {
+        check_graph(graph)?;
+        check_id(id)?;
+        let _g = self.graph_locks().one(graph, id);
+        let nk = node_key(graph, id);
+        if self.get_system(&nk)?.is_none() {
+            return Ok(false);
+        }
+        // Holding this node's stripe keeps its edge set still: adding or
+        // removing an edge locks both ends. Each scan is dropped before
+        // the next engine call (a scan holds the tree's read lock).
+        let outs = self.keys_in(&out_prefix(graph, id))?;
+        let ins = self.keys_in(&in_prefix(graph, id))?;
+        // a self-loop shows up in both scans; the set keeps one copy
+        let mut dead = BTreeSet::new();
+        for k in &outs {
+            let e = parse_out(graph, k).ok_or_else(|| damaged(k))?;
+            dead.insert(k.clone());
+            dead.insert(in_key(graph, &e.dst, &e.label, &e.src));
+        }
+        for k in &ins {
+            let e = parse_in(graph, k).ok_or_else(|| damaged(k))?;
+            dead.insert(k.clone());
+            dead.insert(out_key(graph, &e.src, &e.label, &e.dst));
+        }
+        let edges = dead.len() / 2;
+        let mut batch = WriteBatch::new();
+        for k in &dead {
+            batch.delete(k);
+        }
+        batch.delete(&nk);
+        self.write_system(batch)
+            .map_err(|e| batch_error(e, edges))?;
+        Ok(true)
+    }
+
+    /// Every graph's name, in order.
+    pub fn graphs(&self) -> GraphResult<Vec<String>> {
+        Ok(self
+            .keys_in(GRAPH)?
+            .into_iter()
+            .map(|k| k[GRAPH.len()..].to_string())
+            .collect())
+    }
+
+    /// Checks a graph's invariants and returns what's wrong, empty when
+    /// it's sound: every edge has both its keys, and both its nodes exist.
+    /// It loads every key of the graph, so it's for tests and repair, not
+    /// for serving traffic.
+    pub fn graph_check(&self, graph: &str) -> GraphResult<Vec<String>> {
+        check_graph(graph)?;
+        let mut problems = Vec::new();
+        let mut nodes = BTreeSet::new();
+        for k in self.keys_in(&format!("{NODE}{graph}\0"))? {
+            match parse_node(graph, &k) {
+                Some(id) => {
+                    nodes.insert(id.to_string());
+                }
+                None => problems.push(format!("bad node key {k:?}")),
+            }
+        }
+        let mut edges = |tag: &str, parse: fn(&str, &str) -> Option<Edge>| {
+            let mut set = BTreeSet::new();
+            for k in self.keys_in(&format!("{tag}{graph}\0"))? {
+                match parse(graph, &k) {
+                    Some(e) => {
+                        set.insert(e);
+                    }
+                    None => problems.push(format!("bad edge key {k:?}")),
+                }
+            }
+            Ok::<_, GraphError>(set)
+        };
+        let outs = edges(OUT, parse_out)?;
+        let ins = edges(IN, parse_in)?;
+        for e in outs.difference(&ins) {
+            problems.push(format!("half edge, no incoming key: {e:?}"));
+        }
+        for e in ins.difference(&outs) {
+            problems.push(format!("half edge, no outgoing key: {e:?}"));
+        }
+        for e in outs.union(&ins) {
+            for id in [&e.src, &e.dst] {
+                if !nodes.contains(id) {
+                    problems.push(format!("edge {e:?} names missing node {id:?}"));
+                }
+            }
+        }
+        Ok(problems)
+    }
+}
+
+fn damaged(key: &str) -> GraphError {
+    GraphError::Io(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("a stored graph key doesn't parse: {key:?}"),
+    ))
+}
+
+#[cfg(test)]
+mod tests;
