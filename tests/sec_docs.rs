@@ -25,6 +25,8 @@ use youdaheDB::wire::{self, ErrorCode, Request, Response, MAX_FRAME, MAX_RESPONS
 use youdaheDB::{Engine, WriteBatch};
 
 // ---- a counting allocator, to measure the server's real peak memory ----
+// It counts every thread, so every test here takes `serial()`: another
+// test's allocations would land in a measured window.
 
 struct Counting;
 
@@ -184,6 +186,7 @@ fn no_retry() -> Options {
 /// and every scan of its collection fails.
 #[test]
 fn finding_patch_past_item_limit_makes_doc_unreadable() {
+    let _s = serial();
     let db = mem_engine(1);
     let members: Vec<(String, Value)> = (0..100_000).map(|i| (format!("k{i}"), num(0))).collect();
     let doc = Value::Object(members);
@@ -216,6 +219,7 @@ fn finding_patch_past_item_limit_makes_doc_unreadable() {
 /// parser would refuse (deeper than 64): the insert succeeds, the reads fail.
 #[test]
 fn finding_insert_of_value_past_parse_limits_is_accepted_then_unreadable() {
+    let _s = serial();
     let db = mem_engine(2);
     let mut v = num(1);
     for _ in 0..70 {
@@ -248,6 +252,8 @@ fn finding_doc_scan_holds_far_more_than_its_budget() {
         srv.engine.put(&format!("k{i:03}"), &doc.to_json()).unwrap();
     }
     srv.engine.flush().unwrap();
+    // a compaction still merging these tables would count toward the peak
+    srv.engine.wait_for_background();
     let (mut s, _) = raw(srv.server.local_addr(), 2, 2);
 
     // control: a KV SCAN of the same bytes stays near its reservation
@@ -304,6 +310,7 @@ fn finding_doc_scan_holds_far_more_than_its_budget() {
 /// the client is told BUSY (retry later) for a patch that happened.
 #[test]
 fn finding_patch_answered_busy_after_it_committed() {
+    let _s = serial();
     let srv = start_disk(|c| c.memory_budget = 1 << 20);
     let doc = obj(vec![
         ("s", Value::String("x".repeat(600_000))),
@@ -375,6 +382,7 @@ fn finding_merge_patch_is_quadratic() {
 /// (RFC 8259 allows limits), and everything inside compares exactly.
 #[test]
 fn finding_huge_exponents_compare_equal() {
+    let _s = serial();
     assert!(Number::parse("1e10000000000000000000000000000000000000").is_none());
     assert!(Number::parse("1e-1000000000000000000").is_none());
     let a = Number::parse("1e999999999999999998").unwrap();
@@ -392,6 +400,7 @@ fn finding_huge_exponents_compare_equal() {
 /// costs a new connection (and a SCRAM login with users).
 #[test]
 fn finding_client_reconnects_after_every_document_error() {
+    let _s = serial();
     let accepts = Arc::new(AtomicUsize::new(0));
     let a2 = accepts.clone();
     let addr = fake(move |s| {
@@ -421,6 +430,7 @@ fn finding_client_reconnects_after_every_document_error() {
 /// (json_str), so a malicious server can still reorder the terminal line.
 #[test]
 fn finding_cli_json_output_leaves_bidi_in_ids_raw() {
+    let _s = serial();
     let addr = fake(|s| {
         serve(s, 2, |id, req| match req {
             Request::DocScan { .. } => Response::Rows {
@@ -462,6 +472,7 @@ const RESERVED: &[&str] = &[
 
 #[test]
 fn reserved_keys_refused_by_every_public_write_and_read() {
+    let _s = serial();
     let db = mem_engine(10);
     db.doc_insert("users", "x", &obj(vec![("a", num(1))]))
         .unwrap();
@@ -491,6 +502,7 @@ fn reserved_keys_refused_by_every_public_write_and_read() {
 
 #[test]
 fn public_scans_never_show_system_keys() {
+    let _s = serial();
     let db = mem_engine(11);
     let user = ["", "\u{1}", "\u{1}\0", "a", "z", "\u{10ffff}"];
     for k in user {
@@ -567,6 +579,7 @@ fn public_scans_never_show_system_keys() {
 
 #[test]
 fn wire_kv_requests_cant_reach_system_keys() {
+    let _s = serial();
     let srv = start_disk(|_| {});
     srv.engine.doc_insert("users", "x", &obj(vec![])).unwrap();
     srv.engine.put("", "empty").unwrap();
@@ -635,6 +648,7 @@ fn wire_kv_requests_cant_reach_system_keys() {
 
 #[test]
 fn collections_and_ids_cant_reach_each_other() {
+    let _s = serial();
     let db = mem_engine(12);
     for c in ["a", "a-b", "a_", "A", "ab", "a0"] {
         db.doc_insert(c, "1", &obj(vec![("c", Value::String(c.into()))]))
@@ -744,6 +758,7 @@ fn parser_dos_inputs_fail_fast_or_parse_linearly() {
 
 #[test]
 fn merge_patch_growth_past_the_limit_is_too_large_and_unchanged() {
+    let _s = serial();
     let db = mem_engine(13);
     let half = "x".repeat(json::Limits::default().max_bytes / 2);
     let doc = obj(vec![("a", Value::String(half.clone()))]);
@@ -768,6 +783,7 @@ fn merge_patch_growth_past_the_limit_is_too_large_and_unchanged() {
 
 #[test]
 fn version_games_and_malformed_doc_frames() {
+    let _s = serial();
     let srv = start_disk(|_| {});
     let addr = srv.server.local_addr();
     for (min, max) in [(2, 1), (3, 2), (0, 0), (u16::MAX, u16::MAX)] {
@@ -942,6 +958,7 @@ fn rows(id: u32, rows: &[&str], next: Option<&str>) -> Vec<u8> {
 
 #[test]
 fn malicious_server_cant_loop_the_docs_iterator() {
+    let _s = serial();
     // the same cursor forever
     let out = docs_against(|id, _| rows(id, &["a"], Some("a")));
     assert!(
@@ -1022,6 +1039,7 @@ fn cli(args: &[&str]) -> (Option<i32>, String, String) {
 
 #[test]
 fn malicious_server_vs_cli_documents() {
+    let _s = serial();
     let addr = fake(|s| {
         serve(s, 2, |id, req| match req {
             Request::DocGet { id: doc, .. } if doc == "notjson" => {
@@ -1081,6 +1099,7 @@ fn malicious_server_vs_cli_documents() {
 
 #[test]
 fn no_deadlock_between_stripes_registry_and_engine() {
+    let _s = serial();
     let db = mem_engine(20);
     let stop = Arc::new(AtomicBool::new(false));
     let mut hs = Vec::new();
@@ -1144,6 +1163,7 @@ fn no_deadlock_between_stripes_registry_and_engine() {
 /// `after`: a malicious server spins it forever.
 #[test]
 fn finding_malicious_server_loops_client_collections() {
+    let _s = serial();
     let addr = fake(|s| {
         serve(s, 2, |id, req| match req {
             Request::Collections { after: None, .. } => Response::Rows {
