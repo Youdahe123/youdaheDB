@@ -227,7 +227,7 @@ fn handshake_errors_echo_the_request_id_and_close() {
         (
             77,
             Response::Welcome {
-                version: 2,
+                version: 3,
                 capabilities: 0
             }
         )
