@@ -49,11 +49,40 @@ incoming key   00 67 72 00 73 6f 63 69 61 6c 00 62 6f 62 00 46 4f 4c 4c 4f 57 53
 Deletes leave tombstones until compaction. After you remove a hub node,
 scans over its old edge range stay slower until then.
 
+## Reading neighbours (#98)
+
+`Engine::graph_neighbours(graph, id, Dir::Out | Dir::In, label)` streams a
+node's edges in (label, id) order. It fetches pages of 256 rows (or 1 MiB),
+and holds no lock between pages, so writers carry on while it's open. It
+isn't a snapshot: an edge written behind its cursor isn't seen, and one
+ahead of it is. `graph_neighbours_page` is the page underneath, resumed
+from a `(label, id)` cursor. Incoming rows carry no properties, since those
+live on the outgoing key. `graph_edge` reads them.
+
+The REPL works on graph `default` until `use <graph>`:
+
+```
+db> node ada {"name": "Ada"}
+db> node bob
+db> node bob {}
+db> edge ada FOLLOWS bob {"since": 2020}
+db> out ada
+  -FOLLOWS-> bob {"since":2020}
+db> in bob
+  <-FOLLOWS- ada
+db> rmnode ada
+```
+
 ## Tests
 
 - `src/graph/tests.rs`: key order and isolation, cascades (including at
   and one past the 16 MiB limit), concurrent removes and adds, and a crash
   injected at every write of a workload.
+- `src/graph/tests.rs` also runs a randomized model test against an
+  in-memory `BTreeMap` graph. Random writes are mixed with flush,
+  compaction, reopen and simulated power loss, and every node's neighbours
+  are compared in both directions, with and without a label filter, read
+  whole and page by page.
 - `tests/graph_crash.rs`: `kill -9` a 4-thread random writer in a loop.
   After every kill it checks that every edge has both keys and both nodes,
   then checks again after a flush and a compaction.

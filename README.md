@@ -662,7 +662,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Checksums — salted CRC per record, corruption refused not returned | ✅ built | [#7](https://github.com/Youdahe123/youdaheDB/issues/7) |
 | Crash-recovery harness — `kill -9` in a loop, in CI | ✅ built | [#13](https://github.com/Youdahe123/youdaheDB/issues/13) |
 | Thread-safe `Engine` — share one instance across threads | ✅ built | [#15](https://github.com/Youdahe123/youdaheDB/issues/15) |
-| REPL — put / get / delete / scan / flush / compact | ✅ built | |
+| REPL — put / get / delete / scan / flush / compact, graph node / edge / out / in | ✅ built | |
 | Consistent hash ring — 256 virtual nodes (not yet wired in) | ✅ built | |
 | Benchmark harness — seeded workloads, latency percentiles, amplification, Redis comparison | ✅ built | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
 | MANIFEST — durable live-table set, atomic flush and compaction commits | ✅ built | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) |
@@ -680,7 +680,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Authentication — SCRAM-SHA-256, std-only crypto, verifiers-only users file | ✅ built | [#117](https://github.com/Youdahe123/youdaheDB/issues/117) |
 | Rust client library: typed errors, retry with backoff, connection pool | ✅ built | [#20](https://github.com/Youdahe123/youdaheDB/issues/20) |
 | CLI client: one-shot and interactive, JSON output, exit codes for scripts | ✅ built | [#21](https://github.com/Youdahe123/youdaheDB/issues/21) |
-| Graph storage: nodes and labelled edges as keys, atomic edge and cascade writes ([format](docs/graph.md)) | ✅ built | [#97](https://github.com/Youdahe123/youdaheDB/issues/97) |
+| Graph storage: nodes and labelled edges as keys, atomic edge and cascade writes, streaming neighbours, REPL commands ([format](docs/graph.md)) | ✅ built | [#97](https://github.com/Youdahe123/youdaheDB/issues/97) [#98](https://github.com/Youdahe123/youdaheDB/issues/98) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
 ```bash

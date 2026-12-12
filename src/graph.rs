@@ -24,7 +24,7 @@
 //! in ascending order, before any engine lock, and never together with the
 //! document stripes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::sync::{Mutex, MutexGuard};
 
@@ -538,6 +538,220 @@ impl Engine {
             }
         }
         Ok(problems)
+    }
+}
+
+// ---- neighbours (#98) ----
+
+/// Which way to follow edges from a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    /// Edges from the node, keyed by its outgoing keys.
+    Out,
+    /// Edges into the node, keyed by its incoming keys.
+    In,
+}
+
+/// One edge seen from a node: its label, the node at the other end, and,
+/// for an outgoing edge, its properties. Incoming rows carry `None`: an
+/// edge's properties live on its outgoing key, so reading them costs a
+/// point read; ask [`Engine::graph_edge`] for them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Neighbour {
+    pub label: String,
+    pub id: String,
+    pub props: Option<Value>,
+}
+
+/// Rows per page fetched by [`Neighbours`].
+pub const PAGE_ROWS: usize = 256;
+/// Key and value bytes per page fetched by [`Neighbours`], past which a
+/// page ends early (it always holds at least one row).
+pub const PAGE_BYTES: usize = 1024 * 1024;
+
+/// A node's neighbours in (label, id) order, fetched a page at a time.
+///
+/// It holds no lock between pages, so writers are never blocked while it's
+/// alive, and it never holds more than one page in memory. It isn't a
+/// snapshot: an edge added or removed behind the cursor isn't seen, one
+/// ahead of it is.
+pub struct Neighbours<'a> {
+    db: &'a Engine,
+    graph: String,
+    id: String,
+    dir: Dir,
+    label: Option<String>,
+    page: VecDeque<Neighbour>,
+    cursor: Option<(String, String)>,
+    done: bool,
+}
+
+impl Iterator for Neighbours<'_> {
+    type Item = GraphResult<Neighbour>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.page.is_empty() && !self.done {
+            let after = self.cursor.as_ref().map(|(l, i)| (l.as_str(), i.as_str()));
+            match self.db.graph_neighbours_page(
+                &self.graph,
+                &self.id,
+                self.dir,
+                self.label.as_deref(),
+                after,
+                PAGE_ROWS,
+                PAGE_BYTES,
+            ) {
+                Ok(rows) => {
+                    match rows.last() {
+                        Some(n) => self.cursor = Some((n.label.clone(), n.id.clone())),
+                        None => self.done = true,
+                    }
+                    self.page = rows.into();
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+        self.page.pop_front().map(Ok)
+    }
+}
+
+impl Engine {
+    /// An edge's properties, or `None` if there's no such edge.
+    pub fn graph_edge(
+        &self,
+        graph: &str,
+        src: &str,
+        label: &str,
+        dst: &str,
+    ) -> GraphResult<Option<Value>> {
+        check_graph(graph)?;
+        check_id(src)?;
+        check_label(label)?;
+        check_id(dst)?;
+        self.get_system(&out_key(graph, src, label, dst))?
+            .map(|t| load(&t))
+            .transpose()
+    }
+
+    /// A node's neighbours in `dir`, only over edges labelled `label` if
+    /// given, in (label, id) order. A missing node has none. See
+    /// [`Neighbours`] for what a concurrent write does to it.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use youdaheDB::graph::Dir;
+    /// let db = youdaheDB::Engine::open("data")?;
+    /// for n in db.graph_neighbours("social", "ada", Dir::Out, Some("FOLLOWS"))? {
+    ///     println!("ada follows {}", n?.id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn graph_neighbours(
+        &self,
+        graph: &str,
+        id: &str,
+        dir: Dir,
+        label: Option<&str>,
+    ) -> GraphResult<Neighbours<'_>> {
+        check_graph(graph)?;
+        check_id(id)?;
+        if let Some(l) = label {
+            check_label(l)?;
+        }
+        Ok(Neighbours {
+            db: self,
+            graph: graph.to_string(),
+            id: id.to_string(),
+            dir,
+            label: label.map(str::to_string),
+            page: VecDeque::new(),
+            cursor: None,
+            done: false,
+        })
+    }
+
+    /// One page of [`Engine::graph_neighbours`]: the rows strictly after
+    /// the `(label, id)` cursor `after`, at most `limit` of them, ending
+    /// early once their key and value bytes reach `max_bytes`. Holds at
+    /// least one row if any remain; empty means done. With a label filter,
+    /// the cursor's label must be that label.
+    #[allow(clippy::too_many_arguments)]
+    pub fn graph_neighbours_page(
+        &self,
+        graph: &str,
+        id: &str,
+        dir: Dir,
+        label: Option<&str>,
+        after: Option<(&str, &str)>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> GraphResult<Vec<Neighbour>> {
+        check_graph(graph)?;
+        check_id(id)?;
+        if let Some(l) = label {
+            check_label(l)?;
+        }
+        let base = match dir {
+            Dir::Out => out_prefix(graph, id),
+            Dir::In => in_prefix(graph, id),
+        };
+        let prefix = match label {
+            Some(l) => format!("{base}{l}\0"),
+            None => base.clone(),
+        };
+        let start = match after {
+            None => prefix.clone(),
+            Some((l, other)) => {
+                check_label(l)?;
+                check_id(other)?;
+                if label.is_some_and(|f| f != l) {
+                    return Err(GraphError::Invalid(format!(
+                        "the cursor's label {l:?} isn't the filter's {:?}",
+                        label.unwrap_or_default()
+                    )));
+                }
+                // the first key strictly after the cursor's: neither part
+                // holds NUL, so `<label>\0<id>\0` sorts after `<label>\0<id>`
+                // and before every other key
+                format!("{base}{l}\0{other}\0")
+            }
+        };
+        debug_assert!(start.starts_with(&prefix));
+        let end = prefix_end(&prefix);
+        let scan = self.scan_range_system(Some(&start), Some(&end))?;
+        let mut rows = Vec::new();
+        let mut bytes = 0usize;
+        for row in scan.iter()? {
+            let (k, v) = row?;
+            bytes += k.len() + v.len();
+            let n = match dir {
+                Dir::Out => {
+                    let e = parse_out(graph, &k).ok_or_else(|| damaged(&k))?;
+                    Neighbour {
+                        label: e.label,
+                        id: e.dst,
+                        props: Some(load(&v)?),
+                    }
+                }
+                Dir::In => {
+                    let e = parse_in(graph, &k).ok_or_else(|| damaged(&k))?;
+                    Neighbour {
+                        label: e.label,
+                        id: e.src,
+                        props: None,
+                    }
+                }
+            };
+            rows.push(n);
+            if rows.len() >= limit.max(1) || bytes >= max_bytes {
+                break;
+            }
+        }
+        Ok(rows)
     }
 }
 

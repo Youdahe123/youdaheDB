@@ -1,4 +1,6 @@
 use std::io::{self, BufRead};
+use youdaheDB::graph::{Dir, GraphError};
+use youdaheDB::json::{self, Limits, Value};
 use youdaheDB::Engine;
 
 const DATA_DIR: &str = "data";
@@ -11,7 +13,11 @@ fn main() -> io::Result<()> {
     println!(
         "commands: put <key> <value> | get <key> | delete <key> | scan | flush | compact | quit"
     );
+    println!(
+        "graph:    use <graph> | node <id> [json] | edge <src> <label> <dst> [json] | out <id> [label] | in <id> [label] | rmnode <id> | rmedge <src> <label> <dst>"
+    );
     println!();
+    let mut graph = String::from("default");
 
     let stdin = io::stdin();
     loop {
@@ -81,6 +87,14 @@ fn main() -> io::Result<()> {
                 println!("OK · {} sstable(s)", db.sstable_count()?);
             }
 
+            "use" | "node" | "edge" | "out" | "in" | "rmnode" | "rmedge" => {
+                match graph_command(&db, &mut graph, line) {
+                    Ok(()) => {}
+                    Err(GraphError::Io(e)) => return Err(e),
+                    Err(e) => println!("error: {e}"),
+                }
+            }
+
             "quit" | "exit" => {
                 println!("bye");
                 break;
@@ -93,4 +107,102 @@ fn main() -> io::Result<()> {
     }
 
     Ok(())
+}
+
+// Splits a command into its word and `n` arguments, and whatever follows
+// them, kept whole: a JSON object can hold spaces.
+fn args(line: &str, n: usize) -> (Vec<&str>, Option<&str>) {
+    let mut words = Vec::new();
+    let mut rest = line.trim_start();
+    while words.len() <= n && !rest.is_empty() {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        words.push(&rest[..end]);
+        rest = rest[end..].trim_start();
+    }
+    (words, (!rest.is_empty()).then_some(rest))
+}
+
+fn props(text: Option<&str>) -> Result<Value, GraphError> {
+    match text {
+        None => Ok(Value::Object(Vec::new())),
+        Some(t) => json::parse(t, Limits::default())
+            .map_err(|e| GraphError::Invalid(format!("properties: {e}"))),
+    }
+}
+
+fn graph_command(db: &Engine, graph: &mut String, line: &str) -> Result<(), GraphError> {
+    let usage = |u: &str| Err(GraphError::Invalid(format!("usage: {u}")));
+    let (w, rest) = args(line, 3);
+    match w[0] {
+        "use" if w.len() == 2 && rest.is_none() => {
+            youdaheDB::graph::check_graph(w[1])?;
+            *graph = w[1].to_string();
+            println!("using graph {graph}");
+        }
+        "use" => return usage("use <graph>"),
+        "node" => {
+            let (w, rest) = args(line, 1);
+            if w.len() != 2 {
+                return usage("node <id> [json]");
+            }
+            match rest {
+                Some(_) => {
+                    db.graph_add_node(graph, w[1], &props(rest)?)?;
+                    println!("OK");
+                }
+                None => match db.graph_node(graph, w[1])? {
+                    Some(p) => println!("{}", p.to_json()),
+                    None => println!("(not found)"),
+                },
+            }
+        }
+        "edge" if w.len() == 4 => {
+            db.graph_add_edge(graph, w[1], w[2], w[3], &props(rest)?)?;
+            println!("OK");
+        }
+        "edge" => return usage("edge <src> <label> <dst> [json]"),
+        "out" | "in" if (2..=3).contains(&w.len()) && rest.is_none() => {
+            let dir = if w[0] == "out" { Dir::Out } else { Dir::In };
+            let mut count = 0;
+            for n in db.graph_neighbours(graph, w[1], dir, w.get(2).copied())? {
+                let n = n?;
+                match &n.props {
+                    Some(p) => println!("  -{}-> {} {}", n.label, n.id, p.to_json()),
+                    None => println!("  <-{}- {}", n.label, n.id),
+                }
+                count += 1;
+            }
+            if count == 0 {
+                println!("(none)");
+            }
+        }
+        "out" | "in" => return usage("out|in <id> [label]"),
+        "rmnode" if w.len() == 2 && rest.is_none() => {
+            let gone = db.graph_remove_node(graph, w[1])?;
+            println!("{}", if gone { "OK" } else { "(not found)" });
+        }
+        "rmnode" => return usage("rmnode <id>"),
+        "rmedge" if w.len() == 4 && rest.is_none() => {
+            let gone = db.graph_remove_edge(graph, w[1], w[2], w[3])?;
+            println!("{}", if gone { "OK" } else { "(not found)" });
+        }
+        "rmedge" => return usage("rmedge <src> <label> <dst>"),
+        _ => unreachable!("only graph commands are routed here"),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::args;
+
+    #[test]
+    fn json_after_the_arguments_stays_whole() {
+        let (w, rest) = args(r#"edge a  L b {"x": 1, "y": "two words"}"#, 3);
+        assert_eq!(w, ["edge", "a", "L", "b"]);
+        assert_eq!(rest, Some(r#"{"x": 1, "y": "two words"}"#));
+        let (w, rest) = args("out a", 3);
+        assert_eq!(w, ["out", "a"]);
+        assert_eq!(rest, None);
+    }
 }
