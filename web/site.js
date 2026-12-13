@@ -33,6 +33,7 @@ function palette() {
   var PAGES = [
     { label:'Overview',     hint:'home.html',    href:'home.html' },
     { label:'Get started',  hint:'start.html',   href:'start.html' },
+    { label:'Download',     hint:'desktop app and server binaries', href:'download.html' },
     { label:'Docs',         hint:'docs.html',    href:'docs.html' },
     { label:'Console',      hint:'console.html', href:'console.html' },
     { label:'GitHub · repo', hint:'external',    href:'https://github.com/Youdahe123/rust-db' }
@@ -147,6 +148,18 @@ function palette() {
   });
 
   document.querySelectorAll('[data-palette]').forEach(function (b) { b.onclick = show; });
+}
+
+/* ── download link ───────────────────────────────────────── */
+function downloadLink() {
+  document.querySelectorAll('.topnav nav').forEach(function (nav) {
+    if (nav.querySelector('a[href="download.html"]')) return;
+    var link = document.createElement('a');
+    link.href = 'download.html';
+    link.textContent = 'Download';
+    if (/\/download\.html$/.test(location.pathname)) link.className = 'on';
+    nav.appendChild(link);
+  });
 }
 
 /* ── reveal on scroll ─────────────────────────────────────
@@ -317,7 +330,7 @@ function announce() {
   });
 }
 
-function boot() { announce(); progress(); palette(); reveal(); }
+function boot() { announce(); progress(); palette(); downloadLink(); reveal(); }
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', boot);
 else boot();
 

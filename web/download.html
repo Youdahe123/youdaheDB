@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download — youdaheDB</title>
+<meta name="description" content="Download the local-first youdaheDB desktop app and server binaries.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script>
+(function(){
+  try{
+    var saved = localStorage.getItem('ydb-theme');
+    var light = saved ? saved === 'light'
+      : window.matchMedia('(prefers-color-scheme: light)').matches;
+    document.documentElement.className = light ? 'light' : '';
+  }catch(e){}
+})();
+</script>
+<link rel="stylesheet" href="app.css?v=20261205">
+<style>
+.download-hero{padding:68px 0 42px;max-width:760px}
+.download-hero h1{font-size:48px;line-height:1.08;margin:12px 0 16px}
+.download-hero .lede{font-size:15px}
+.download-status{margin:24px 0 0}
+.download-section{padding:34px 0;border-top:1px solid var(--line-soft)}
+.download-section h2{margin-bottom:9px}
+.download-section>.lede{margin-bottom:20px}
+.downloads{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));
+  border-top:1px solid var(--line-soft);border-left:1px solid var(--line-soft)}
+.download-item{min-width:0;padding:19px 20px;border-right:1px solid var(--line-soft);
+  border-bottom:1px solid var(--line-soft)}
+.download-item h3{margin:4px 0 12px;color:var(--t0)}
+.download-item .btn{margin-bottom:12px}
+.checksum{display:block;overflow-wrap:anywhere;font-family:var(--mono);font-size:10px;
+  line-height:1.55;color:var(--t3)}
+.checksum a{border-bottom:1px solid var(--line);color:var(--t2)}
+.download-note{margin-top:16px}
+.instructions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));
+  gap:20px;margin-top:18px}
+.instructions>div{border-left:1px solid var(--line);padding-left:16px}
+.instructions h3{margin-bottom:8px;color:var(--t1)}
+.instructions p{margin:0;color:var(--t2);font-size:13px}
+.instructions code{color:var(--t1)}
+.download-foot{padding:30px 0 46px;border-top:1px solid var(--line-soft);
+  color:var(--t3);font-size:12px}
+.download-foot a{border-bottom:1px solid var(--line)}
+.hidden{display:none!important}
+@media(max-width:600px){.download-hero{padding:42px 0 30px}.download-hero h1{font-size:35px}}
+</style>
+</head>
+<body>
+
+<header class="topnav"><div class="in">
+  <a href="home.html" class="logo"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
+  <nav>
+    <a href="home.html">Overview</a>
+    <a href="start.html">Get started</a>
+    <a href="docs.html">Docs</a>
+    <a href="agent.html">Agents</a>
+    <a href="download.html" class="on">Download</a>
+  </nav>
+  <div class="right">
+    <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
+    <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</div></header>
+
+<script>
+(function(){
+  var btn = document.getElementById('theme-toggle');
+  var light = document.documentElement.classList.contains('light');
+  function apply(value){
+    light = value;
+    document.documentElement.classList.toggle('light', light);
+    document.body.classList.toggle('light', light);
+    btn.textContent = light ? 'Dark' : 'Light';
+    btn.setAttribute('aria-pressed', String(light));
+    window.dispatchEvent(new CustomEvent('themechange'));
+  }
+  apply(light);
+  btn.addEventListener('click', function(){
+    apply(!light);
+    try{ localStorage.setItem('ydb-theme', light ? 'light' : 'dark'); }catch(e){}
+  });
+})();
+</script>
+
+<main class="wrap">
+  <section class="download-hero">
+    <div class="label">LOCAL-FIRST · V0.1</div>
+    <h1>Run it on your machine.</h1>
+    <p class="lede">The desktop app starts a local database; no cloud account is needed. Cloud hosting is coming later.</p>
+    <div class="notice download-status" id="release-status" role="status" aria-live="polite">
+      Looking up the latest release…
+    </div>
+  </section>
+
+  <section class="download-section">
+    <h2>Desktop app</h2>
+    <p class="lede">Choose the installer for your system. Checksums are SHA-256.</p>
+    <div class="downloads" id="app-downloads"></div>
+    <div class="notice download-note hidden" id="windows-note">
+      The Windows desktop installer is coming after the Windows security and runtime work in
+      <a href="https://github.com/Youdahe123/youdaheDB/issues/146" target="_blank" rel="noopener">#146</a>.
+    </div>
+  </section>
+
+  <section class="download-section">
+    <h2>Server binaries</h2>
+    <p class="lede">Standalone server and CLI archives for supported targets.</p>
+    <div class="downloads" id="server-downloads"></div>
+  </section>
+
+  <section class="download-section">
+    <h2>Opening the Mac app</h2>
+    <div class="instructions">
+      <div>
+        <h3>First open</h3>
+        <p>Open the downloaded <code>.dmg</code> and move youdaheDB to Applications. If macOS blocks it, open
+          <strong>System Settings → Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong>.</p>
+      </div>
+      <div>
+        <h3>Verify the download</h3>
+        <p>Compare the SHA-256 shown beside the installer with the file you downloaded before opening it.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="download-section">
+    <h2>Docker</h2>
+    <p class="lede">A Docker image is not part of this first local desktop release. Follow
+      <a href="https://github.com/Youdahe123/youdaheDB/issues/125">#125</a> for its status.</p>
+  </section>
+
+  <div class="download-foot">
+    Releases and checksums are published on
+    <a href="https://github.com/Youdahe123/youdaheDB/releases" target="_blank" rel="noopener">GitHub Releases</a>.
+    Report a download issue in the <a href="https://github.com/Youdahe123/youdaheDB/issues" target="_blank" rel="noopener">issue tracker</a>.
+  </div>
+</main>
+
+<script src="download.js?v=20261213"></script>
+<script src="site.js?v=20261213"></script>
+</body>
+</html>
