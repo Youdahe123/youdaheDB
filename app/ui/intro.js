@@ -1,17 +1,20 @@
-// First launch: a black screen, the intro (the three-slab mark builds with a
-// 000-100 counter, then zooms through, ported from the website's intro.js),
-// the sign-in screen, then the app with a walkthrough in the bottom panel.
-// Seen-or-not lives in the app-data folder (`intro_seen`, `intro_set_seen`
-// in src-tauri/src/intro.rs), mirrored in localStorage.
+// First launch: black; the five levels of the storage engine reveal and
+// close in; the opened screen (the levels over a traversal graph on the
+// left, sign-in on the right); Get Started's surge; the end line; then the
+// app, with the in-app walkthrough in the
+// bottom panel. The level and graph animation lives in cine.js, shared by
+// the intro and Get Started. Seen-or-not lives in the app-data folder
+// (`intro_seen`, `intro_set_seen` in src-tauri/src/intro.rs), mirrored in
+// localStorage. The full state spec is in app/README.md, "First launch".
 //
 // Nobody signs in yet: accounts come with youdaheDB Cloud. The Google,
 // GitHub and email buttons only show a note saying so. This file never
 // reads the email or password fields (it only empties them), never opens a
-// provider page, and never sends or stores anything they hold. "Continue
-// without an account" is the way in.
+// provider page, and never sends or stores anything they hold. There is no
+// <form>, so nothing can submit. "Get Started" is the way in.
 //
 // The server starts in the background the whole time; its state shows on
-// the sign-in screen, and if it fails the error and a restart are there
+// the opened screen, and if it fails the error and a restart are there
 // (and in the app's banner once inside).
 (function () {
   'use strict';
@@ -19,119 +22,163 @@
   var KEY = 'youdahedb.intro.seen';
   var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   var app = null;     // set by init(): setView, setLogTab, restart, invoke
-  var stage = 0;      // 0 off, 1 black + intro, 2 sign-in, 4 walkthrough
+  var stage = 0;      // 0 off, 1 closed (reveal), 2 opened, 5 Get Started, 4 in-app walkthrough
   var timers = [];
   var step = 0;
-  var raf = 0;
+  var gate = $('gate'), cv = $('cv'), left = $('g-left'), right = $('g-right');
+  var LAYERS = [].slice.call(document.querySelectorAll('#g-layers .ly'));
 
   function later(ms, f) { timers.push(setTimeout(f, ms)); }
-  function clear() { timers.forEach(clearTimeout); timers = []; cancelAnimationFrame(raf); }
+  function clear() { timers.forEach(clearTimeout); timers = []; }
   function appInert(on) {
     var a = document.querySelector('.app');
     if (on) a.setAttribute('inert', ''); else a.removeAttribute('inert');
   }
+  function restartAnim(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
 
-  /* ── 1: black, then the mark builds and the counter runs (website timing:
-        slabs .04/.19/.34 s, counter 900 ms, out at 1180 ms) ── */
-  var BLACK = 450, DUR = 900, OUT = 1180, ZOOM = 780;
+  // a pulse reaching a level lights its marker for a moment
+  var lit = [];
+  var cine = YCine.create({
+    stage: left, canvas: $('g-net'), layers: LAYERS,
+    onHit: function (i) {
+      var li = LAYERS[i];
+      li.classList.add('hit');
+      clearTimeout(lit[i]);
+      lit[i] = setTimeout(function () { li.classList.remove('hit'); }, 240);
+    }
+  });
+
+  /* ── timings (ms), as in app/README.md ── */
+  var BLACK = 400;          // black before anything
+  var CLOSE = 1500;         // the levels have shown; they close in
+  var CLOSE_MS = 550;
+  var OPEN = 2300;          // the stack opens into the opened screen
+  var OPEN_MS = 800;
+
+  /* ── 1: black, the five levels reveal, then close in ── */
   function start() {
     clear();
     endTour(false);
     stage = 1;
-    var g = $('gate');
-    g.classList.remove('boot', 'gone');
-    g.hidden = false;
+    gate.classList.remove('boot', 'gone');
+    gate.hidden = false;
     appInert(true);
-    $('si').hidden = true;
-    $('si').className = 'si';
-    $('gi').hidden = true;
-    $('gi').className = 'gi';
+    $('g-end').hidden = true;
+    $('g-end').classList.remove('on');
+    cv.hidden = false;
+    cv.className = 'cv pre';
+    right.classList.remove('rise');
+    left.classList.remove('enter');
     msg(false);
-    if (reduce) { later(300, signin); return; }
-    later(BLACK, function () {
-      var gi = $('gi');
-      gi.hidden = false;
-      void gi.offsetWidth;            // restart the CSS animations on a replay
-      gi.classList.add('on');
-      var t0 = performance.now();
-      (function tick(now) {
-        var p = Math.min(1, (now - t0) / DUR);
-        $('gi-n').textContent = String(Math.round((1 - Math.pow(1 - p, 3)) * 100)).padStart(3, '0');
-        if (p < 1) raf = requestAnimationFrame(tick);
-      })(t0);
-      later(OUT, zoom);
-    });
+    cine.pause();
+    cine.measure();
+    if (reduce) { cine.pose('open', 0); cine.still(); opened(); return; }
+    cine.pose('reveal', 0);
+    left.style.visibility = 'hidden';
+    later(BLACK, function () { left.style.visibility = ''; restartAnim(left, 'enter'); });
+    later(CLOSE, function () { cine.pose('closed', CLOSE_MS); });
+    later(OPEN, function () { if (stage === 1) open(false); });
   }
-  // the mark zooms through and the sign-in screen rises in behind it
-  function zoom() {
-    if (stage !== 1) return;
-    $('gi').classList.add('out');
-    signin();
-    later(ZOOM, function () { $('gi').hidden = true; });
+  // the stack opens out: levels to their places, the graph fades in and runs,
+  // the sign-in side rises
+  function open(now) {
+    clear();
+    left.style.visibility = '';
+    left.classList.remove('enter');
+    if (now) cine.pose('open', 0);
+    else cine.pose('open', OPEN_MS, 'cubic-bezier(.16,1,.3,1)');
+    cine.play();
+    cv.classList.remove('pre');
+    restartAnim(right, 'rise');
+    opened();
   }
-
-  /* ── 2: the sign-in screen ── */
-  function signin() {
+  function opened() {
     stage = 2;
-    $('gate').classList.add('ready');
-    var si = $('si');
-    si.hidden = false;
-    if (!reduce) { void si.offsetWidth; si.classList.add('rise'); }
-    $('si-local').focus({ preventScroll: true });
+    cv.classList.remove('pre');
+    $('g-start').focus({ preventScroll: true });
   }
-  // a click or Escape skips the intro, as on the website
-  $('gate').addEventListener('click', function () { if (stage === 1) { clear(); $('gi').hidden = true; signin(); } });
-  document.addEventListener('keydown', function (e) {
-    if (stage === 1 && (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) {
-      e.preventDefault(); clear(); $('gi').hidden = true; signin();
-    }
-  });
+  // a click, Enter or Esc skips the reveal
+  gate.addEventListener('click', function () { if (stage === 1) open(true); });
 
   // the placeholders: Google, GitHub, email. They say accounts aren't here yet
   // and point at the way in. The password field is emptied, never read.
-  function msg(on) { $('si-msg').hidden = !on; }
+  function msg(on) { $('g-msg').hidden = !on; }
   function placeholder() {
-    $('si-pass').value = '';
+    $('g-pass').value = '';
     msg(true);
-    $('si-local').focus({ preventScroll: true });
+    $('g-start').focus({ preventScroll: true });
   }
-  [].forEach.call(document.querySelectorAll('#si [data-placeholder]'), function (b) { b.onclick = placeholder; });
-  ['si-email', 'si-pass'].forEach(function (id) {
+  [].forEach.call(document.querySelectorAll('#gate [data-placeholder]'), function (b) { b.onclick = placeholder; });
+  ['g-mail', 'g-pass'].forEach(function (id) {
     $(id).addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); placeholder(); }
     });
   });
 
-  // the way in
-  $('si-local').onclick = function () { if (stage === 2) enter(); };
-  function enter() {
-    clear();
-    $('si-email').value = '';
-    $('si-pass').value = '';
-    msg(false);
-    markSeen();
-    appInert(false);
-    stage = 4;
-    var g = $('gate');
-    if (reduce) { g.hidden = true; tour(); return; }
-    g.classList.add('gone');
-    later(240, function () { g.hidden = true; g.classList.remove('gone', 'ready'); });
-    tour();
-  }
-
-  // the links open in the system browser, by name (open_link in main.rs)
-  [].forEach.call(document.querySelectorAll('#si [data-link]'), function (b) {
+  // the links open in the system browser, by name (open_link in intro.rs)
+  [].forEach.call(document.querySelectorAll('#gate [data-link]'), function (b) {
     b.onclick = function () {
-      $('si-linkerr').hidden = true;
+      $('g-linkerr').hidden = true;
       if (!app || !app.invoke) { linkErr('Links open from the app, not from a browser tab.'); return; }
       app.invoke('open_link', { name: b.getAttribute('data-link') }).catch(linkErr);
     };
   });
-  function linkErr(e) { $('si-linkerr').textContent = String(e); $('si-linkerr').hidden = false; }
+  function linkErr(e) { $('g-linkerr').textContent = String(e); $('g-linkerr').hidden = false; }
+  $('g-restart').onclick = function () { if (app) app.restart(); };
 
-  $('si-restart').onclick = function () { if (app) app.restart(); };
+  document.addEventListener('keydown', function (e) {
+    if (stage === 1 && (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(true); return; }
+  });
+  window.addEventListener('resize', function () {
+    if (stage === 1) { open(true); return; }
+    if (stage === 2) { cine.measure(); cine.pose('open', 0); if (reduce) cine.still(); }
+  });
 
-  /* ── 4: the walkthrough, a tab in the bottom panel ── */
+  /* ── 5: Get Started: the levels centre, a surge runs through all five,
+        they close in and zoom through, then the end line ── */
+  var CENTER_MS = 700, CLOSE2_MS = 450, ZOOM_MS = 700, END_AT = 500, HOLD = 1500, FADE = 300;
+  $('g-start').onclick = function () { if (stage === 2) getStarted(); };
+  function getStarted() {
+    clear();
+    stage = 5;
+    $('g-mail').value = '';
+    $('g-pass').value = '';
+    msg(false);
+    markSeen();
+    if (reduce) { cv.hidden = true; end(); return; }
+    cv.classList.add('out');
+    cine.pose('center', CENTER_MS);
+    later(CENTER_MS, function () {
+      later(cine.surge(), function () {
+        cine.pose('closed', CLOSE2_MS);
+        later(CLOSE2_MS, function () {
+          cine.pose('zoom', ZOOM_MS);
+          later(END_AT, end);
+        });
+      });
+    });
+  }
+  // "Thank you for choosing youdaheDB." / "Build cool sh(i)t", held, then the app
+  function end() {
+    var e = $('g-end');
+    e.hidden = false;
+    void e.offsetWidth;
+    e.classList.add('on');
+    later((reduce ? 0 : 400) + HOLD, enter);
+  }
+  function enter() {
+    clear();
+    cine.pause();
+    appInert(false);
+    stage = 4;
+    if (reduce) { gate.hidden = true; cv.hidden = true; tour(); return; }
+    gate.classList.add('gone');
+    later(FADE, function () { gate.hidden = true; gate.classList.remove('gone'); cv.hidden = true; });
+    tour();
+  }
+
+
+  /* ── 4: the in-app walkthrough, a tab in the bottom panel ── */
   var STEPS = [
     { h: 'What youdaheDB is', view: 'projects', at: null,
       p: 'youdaheDB is a database you run yourself: JSON documents in collections, plus key-value reads, on an LSM storage engine that writes every change to disk before it answers. This app is its console: it runs the server and lets you browse, edit and query what it stores.' },
@@ -244,9 +291,8 @@
     return app.invoke('intro_seen').catch(function () { return local; });
   }
   function skipGate() {
-    var g = $('gate');
-    g.classList.remove('boot');
-    g.hidden = true;
+    gate.classList.remove('boot');
+    gate.hidden = true;
     appInert(false);
   }
 
@@ -257,27 +303,27 @@
     // called once by app.js with what the intro needs from the window
     init: function (api) {
       app = api;
-      $('gate').classList.remove('boot');      // the failsafe isn't needed now
+      gate.classList.remove('boot');      // the failsafe isn't needed now
       seen().then(function (s) { if (s) skipGate(); else start(); }, skipGate);
     },
     replay: start,
-    // true while the black screen, intro or sign-in screen covers the app
-    open: function () { return stage === 1 || stage === 2; },
-    // the local server's state, shown on the sign-in screen:
+    // true while the first-launch screens cover the app
+    open: function () { return stage === 1 || stage === 2 || stage === 5; },
+    // the local server's state, on the opened screen:
     // { phase, addr, error }; phase 'offline' when not inside the app
     server: function (s) {
       var p = PILL[s.phase] || ['info', s.phase || 'unknown'];
-      var pill = $('si-srv-pill');
+      var pill = $('g-srv-pill');
       pill.className = 'pill ' + p[0];
       pill.textContent = p[1];
       var bad = p[0] === 'crit';
       var m = bad ? (s.error || 'The local server isn’t running.')
         : s.phase === 'running' ? (s.addr || '') : 'Starting in the background…';
-      $('si-srv-msg').textContent = m;
-      $('si-srv').classList.toggle('fail', bad);
-      $('si-srv').setAttribute('role', bad ? 'alert' : 'status');
-      $('si-restart').hidden = !(bad && s.phase !== 'offline');
-      $('si-restart').disabled = s.phase === 'starting' || s.phase === 'stopping';
+      $('g-srv-msg').textContent = m;
+      $('g-srv').classList.toggle('fail', bad);
+      $('g-srv').setAttribute('role', bad ? 'alert' : 'status');
+      $('g-restart').hidden = !(bad && s.phase !== 'offline');
+      $('g-restart').disabled = s.phase === 'starting' || s.phase === 'stopping';
     }
   };
 })();

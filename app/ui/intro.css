@@ -1,78 +1,101 @@
-/* app: first launch (intro.js): a black screen, the intro, the sign-in
-   screen, then the walkthrough. Built from the tokens in app.css; the only
-   new colours are Google's own "G" mark, inline in index.html, which Google
-   asks not to recolour. The black is --bg0, the window's own background. */
+/* app: first launch (intro.js, cine.js): black, the five levels reveal and
+   close in, the opened screen (levels over a traversal graph | sign-in), its
+   walkthrough, Get Started, the end line, then the in-app walkthrough.
+   Full-bleed black, no panels: type, hairlines and the blue do the work.
+   Built from the tokens in app.css; the only new colours are Google's own
+   "G" mark, inline in index.html, which Google asks not to recolour. */
 
 /* ── the gate: covers the whole window, title bar included ── */
-.gate{position:fixed;inset:0;z-index:20;background:var(--bg0);overflow:auto;transition:opacity .24s}
+.gate{position:fixed;inset:0;z-index:20;background:var(--bg0);overflow:hidden;transition:opacity .3s}
 .gate.gone{opacity:0;pointer-events:none}
 /* failsafe: if the scripts never take over, the app shows after 4 s */
 .gate.boot{animation:gate-off 0s 4s forwards}
 @keyframes gate-off{to{visibility:hidden;pointer-events:none}}
-.gate-drag{position:fixed;top:0;left:0;right:0;height:32px;z-index:2}
+.gate-drag{position:fixed;top:0;left:0;right:0;height:32px;z-index:6}
 
-/* ── the intro: the website's slab mark and counter, then a zoom through ── */
-.gi{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;z-index:1}
-.gi-in{display:flex;flex-direction:column;align-items:center;gap:20px}
-.gi.on .gi-in{animation:gi-zoom 1.18s cubic-bezier(.16,1,.3,1) both}
-@keyframes gi-zoom{from{transform:scale(.9)}}
-.gi.out .gi-in{transform:scale(3.2);opacity:0;transition:transform .78s cubic-bezier(.76,0,.24,1),opacity .5s cubic-bezier(.76,0,.24,1) .2s}
-.gi-mark{width:54px;height:54px;color:var(--t0)}
-.gi-mark svg{width:100%;height:100%;display:block}
-.gi-mark .s{fill:currentColor;opacity:0;transform:translateY(7px)}
-.gi.on .gi-mark .s{animation:slab .62s cubic-bezier(.16,1,.3,1) forwards}
-.gi.on .gi-mark .s1{animation-delay:.04s}
-.gi.on .gi-mark .s2{animation-delay:.19s;animation-name:slab-dim;--o:.62}
-.gi.on .gi-mark .s3{animation-delay:.34s;animation-name:slab-dim;--o:.32}
-@keyframes slab{to{opacity:1;transform:none}}
-@keyframes slab-dim{to{opacity:var(--o);transform:none}}
-.gi-n{font-family:var(--mono);font-size:11px;letter-spacing:.22em;color:var(--t3)}
+.cv{position:absolute;inset:0;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(400px,1fr)}
 
-/* ── the sign-in screen: a centred panel on black ── */
-.si{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:48px 20px 28px}
-.si.rise .r{animation:si-in .6s cubic-bezier(.16,1,.3,1) both}
-.si.rise .si-brand{animation-delay:.18s}.si.rise .si-what{animation-delay:.22s}.si.rise .si-auth{animation-delay:.26s}
-.si.rise .si-local{animation-delay:.3s}.si.rise .si-srv{animation-delay:.34s}.si.rise .si-links{animation-delay:.4s}
-@keyframes si-in{from{opacity:0;transform:translateY(8px)}}
-.si-panel{width:360px;max-width:100%;background:var(--bg1);border:1px solid var(--line);padding:26px 26px 0}
-.si-brand{display:flex;align-items:center;gap:10px}
-.si-mark{width:22px;height:22px;color:var(--t0);flex:none}
-.si-mark svg{width:100%;height:100%;display:block}
-.si-mark .s{fill:currentColor}.si-mark .s2{opacity:.62}.si-mark .s3{opacity:.32}
-.si-brand h1{margin:0;font-family:var(--mono);font-size:15px;font-weight:500;color:var(--t0)}
-.si-what{margin:10px 0 20px;font-size:12px;line-height:1.55;color:var(--t2)}
+/* ── left: the five levels over the graph ── */
+.g-left{position:relative;display:flex;align-items:center;min-width:0;transform-origin:50% 50%}
+.g-net{position:absolute;inset:0;width:100%;height:100%;display:block;transition:opacity .9s}
+.g-left:not(.m-open):not(.m-center) .g-net{opacity:0;transition:opacity .25s}
+.g-layers{position:relative;list-style:none;margin:0;padding:0;width:100%;display:flex;flex-direction:column;gap:46px}
+.ly{display:flex;justify-content:center;padding:0 112px;transform-origin:50% 50%}
+.ly-b{position:relative;width:var(--w);display:block}
+.ly-p{display:flex;height:18px;border:1px solid var(--line);background:var(--line2);transition:border-color .35s}
+.ly-p i{flex:1}
+.ly-p i+i{border-left:1px solid var(--line2)}
+/* the marker: name, then a chevron pointing at the plate */
+.ly-mk{position:absolute;right:calc(100% + 10px);top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:8px;white-space:nowrap}
+.ly-n{font-family:var(--mono);font-size:11px;color:var(--t1);transition:color .35s}
+.ly-tick{width:7px;height:10px;fill:none;stroke:var(--t3);stroke-width:1.5;transition:stroke .35s}
+.ly-d{position:absolute;left:calc(100% + 12px);top:50%;transform:translateY(-50%);font-family:var(--mono);font-size:10px;color:var(--t3);white-space:nowrap}
+.ly-mk,.ly-d{transition:opacity .3s}
+/* a pulse reaching a level lights its marker and plate */
+.ly.hit .ly-p{border-color:var(--blue);transition:none}
+.ly.hit .ly-tick{stroke:var(--blue);transition:none}
+.ly.hit .ly-n{color:var(--t0);transition:none}
+/* closed: just the plates, stacked */
+.m-closed .ly-mk,.m-closed .ly-d,.m-zoom .ly-mk,.m-zoom .ly-d{opacity:0}
+.m-zoom{opacity:0}
+.m-closed .ly-p,.m-zoom .ly-p{border-color:var(--t3)}
+/* the levels appear one by one, each plate opening from its centre */
+.g-left.enter .ly{animation:ly-in .5s cubic-bezier(.16,1,.3,1) both;animation-delay:calc(var(--i) * 90ms)}
+.g-left.enter .ly-p{animation:ly-open .62s cubic-bezier(.16,1,.3,1) both;animation-delay:calc(var(--i) * 90ms)}
+@keyframes ly-in{from{opacity:0}}
+@keyframes ly-open{from{transform:scaleX(.08)}}
 
-.si-auth{display:flex;flex-direction:column;gap:6px}
-.si-btn{display:flex;align-items:center;justify-content:center;gap:9px;height:32px;padding:0 12px;border:1px solid var(--line);background:var(--bg0);color:var(--t1);font-size:12px;font-weight:500}
-.si-btn:hover{background:var(--hl);color:var(--t0)}
-.si-btn svg{width:15px;height:15px;flex:none}
-.si-or{display:flex;align-items:center;gap:10px;margin:8px 0 4px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3)}
-.si-or::before,.si-or::after{content:"";flex:1;height:1px;background:var(--line)}
-.si-auth label{font-size:11px;color:var(--t2);margin-top:2px}
-.si-auth .in{height:30px}
-.si-wide{width:100%;height:30px;margin-top:4px}
-.si-msg{margin:12px 0 0}
-.si-msg::before{background:var(--blue)}
-
-.si-local{margin:16px -26px 0;padding:16px 26px;border-top:1px solid var(--line2)}
-.si-local .si-wide{margin:0}
-.si-hint{margin:8px 0 0;font-size:11px;line-height:1.5;color:var(--t2)}
-
+/* ── right: sign-in, Get Started, links, the server ── */
+.g-right{display:flex;flex-direction:column;justify-content:center;padding:56px 56px 40px;border-left:1px solid var(--line2);overflow:auto;transition:opacity .3s}
+.g-col{width:328px;max-width:100%;display:flex;flex-direction:column}
+.g-brand{display:flex;align-items:center;gap:9px;font-family:var(--mono);font-size:12px;color:var(--t2)}
+.g-mark{width:16px;height:16px;color:var(--t0);flex:none}
+.g-mark svg{width:100%;height:100%;display:block}
+.g-mark .s{fill:currentColor}.g-mark .s2{opacity:.62}.g-mark .s3{opacity:.32}
+.g-h{margin:26px 0 24px;font-size:18px;font-weight:300;line-height:1.45;letter-spacing:-.005em;color:var(--t2)}
+.g-h b{font-weight:400;color:var(--t0)}
+.g-auth{display:flex;flex-direction:column;gap:6px}
+.g-btn{display:flex;align-items:center;gap:10px;height:34px;padding:0 12px;border:1px solid var(--line);color:var(--t1);font-size:12px;font-weight:500;text-align:left}
+.g-btn:hover{background:var(--hl);color:var(--t0)}
+.g-btn svg{width:15px;height:15px;flex:none}
+.g-email{display:flex;flex-direction:column;gap:6px}
+.g-or{display:flex;align-items:center;gap:10px;margin:8px 0 2px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3)}
+.g-or::before,.g-or::after{content:"";flex:1;height:1px;background:var(--line2)}
+.g-email label{font-size:11px;color:var(--t2);margin-top:2px}
+.g-email .in{height:30px;background:transparent}
+.g-wide{width:100%;height:30px}
+.g-email .g-wide{margin-top:4px}
+.g-msg{margin:12px 0 0}
+.g-msg::before{background:var(--blue)}
+.g-start{height:34px;margin-top:22px;font-size:12px;font-weight:500}
+.g-hint{margin:8px 0 0;font-size:11px;line-height:1.5;color:var(--t2)}
+.g-links{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:26px}
+.g-links button{font-size:11.5px;color:var(--t2);padding:2px 0}
+.g-links button::after{content:" ↗";color:var(--t3)}
+.g-links button:hover{color:var(--t0)}
+.g-linkerr{margin:6px 0 0;font-family:var(--mono);font-size:11px;color:var(--t1)}
 /* the bundled server, starting in the background meanwhile */
-.si-srv{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin:0 -26px;padding:9px 26px;border-top:1px solid var(--line2);font-size:11px}
-.si-srv-l{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3)}
-.si-srv .msg{flex:1 0 100%;order:3;font-family:var(--mono);font-size:11px;color:var(--t2);overflow-wrap:anywhere}
-.si-srv:not(.fail) .msg{flex:1 1 auto;order:0;text-align:right}
-.si-srv.fail .msg{color:var(--t1)}
-.si-srv .btn{order:4}
+.g-srv{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:18px;padding-top:10px;border-top:1px solid var(--line2);font-size:11px}
+.g-srv-l{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3)}
+.g-srv .msg{flex:1 1 auto;text-align:right;font-family:var(--mono);font-size:11px;color:var(--t2);overflow-wrap:anywhere}
+.g-srv.fail .msg{flex-basis:100%;order:3;text-align:left;color:var(--t1)}
+.g-srv .btn{order:4}
+.g-right.rise .r{animation:g-in .6s cubic-bezier(.16,1,.3,1) both}
+.g-right.rise .g-h{animation-delay:.06s}.g-right.rise .g-auth{animation-delay:.12s}.g-right.rise .g-start{animation-delay:.18s}
+.g-right.rise .g-hint{animation-delay:.2s}.g-right.rise .g-links{animation-delay:.24s}.g-right.rise .g-srv{animation-delay:.28s}
+@keyframes g-in{from{opacity:0;transform:translateY(8px)}}
 
-.si-links{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 18px;max-width:560px}
-.si-links button{font-size:11.5px;color:var(--t2);padding:2px 0}
-.si-links button::after{content:" ↗";color:var(--t3)}
-.si-links button:hover{color:var(--t0)}
-.si-linkerr{margin:0;font-family:var(--mono);font-size:11px;color:var(--t1)}
+.cv.out .g-right,.cv.pre .g-right{opacity:0;pointer-events:none}
 
-/* ── walkthrough: a tab in the bottom panel ── */
+/* ── after Get Started ── */
+.g-end{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;opacity:0;transition:opacity .4s}
+.g-end.on{opacity:1}
+.g-end p{margin:0}
+.g-end .e1{font-size:18px;font-weight:300;letter-spacing:-.005em;color:var(--t0)}
+.g-end .e2{font-family:var(--mono);font-size:13px;color:var(--t2)}
+.g-end .wink{display:inline-block;filter:blur(1.3px)}
+
+/* ── in-app walkthrough: a tab in the bottom panel ── */
 .pt-tour{display:inline-flex;align-items:center;gap:6px}
 .pt-tour .x{color:var(--t4);padding:4px 2px;letter-spacing:0;font-size:11px}
 .pt-tour .x:hover{color:var(--t1)}

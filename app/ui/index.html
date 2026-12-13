@@ -8,47 +8,62 @@
 <link rel="stylesheet" href="intro.css">
 </head>
 <body>
-<!-- ── first launch (intro.js): a black screen, the intro, the sign-in
-     screen. Shown from the first paint so no app chrome flashes; intro.js
-     hides it at once on later launches, and if the scripts never run the
-     "boot" failsafe in intro.css hides it after 4 s. -->
-<div class="gate boot" id="gate" role="dialog" aria-modal="true" aria-labelledby="si-name">
+<!-- ── first launch (intro.js, cine.js): black, the five levels reveal and
+     close in, then the opened screen (levels over a traversal graph | sign-in).
+     Shown from the first paint so no app chrome flashes; intro.js hides it
+     at once on later launches, and if the scripts never run the "boot"
+     failsafe in intro.css hides it after 4 s. -->
+<div class="gate boot" id="gate" role="dialog" aria-modal="true" aria-labelledby="g-h">
   <div class="gate-drag" data-tauri-drag-region></div>
-  <div class="gi" id="gi" aria-hidden="true" hidden>
-    <div class="gi-in"><div class="gi-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="s s1" d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path class="s s2" d="M12 9.4 21 12 12 14.6 3 12Z"/><path class="s s3" d="M12 16 21 18.6 12 21.2 3 18.6Z"/></svg></div><div class="gi-n" id="gi-n">000</div></div>
+  <div class="cv" id="cv" hidden>
+    <section class="g-left" id="g-left" aria-label="The storage engine's five levels">
+      <canvas class="g-net wt" id="g-net" aria-hidden="true"></canvas>
+      <ol class="g-layers" id="g-layers">
+      <li class="ly wt" style="--i:0;--w:28%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">memtable</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">in memory</span></span></li>
+      <li class="ly wt" style="--i:1;--w:42%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">L0</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">flushed</span></span></li>
+      <li class="ly wt" style="--i:2;--w:58%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">L1</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">sorted run</span></span></li>
+      <li class="ly wt" style="--i:3;--w:78%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">L2</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">10× L1</span></span></li>
+      <li class="ly wt" style="--i:4;--w:100%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">L3</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">bottom</span></span></li>
+      </ol>
+    </section>
+    <section class="g-right" id="g-right">
+      <div class="g-col">
+        <div class="g-brand r wt"><span class="g-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="s s1" d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path class="s s2" d="M12 9.4 21 12 12 14.6 3 12Z"/><path class="s s3" d="M12 16 21 18.6 12 21.2 3 18.6Z"/></svg></span>youdaheDB</div>
+        <h1 class="g-h r wt" id="g-h"><b>Log in.</b> The links and documentation continue with Google.</h1>
+        <div class="g-auth r" role="group" aria-label="Sign in (comes with youdaheDB Cloud)">
+          <button class="g-btn wt" id="g-google" type="button" data-placeholder><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><span>Continue with Google</span></button>
+          <button class="g-btn wt" id="g-github" type="button" data-placeholder><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>Continue with GitHub</span></button>
+          <div class="g-email wt" id="g-email">
+            <div class="g-or" aria-hidden="true"><span>or</span></div>
+            <label for="g-mail">Email</label>
+            <input class="in" id="g-mail" type="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="you@example.com">
+            <label for="g-pass">Password</label>
+            <input class="in" id="g-pass" type="password" autocomplete="off">
+            <button class="btn g-wide" id="g-email-go" type="button" data-placeholder>Sign in with email</button>
+          </div>
+        </div>
+        <p class="note g-msg" id="g-msg" role="status" hidden>Accounts come with youdaheDB Cloud. Until then, Get Started runs youdaheDB on this computer.</p>
+        <button class="btn pri g-wide g-start r wt" id="g-start" type="button">Get Started</button>
+        <p class="g-hint r wt">Runs the database on this computer. Nothing is sent anywhere.</p>
+        <nav class="g-links r" aria-label="Links (open in your browser)">
+          <button class="wt" type="button" data-link="docs">Documentation</button>
+          <button class="wt" type="button" data-link="github">GitHub</button>
+          <button class="wt" type="button" data-link="protocol">Protocol</button>
+          <button class="wt" type="button" data-link="writeup">Building a Distributed Database From Scratch</button>
+        </nav>
+        <p class="g-linkerr" id="g-linkerr" role="alert" hidden></p>
+        <div class="g-srv r wt" id="g-srv" role="status">
+          <span class="g-srv-l">Local server</span><span class="pill info" id="g-srv-pill">starting</span>
+          <span class="msg" id="g-srv-msg">Starting in the background…</span>
+          <button class="btn sm" id="g-restart" type="button" hidden>Restart server</button>
+        </div>
+      </div>
+    </section>
   </div>
-  <div class="si" id="si" hidden>
-    <div class="si-panel">
-      <div class="si-brand r"><span class="si-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="s s1" d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path class="s s2" d="M12 9.4 21 12 12 14.6 3 12Z"/><path class="s s3" d="M12 16 21 18.6 12 21.2 3 18.6Z"/></svg></span><h1 id="si-name">youdaheDB</h1></div>
-      <p class="si-what r">A database you run yourself: JSON documents and indexes on a crash-safe storage engine.</p>
-      <div class="si-auth r" role="group" aria-label="Sign in (comes with youdaheDB Cloud)">
-        <button class="si-btn" id="si-google" type="button" data-placeholder><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><span>Continue with Google</span></button>
-        <button class="si-btn" id="si-github" type="button" data-placeholder><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>Continue with GitHub</span></button>
-        <div class="si-or" aria-hidden="true"><span>or</span></div>
-        <label for="si-email">Email</label>
-        <input class="in" id="si-email" type="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="you@example.com">
-        <label for="si-pass">Password</label>
-        <input class="in" id="si-pass" type="password" autocomplete="off">
-        <button class="btn si-wide" id="si-email-go" type="button" data-placeholder>Sign in with email</button>
-      </div>
-      <p class="note si-msg" id="si-msg" role="status" hidden>Accounts come with youdaheDB Cloud. For now the app runs locally without one: continue without an account.</p>
-      <div class="si-local r">
-        <button class="btn pri si-wide" id="si-local" type="button">Continue without an account</button>
-        <p class="si-hint">Runs the database on this computer. Nothing is sent anywhere.</p>
-      </div>
-      <div class="si-srv r" id="si-srv">
-        <span class="si-srv-l">Local server</span><span class="pill info" id="si-srv-pill">starting</span>
-        <span class="msg" id="si-srv-msg">Starting in the background…</span>
-        <button class="btn" id="si-restart" type="button" hidden>Restart server</button>
-      </div>
-    </div>
-    <nav class="si-links r" aria-label="Links (open in your browser)">
-      <button type="button" data-link="docs">Documentation</button>
-      <button type="button" data-link="github">GitHub</button>
-      <button type="button" data-link="protocol">Protocol</button>
-      <button type="button" data-link="writeup">Building a Distributed Database From Scratch</button>
-    </nav>
-    <p class="si-linkerr" id="si-linkerr" role="alert" hidden></p>
+  <!-- after Get Started -->
+  <div class="g-end" id="g-end" hidden>
+    <p class="e1">Thank you for choosing youdaheDB.</p>
+    <p class="e2" aria-label="Build cool shit">Build cool sh<span class="wink" aria-hidden="true">i</span>t</p>
   </div>
 </div>
 <div class="app">
@@ -322,6 +337,7 @@
 <div class="spot" id="spot" aria-hidden="true" hidden><span id="spot-l"></span></div>
 <script src="json.js"></script>
 <script src="query.js"></script>
+<script src="cine.js"></script>
 <script src="intro.js"></script>
 <script src="app.js"></script>
 </body>
