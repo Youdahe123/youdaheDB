@@ -73,6 +73,46 @@ db> in bob
 db> rmnode ada
 ```
 
+## Traversals (#99)
+
+`Engine::graph_traverse(graph, &Traversal)` walks out from one start node.
+Each hop sets its direction (`Out`, `In` or `Both`) and an optional label,
+for 1 to 16 hops.
+
+- **`Mode::KHop`** returns pattern matches: the nodes at the end of exactly
+  `hops.len()` hops, each hop matching its own spec. Nodes are de-duplicated
+  per depth, not across the walk, so a shortcut that reaches a node at hop 1
+  doesn't hide the full pattern reaching it at hop 2.
+- **`Mode::Bfs`** returns every node reached at depth 1 to `hops.len()`,
+  each once, at its shortest depth.
+- **Cycles and self-loops** end: Bfs never revisits a node, and KHop stops
+  after the last hop.
+- **Property filter:** an optional `{field, equals}` checked on end nodes
+  only. A node removed during the walk doesn't match.
+
+Each result is a `Path` from the start, with one *witness* path per node:
+the first path found to it, which is a shortest one. It isn't every path.
+Every step records its label and which way the edge was followed. Results
+come in discovery order: level by level, and within a level, each parent's
+edges in key order.
+
+**Limits.** These are `max_visits` (default 100k, at most 1M),
+`max_results` (1,000 / 100k) and `timeout` (2 s / 60 s). Every edge row read
+counts as one visit, and so does each property read the filter makes. Pages
+are fetched no further than the budget left. Reaching a limit returns what
+was found with `truncated: true`, the reason, and the depth that was
+running. Exactly `max_results` matches is not truncated. Per depth,
+`HopStats` records rows and bytes read, new nodes, how many the filter
+dropped, and elapsed time: the raw numbers a trace is drawn from.
+
+**Consistency.** Edges are read a page at a time, and each page takes and
+drops the read lock, so a walk never blocks writers. A writer can add or
+remove edges between pages, so a walk may miss an edge added while it runs,
+or follow one whose far node was just removed. Point-in-time traversals
+wait on MVCC snapshots (#37). A node with many edges that was just removed
+still costs scan time for its tombstones until compaction drops them, and
+the visit budget doesn't see that time.
+
 ## Tests
 
 - `src/graph/tests.rs`: key order and isolation, cascades (including at

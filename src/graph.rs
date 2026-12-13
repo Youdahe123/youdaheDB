@@ -877,5 +877,7 @@ fn damaged(key: &str) -> GraphError {
     ))
 }
 
+pub mod traverse;
+
 #[cfg(test)]
 mod tests;

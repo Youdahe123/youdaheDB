@@ -891,6 +891,15 @@ impl Engine {
         &self.graph
     }
 
+    /// The environment this engine runs on, for its clock (#99).
+    pub(crate) fn env(&self) -> io::Result<EnvRef> {
+        let db = self
+            .inner
+            .read()
+            .map_err(|_| io::Error::other("engine lock poisoned"))?;
+        Ok(db.env_and_dir().0)
+    }
+
     // Queues one request and returns once it is durable, or failed (#18).
     // Whichever writer finds no leader running becomes the leader: it takes
     // the front of the queue as a group, commits it under the write lock with
