@@ -781,7 +781,7 @@ fn password(g: &Global, cmd: Option<&Cmd>) -> Result<Option<String>, Fail> {
             let mut line = Vec::new();
             io::stdin()
                 .lock()
-                .take(64 * 1024)
+                .take(youdaheDB::client::MAX_PASSWORD_FILE)
                 .read_until(b'\n', &mut line)
                 .map_err(|e| usage(format!("can't read the password from stdin: {e}")))?;
             first_line(line, "stdin")?
@@ -798,48 +798,15 @@ fn password(g: &Global, cmd: Option<&Cmd>) -> Result<Option<String>, Fail> {
     Ok(Some(pw))
 }
 
-// Only a regular file: opening a FIFO would block forever. Checked before
-// opening (so nothing blocks) and again on the open file (so what's checked
-// is what's read).
+// the library's checks (regular file, chmod 600, 64 KiB), shared with
+// youdahedb-mcp
 fn read_password_file(path: &str) -> Result<String, Fail> {
-    let err = |e: io::Error| usage(format!("{path}: {e}"));
-    let before = std::fs::metadata(path).map_err(err)?;
-    if !before.is_file() {
-        return Err(usage(format!("{path} is not a regular file")));
-    }
-    let f = std::fs::File::open(path).map_err(err)?;
-    let meta = f.metadata().map_err(err)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
-            return Err(usage(format!("{path} changed while being opened")));
-        }
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(usage(format!(
-                "{path} is readable by other users; run `chmod 600 {path}`"
-            )));
-        }
-    }
-    if !meta.is_file() {
-        return Err(usage(format!("{path} is not a regular file")));
-    }
-    let mut first = Vec::new();
-    io::BufReader::new(f.take(64 * 1024))
-        .read_until(b'\n', &mut first)
-        .map_err(err)?;
-    first_line(first, path)
+    youdaheDB::client::read_password_file(std::path::Path::new(path))
+        .map_err(|e| usage(e.to_string()))
 }
 
-// only the first line has to be text: what follows it doesn't matter
-fn first_line(mut bytes: Vec<u8>, from: &str) -> Result<String, Fail> {
-    if let Some(n) = bytes.iter().position(|&b| b == b'\n') {
-        bytes.truncate(n);
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    String::from_utf8(bytes).map_err(|_| usage(format!("the password in {from} is not UTF-8")))
+fn first_line(bytes: Vec<u8>, from: &str) -> Result<String, Fail> {
+    youdaheDB::client::password_line(bytes, from).map_err(|e| usage(e.to_string()))
 }
 
 /// Runs one command. `Ok(NOT_FOUND)` for a missing key in one-shot mode.
