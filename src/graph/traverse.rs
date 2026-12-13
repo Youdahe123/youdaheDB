@@ -21,6 +21,7 @@
 //! keys' tombstones until compaction drops them.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 use super::{
@@ -38,6 +39,8 @@ pub const MAX_VISITS: usize = 1_000_000;
 pub const MAX_RESULTS: usize = 100_000;
 /// The longest a traversal may ask to run.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most path bytes (ids and labels) a traversal may ask to return.
+pub const MAX_RESULT_BYTES: usize = 16 << 20;
 
 /// Which edges one hop follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +85,9 @@ pub struct Limits {
     pub max_visits: usize,
     pub max_results: usize,
     pub timeout: Duration,
+    /// Bytes of ids and labels across the returned paths; the path that
+    /// would pass it stops the walk as [`Stop::Results`].
+    pub max_result_bytes: usize,
 }
 
 impl Default for Limits {
@@ -90,6 +96,7 @@ impl Default for Limits {
             max_visits: 100_000,
             max_results: 1_000,
             timeout: Duration::from_secs(2),
+            max_result_bytes: 4 << 20,
         }
     }
 }
@@ -141,6 +148,7 @@ pub struct HopStats {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Visits,
+    /// `max_results` or `max_result_bytes`.
     Results,
     Timeout,
 }
@@ -157,9 +165,10 @@ pub struct Traversed {
     pub stopped_at: Option<usize>,
 }
 
-/// A node the walk reached: its id, and how it got there.
+/// A node the walk reached: its id, and how it got there. Ids are shared
+/// with the dedup sets, so each is held once however often it's seen.
 struct Seen {
-    id: String,
+    id: Rc<str>,
     // (entry it came from, edge label, direction followed)
     from: Option<(usize, String, Dir)>,
 }
@@ -172,6 +181,7 @@ struct Walk<'a> {
     deadline: Duration,
     seen: Vec<Seen>,
     out: Traversed,
+    result_bytes: usize,
 }
 
 /// Why `run` returned early: a limit, or the engine failed.
@@ -202,9 +212,10 @@ impl Engine {
             deadline: started + t.limits.timeout,
             env,
             seen: vec![Seen {
-                id: t.start.clone(),
+                id: Rc::from(t.start.as_str()),
                 from: None,
             }],
+            result_bytes: 0,
             out: Traversed {
                 paths: Vec::new(),
                 hops: Vec::new(),
@@ -247,6 +258,11 @@ fn check(graph: &str, t: &Traversal) -> GraphResult<()> {
             "max_visits must be 1 to {MAX_VISITS}"
         )));
     }
+    if !(1..=MAX_RESULT_BYTES).contains(&l.max_result_bytes) {
+        return Err(GraphError::Invalid(format!(
+            "max_result_bytes must be 1 to {MAX_RESULT_BYTES}"
+        )));
+    }
     if !(1..=MAX_RESULTS).contains(&l.max_results) {
         return Err(GraphError::Invalid(format!(
             "max_results must be 1 to {MAX_RESULTS}"
@@ -271,15 +287,15 @@ impl Walk<'_> {
         let last = self.t.hops.len() - 1;
         let bfs = self.t.mode == Mode::Bfs;
         // Bfs: every node once over the whole walk. KHop: once per depth.
-        let mut everywhere: BTreeSet<String> = BTreeSet::new();
+        let mut everywhere: BTreeSet<Rc<str>> = BTreeSet::new();
         if bfs {
-            everywhere.insert(self.t.start.clone());
+            everywhere.insert(self.seen[0].id.clone());
         }
         let mut frontier = vec![0usize];
         for (depth, hop) in self.t.hops.iter().enumerate() {
             self.out.hops.push(HopStats::default());
             let began = self.env.now();
-            let mut here: BTreeSet<String> = BTreeSet::new();
+            let mut here: BTreeSet<Rc<str>> = BTreeSet::new();
             let mut next = Vec::new();
             let emit = bfs || depth == last;
             let r = (|| {
@@ -312,18 +328,23 @@ impl Walk<'_> {
                             stats.bytes += bytes;
                             self.out.visits += rows.len();
                             for (label, other, _) in &rows {
-                                let fresh = if bfs {
-                                    everywhere.insert(other.clone())
-                                } else {
-                                    here.insert(other.clone())
+                                let fresh = {
+                                    let set = if bfs { &mut everywhere } else { &mut here };
+                                    if set.contains(other.as_str()) {
+                                        None
+                                    } else {
+                                        let id: Rc<str> = Rc::from(other.as_str());
+                                        set.insert(id.clone());
+                                        Some(id)
+                                    }
                                 };
-                                if !fresh {
+                                let Some(other) = fresh else {
                                     continue;
-                                }
+                                };
                                 self.out.hops.last_mut().expect("pushed above").new_nodes += 1;
                                 let idx = self.seen.len();
                                 self.seen.push(Seen {
-                                    id: other.clone(),
+                                    id: other,
                                     from: Some((at, label.clone(), dir)),
                                 });
                                 next.push(idx);
@@ -363,6 +384,8 @@ impl Walk<'_> {
     /// first match past `max_results`, so exactly `max_results` matches
     /// isn't reported as truncated.
     fn consider(&mut self, idx: usize) -> Result<(), Halt> {
+        // a page can bring up to PAGE_ROWS filter reads
+        self.time()?;
         if let Some(f) = &self.t.filter {
             if self.out.visits >= self.t.limits.max_visits {
                 return Err(Halt::Stop(Stop::Visits));
@@ -387,19 +410,25 @@ impl Walk<'_> {
             return Err(Halt::Stop(Stop::Results));
         }
         let path = self.path(idx);
+        let size: usize = path.nodes.iter().map(String::len).sum::<usize>()
+            + path.steps.iter().map(|s| s.label.len() + 1).sum::<usize>();
+        if self.result_bytes + size > self.t.limits.max_result_bytes {
+            return Err(Halt::Stop(Stop::Results));
+        }
+        self.result_bytes += size;
         self.out.paths.push(path);
         Ok(())
     }
 
     fn path(&self, mut idx: usize) -> Path {
-        let mut nodes = vec![self.seen[idx].id.clone()];
+        let mut nodes = vec![self.seen[idx].id.to_string()];
         let mut steps = Vec::new();
         while let Some((from, label, dir)) = &self.seen[idx].from {
             steps.push(Step {
                 label: label.clone(),
                 dir: *dir,
             });
-            nodes.push(self.seen[*from].id.clone());
+            nodes.push(self.seen[*from].id.to_string());
             idx = *from;
         }
         nodes.reverse();

@@ -74,6 +74,7 @@ fn trav(start: &str, hops: Vec<Hop>, mode: Mode) -> Traversal {
             max_visits: MAX_VISITS,
             max_results: MAX_RESULTS,
             timeout: MAX_TIMEOUT,
+            max_result_bytes: MAX_RESULT_BYTES,
         },
     }
 }

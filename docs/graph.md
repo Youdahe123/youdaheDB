@@ -87,8 +87,11 @@ for 1 to 16 hops.
   each once, at its shortest depth.
 - **Cycles and self-loops** end: Bfs never revisits a node, and KHop stops
   after the last hop.
-- **Property filter:** an optional `{field, equals}` checked on end nodes
-  only. A node removed during the walk doesn't match.
+- **Property filter:** an optional `{field, equals}` checked on result
+  nodes only: the last hop's nodes in KHop, every reached node in Bfs. A
+  node removed during the walk doesn't match. Without a filter, a far node
+  removed mid-walk can still come back as a result.
+- **`Both`** reads a node's outgoing edges, then its incoming ones.
 
 Each result is a `Path` from the start, with one *witness* path per node:
 the first path found to it, which is a shortest one. It isn't every path.
@@ -97,9 +100,15 @@ come in discovery order: level by level, and within a level, each parent's
 edges in key order.
 
 **Limits.** These are `max_visits` (default 100k, at most 1M),
-`max_results` (1,000 / 100k) and `timeout` (2 s / 60 s). Every edge row read
+`max_results` (1,000 / 100k), `max_result_bytes` (ids and labels across
+the paths, 4 MiB / 16 MiB) and `timeout` (2 s / 60 s). Ids are held once
+however often they're seen, so memory follows the visits and the result
+bytes. Every edge row read
 counts as one visit, and so does each property read the filter makes. Pages
-are fetched no further than the budget left. Reaching a limit returns what
+are fetched no further than the budget left. Looking up the start node
+isn't counted. A budget used up exactly at the end of a depth stops the
+walk at the next node, even if that node has no edges: the walk can't know
+without reading. Reaching a limit returns what
 was found with `truncated: true`, the reason, and the depth that was
 running. Exactly `max_results` matches is not truncated. Per depth,
 `HopStats` records rows and bytes read, new nodes, how many the filter

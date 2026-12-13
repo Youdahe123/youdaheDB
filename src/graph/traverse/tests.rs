@@ -465,3 +465,27 @@ fn model_test_against_a_reference_matcher() {
     }
     assert!(checked >= 60);
 }
+
+#[test]
+fn the_result_byte_cap_stops_the_walk() {
+    let (_m, e) = db(13);
+    for i in 0..10 {
+        edge(&e, "hub", "L", &format!("n{i:05}"));
+    }
+    // each path: "hub" + "n0000i" + label "L" and its separator = 11 bytes
+    let mut q = t("hub", out(1), Mode::KHop);
+    q.limits.max_result_bytes = 55;
+    let r = e.graph_traverse("g", &q).unwrap();
+    assert_eq!(
+        (r.paths.len(), r.truncated, r.reason),
+        (5, true, Some(Stop::Results))
+    );
+    q.limits.max_result_bytes = 110;
+    let r = e.graph_traverse("g", &q).unwrap();
+    assert_eq!((r.paths.len(), r.truncated), (10, false));
+    q.limits.max_result_bytes = 0;
+    assert!(matches!(
+        e.graph_traverse("g", &q),
+        Err(GraphError::Invalid(_))
+    ));
+}
