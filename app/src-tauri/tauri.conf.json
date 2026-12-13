@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "youdaheDB",
+  "version": "0.1.0",
+  "identifier": "dev.youdahedb.desktop",
+  "build": {
+    "frontendDist": "../ui",
+    "beforeDevCommand": {
+      "script": "bash scripts/sidecar.sh",
+      "wait": true
+    },
+    "beforeBuildCommand": "bash scripts/sidecar.sh"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "youdaheDB",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 600,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "backgroundColor": "#0a0a0b"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self'; font-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "youdaheDB: the database and its console",
+    "copyright": "MIT License",
+    "externalBin": [
+      "binaries/youdahedb-server"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

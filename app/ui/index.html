@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>youdaheDB</title>
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="intro.css">
+</head>
+<body>
+<!-- ── first launch (intro.js, cine.js): black, the five levels reveal and
+     close in, then the opened screen (levels over a traversal graph | sign-in).
+     Shown from the first paint so no app chrome flashes; intro.js hides it
+     at once on later launches, and if the scripts never run the "boot"
+     failsafe in intro.css hides it after 4 s. -->
+<div class="gate boot" id="gate" role="dialog" aria-modal="true" aria-labelledby="g-h">
+  <div class="gate-drag" data-tauri-drag-region></div>
+  <div class="cv" id="cv" hidden>
+    <section class="g-left" id="g-left" aria-label="The storage engine's five levels">
+      <canvas class="g-net wt" id="g-net" aria-hidden="true"></canvas>
+      <ol class="g-layers" id="g-layers">
+      <li class="ly wt" style="--i:0;--w:28%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">memtable</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">in memory</span></span></li>
+      <li class="ly wt" style="--i:1;--w:42%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">L0</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">flushed</span></span></li>
+      <li class="ly wt" style="--i:2;--w:58%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">L1</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">sorted run</span></span></li>
+      <li class="ly wt" style="--i:3;--w:78%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">L2</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">10× L1</span></span></li>
+      <li class="ly wt" style="--i:4;--w:100%"><span class="ly-b"><span class="ly-mk"><span class="ly-n">L3</span><svg class="ly-tick" viewBox="0 0 8 10" aria-hidden="true"><path d="M1.5 1 6.5 5 1.5 9"/></svg></span><span class="ly-p"></span><span class="ly-d">bottom</span></span></li>
+      </ol>
+    </section>
+    <section class="g-right" id="g-right">
+      <div class="g-col">
+        <div class="g-brand r wt"><span class="g-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="s s1" d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path class="s s2" d="M12 9.4 21 12 12 14.6 3 12Z"/><path class="s s3" d="M12 16 21 18.6 12 21.2 3 18.6Z"/></svg></span>youdaheDB</div>
+        <h1 class="g-h r wt" id="g-h"><b>Your database.</b> Runs on this computer. No account needed.</h1>
+        <p class="g-cloud r wt" role="status"><span class="g-cloud-label">CLOUD</span><span>Coming soon</span></p>
+        <button class="btn pri g-wide g-start r wt" id="g-start" type="button">Get Started</button>
+        <p class="g-hint r wt">Your data stays on this computer. Nothing is sent anywhere.</p>
+        <nav class="g-links r" aria-label="Links (open in your browser)">
+          <button class="wt" type="button" data-link="docs">Documentation</button>
+          <button class="wt" type="button" data-link="github">GitHub</button>
+          <button class="wt" type="button" data-link="protocol">Protocol</button>
+          <button class="wt" type="button" data-link="writeup">Building a Distributed Database From Scratch</button>
+        </nav>
+        <p class="g-linkerr" id="g-linkerr" role="alert" hidden></p>
+        <div class="g-srv r wt" id="g-srv" role="status">
+          <span class="g-srv-l">Local server</span><span class="pill info" id="g-srv-pill">starting</span>
+          <span class="msg" id="g-srv-msg">Starting in the background…</span>
+          <button class="btn sm" id="g-restart" type="button" hidden>Restart server</button>
+        </div>
+      </div>
+    </section>
+  </div>
+  <!-- after Get Started -->
+  <div class="g-end" id="g-end" hidden>
+    <p class="e1">Thank you for choosing youdaheDB.</p>
+    <p class="e2" aria-label="Build cool shit">Build cool sh<span class="wink" aria-hidden="true">i</span>t</p>
+  </div>
+</div>
+<div class="app">
+
+  <header class="title" data-tauri-drag-region>
+    <div class="lights" id="lights" data-tauri-drag-region></div>
+    <span class="name" data-tauri-drag-region>youdaheDB</span><span id="t-crumb" data-tauri-drag-region>— local</span>
+    <div class="search" id="search">
+      <span aria-hidden="true">⌕</span>
+      <input id="search-in" placeholder="Go to a collection or a view" spellcheck="false" autocomplete="off" aria-label="Go to a collection or a view" aria-controls="search-list">
+      <kbd>⌘K</kbd>
+      <div class="pop" id="search-list" role="listbox" hidden></div>
+    </div>
+    <span class="who" id="t-who" data-tauri-drag-region></span>
+  </header>
+
+  <nav class="act" id="act" aria-label="Sections">
+    <button data-view="projects" title="Projects  ⌘1"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/></svg></button>
+    <button data-view="data" title="Data  ⌘2"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 10h16M4 15h16M10 5v14"/></svg></button>
+    <button data-view="query" title="Query  ⌘3"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg></button>
+    <button disabled title="Graph: coming soon"><svg viewBox="0 0 24 24"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M6 8l5 8M18 8l-5 8"/></svg></button>
+    <button data-view="status" title="Status  ⌘4"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="badge" id="prob-badge" hidden></span></button>
+    <button disabled title="Agent: coming soon"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg></button>
+    <span class="sp"></span>
+  </nav>
+
+  <aside class="side" aria-label="Explorer">
+    <div class="side-h">Explorer</div>
+    <div class="tree" id="tree">
+      <button class="grp" aria-expanded="true"><span class="car">▾</span>Projects</button>
+      <div class="items" id="tree-projects"></div>
+      <button class="grp" aria-expanded="true"><span class="car">▾</span>Collections<span class="gr" id="coll-n"></span></button>
+      <div class="items" id="tree-colls"></div>
+      <button class="grp" aria-expanded="true"><span class="car">▾</span>Query history</button>
+      <div class="items" id="tree-history"></div>
+      <button class="grp" aria-expanded="true"><span class="car">▾</span>Coming soon</button>
+      <div class="items" id="tree-soon">
+        <div class="it off" aria-disabled="true"><span class="dot fol"></span>Graph<span class="r">coming soon</span></div>
+        <p class="soon">Nodes, edges and traversals, once the server speaks them.</p>
+        <div class="it off" aria-disabled="true"><span class="dot fol"></span>Agent<span class="r">coming soon</span></div>
+        <p class="soon">Ask about this server in plain words.</p>
+      </div>
+    </div>
+  </aside>
+
+  <section class="main">
+    <div class="tabs" id="tabs" role="tablist"></div>
+
+    <div class="views">
+
+      <!-- ── projects ── -->
+      <div class="view" id="v-projects" role="tabpanel">
+        <div class="crumbs"><span class="c-proj">local</span> <span>›</span> <b>projects</b></div>
+        <div class="toolbar" id="banner" hidden>
+          <span class="pill" id="banner-pill"></span>
+          <span class="msg" id="banner-msg"></span>
+          <span class="sp"></span>
+          <button class="btn pri" id="banner-restart">Restart server</button>
+        </div>
+        <div class="pane-h">Projects <span id="proj-n"></span></div>
+        <table class="tune"><thead><tr><th>Name</th><th>Address</th><th>Login</th><th>State</th><th></th></tr></thead><tbody id="proj-rows"></tbody></table>
+        <form class="pwprompt" id="pw-form" hidden autocomplete="off">
+          <span class="msg">Password for <b class="mono" id="pw-who"></b></span>
+          <input class="in" id="pw-in" type="password" aria-label="Password">
+          <button class="btn pri" type="submit">Open</button>
+          <button class="btn" type="button" id="pw-cancel">Cancel</button>
+        </form>
+        <p class="note crit pad" id="proj-err" hidden></p>
+        <div class="home">
+          <section aria-labelledby="h-add">
+            <div class="pane-h" id="h-add">Add a project <span>another youdaheDB server</span></div>
+            <div class="body">
+              <form class="form" id="connect-form" autocomplete="off">
+                <label for="f-name">Name</label><input class="in" id="f-name" placeholder="defaults to the address" spellcheck="false">
+                <label for="f-addr">Address</label><input class="in mono" id="f-addr" placeholder="127.0.0.1:7878" spellcheck="false">
+                <label for="f-user">User</label><input class="in" id="f-user" placeholder="leave empty if the server has no logins" spellcheck="false">
+                <label for="f-pass">Password</label><input class="in" id="f-pass" type="password">
+                <span></span><label class="check"><input type="checkbox" id="f-remember"> Save the password on this machine</label>
+              </form>
+              <p class="note warn" id="f-warn" hidden><span><b>Not encrypted.</b> TLS isn't built yet, so anyone on the network can read this connection, including what you store. Use it only on a network you trust or through a tunnel.</span></p>
+              <div class="btnrow">
+                <button class="btn pri" id="connect" form="connect-form" type="submit">Connect and save</button>
+              </div>
+              <p class="note" id="f-result" hidden></p>
+            </div>
+          </section>
+          <section aria-labelledby="h-about">
+            <div class="pane-h" id="h-about">About projects</div>
+            <div class="body">
+              <p class="note"><span>A project is one server. <b>Local</b> is the server bundled with this app: it starts with the app and stops when you quit. Every acknowledged write is already on disk, so quitting never loses data.</span></p>
+              <p class="note"><span>Saved projects keep their address and user in the app-data folder. A password is kept only if you tick the box, in a file only your user can read.</span></p>
+              <p class="note"><span>Several databases on one server aren't supported yet: add each server as its own project.</span></p>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ── data ── -->
+      <div class="view" id="v-data" role="tabpanel">
+        <div class="crumbs"><span class="c-proj">local</span> <span>›</span> data <span>›</span> <b id="d-crumb">no collection</b> <span id="d-crumb-mode"></span></div>
+        <div class="split">
+          <div class="split-l">
+            <div class="toolbar">
+              <button class="chip on" id="m-all" aria-pressed="true">All documents</button>
+              <button class="chip" id="m-find" aria-pressed="false">Find by index</button>
+              <span class="sp"></span>
+              <button class="btn" id="d-refresh" title="Reload this page  R">Reload</button>
+              <button class="btn pri" id="d-new" title="New document  N">New document</button>
+            </div>
+            <form class="toolbar findbar" id="find-form" hidden autocomplete="off">
+              <select class="in sel mono" id="fi-path" aria-label="Indexed field"></select>
+              <select class="in sel mono" id="fi-op" aria-label="Condition">
+                <option value="=">=</option><option value=">">&gt;</option><option value=">=">&gt;=</option><option value="<">&lt;</option><option value="<=">&lt;=</option><option value="between">between</option>
+              </select>
+              <input class="in mono" id="fi-v1" placeholder='36, "London", true' spellcheck="false" aria-label="Value">
+              <span class="lbl" id="fi-and" hidden>and</span>
+              <input class="in mono" id="fi-v2" placeholder="upper value" spellcheck="false" hidden aria-label="Upper value">
+              <button class="btn pri" type="submit">Find</button>
+              <span class="meta" id="fi-hint"></span>
+            </form>
+            <div class="tablewrap" id="d-wrap" tabindex="0" aria-label="Documents. Arrow keys move, Enter edits.">
+              <table class="flows docs" id="d-table"><thead id="d-head"></thead><tbody id="d-rows"></tbody></table>
+              <div class="empty-state" id="d-empty" hidden></div>
+            </div>
+            <div class="pager">
+              <button class="btn" id="d-first" title="First page">First</button>
+              <button class="btn" id="d-prev" title="Previous page  ←">‹ Prev</button>
+              <button class="btn" id="d-next" title="Next page  →">Next ›</button>
+              <span class="meta" id="d-meta"></span>
+              <span class="sp"></span>
+              <label class="lbl" for="d-size">Per page</label>
+              <select class="in sel mono" id="d-size"><option>50</option><option selected>100</option><option>500</option><option>1000</option></select>
+            </div>
+          </div>
+          <div class="split-r">
+            <div class="pane-h"><span class="h" id="dd-h">Document</span> <span id="dd-id"></span></div>
+            <div class="detail-body" id="dd-body"></div>
+            <div class="pane-h">Indexes <span id="ix-n"></span></div>
+            <div id="ix-list"></div>
+            <form class="ixadd" id="ix-form" autocomplete="off">
+              <input class="in mono" id="ix-path" placeholder="field path, e.g. address.city" spellcheck="false" aria-label="Field path to index">
+              <button class="btn" type="submit">Add index</button>
+            </form>
+            <p class="note crit pad" id="ix-err" hidden></p>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── query ── -->
+      <div class="view" id="v-query" role="tabpanel">
+        <div class="crumbs"><span class="c-proj">local</span> <span>›</span> <b>query</b> <span>·</span> read-only</div>
+        <div class="editor qed">
+          <div class="gutter" id="q-gutter">1</div>
+          <div class="codewrap"><pre class="code hl" id="q-hl" aria-hidden="true"></pre><textarea class="code ta" id="q-text" spellcheck="false" aria-label="Query" autocomplete="off"></textarea></div>
+        </div>
+        <div class="qbar">
+          <button class="btn pri" id="q-run">▶ Run</button>
+          <span class="meta">⌘↵ runs the line at the cursor</span>
+          <span class="meta end" id="q-meta"></span>
+        </div>
+        <pre class="qerr" id="q-err" hidden></pre>
+        <div class="toolbar" id="q-rbar" hidden>
+          <button class="chip on" id="q-as-table" aria-pressed="true">Table</button>
+          <button class="chip" id="q-as-json" aria-pressed="false">JSON</button>
+          <span class="sp"></span>
+          <button class="btn" id="q-more" hidden>Load more</button>
+        </div>
+        <div id="q-out"></div>
+        <div class="section-h">What you can run</div>
+        <table class="tune ref"><tbody>
+          <tr><td class="v">find COLL PATH = VALUE</td><td>Documents whose field equals a value. Needs a ready index on the field.</td></tr>
+          <tr><td class="v">find COLL PATH &gt;= LOW &lt; HIGH</td><td>A range: one bound or two (&gt; &gt;= &lt; &lt;=). Values are JSON; a bare word is a string.</td></tr>
+          <tr><td class="v">doc get COLL ID</td><td>One document by id.</td></tr>
+          <tr><td class="v">doc list COLL [after ID]</td><td>Documents in id order.</td></tr>
+          <tr><td class="v">get KEY · scan [START [END]]</td><td>Key-value reads: one key, or keys with START ≤ key &lt; END.</td></tr>
+          <tr><td class="v">collections · index list COLL</td><td>What's on the server.</td></tr>
+          <tr><td class="v">--limit N</td><td>Rows per page, at most 1000 (default 100). Load more fetches the next page.</td></tr>
+        </tbody></table>
+        <p class="note pad">Not supported yet: filters on fields without an index, combining conditions, sorting, counts, joins, graph patterns and writes (edit documents in Data). Each run fetches one page of at most 1000 rows, so there's no long-running query to cancel. Times are the request's round trip; the server doesn't report rows scanned yet.</p>
+      </div>
+
+      <!-- ── status ── -->
+      <div class="view" id="v-status" role="tabpanel">
+        <div class="crumbs"><span class="c-proj">local</span> <span>›</span> <b>status</b> <span id="c-addr"></span></div>
+        <div class="toolbar" id="st-banner" hidden>
+          <span class="pill crit" id="st-pill">unreachable</span>
+          <span class="msg" id="st-msg"></span>
+          <span class="sp"></span>
+          <button class="btn pri" id="st-restart" hidden>Restart server</button>
+        </div>
+        <div class="charts">
+          <div class="chart"><h4>ping <b id="ch-ping-v">—</b></h4><svg id="ch-ping" viewBox="0 0 200 70" preserveAspectRatio="none"></svg></div>
+          <div class="chart"><h4>data folder <b id="ch-disk-v">—</b></h4><svg id="ch-disk" viewBox="0 0 200 70" preserveAspectRatio="none"></svg></div>
+          <div class="chart"><h4>log lines / 10 s <b id="ch-logs-v">—</b></h4><svg id="ch-logs" viewBox="0 0 200 70" preserveAspectRatio="none"></svg></div>
+        </div>
+        <div class="home">
+          <section aria-labelledby="h-server">
+            <div class="pane-h" id="h-server">Node <span id="srv-pid"></span></div>
+            <div class="body">
+              <div class="kv">
+                <span>State</span><b><span class="pill" id="srv-state">starting</span></b>
+                <span>Version</span><b id="srv-version" class="dim">—</b>
+                <span>Address</span><b id="srv-addr" class="dim">—</b>
+                <span>Port</span><b id="srv-port" class="dim">—</b>
+                <span>Up for</span><b id="srv-up" class="dim">—</b>
+                <span>Data folder</span><b id="srv-dir" class="dim">—</b>
+                <span>On disk</span><b id="srv-disk" class="dim">—</b>
+                <span>Login</span><b id="srv-user" class="dim">—</b>
+              </div>
+              <div class="btnrow">
+                <button class="btn" id="restart">Restart local server</button>
+              </div>
+              <p class="note" id="srv-note">For a remote project, the version, uptime and data folder aren't known: the protocol doesn't report them yet.</p>
+            </div>
+          </section>
+          <section aria-labelledby="h-conn">
+            <div class="pane-h" id="h-conn">Connection <span id="conn-kind">local</span></div>
+            <div class="body">
+              <div class="kv">
+                <span>Talking to</span><b id="conn-addr" class="dim">—</b>
+                <span>Reachable</span><b><span class="pill" id="conn-state">—</span></b>
+                <span>Ping</span><b id="conn-ping" class="dim">—</b>
+                <span>Protocol</span><b id="conn-proto" class="dim">—</b>
+                <span>Encryption</span><b id="conn-tls">none (TLS isn't built yet)</b>
+              </div>
+              <div class="section-h">Not reported by the server yet</div>
+              <p class="note"><span>Memtable and compaction state, the slow-query log and per-request counters need a stats request in the protocol. They'll show here once it exists.</span></p>
+            </div>
+          </section>
+        </div>
+        <div class="pane-h">Recent problems <span id="st-prob-n"></span></div>
+        <div class="logs inline" id="st-probs"></div>
+      </div>
+
+    </div>
+
+    <div class="panel">
+      <div class="ptabs" role="tablist">
+        <button class="on" id="pt-logs" role="tab" aria-selected="true">Logs</button>
+        <button id="pt-problems" role="tab" aria-selected="false">Problems <span class="n" id="prob-n"></span></button>
+        <span class="pt-tour" id="pt-tour-wrap" hidden><button id="pt-tour" role="tab" aria-selected="false">Getting started</button><button class="x" id="pt-tour-x" type="button" title="Close the walkthrough" aria-label="Close the walkthrough">×</button></span>
+        <span class="sp"></span><span class="n" id="log-n">0 lines</span>
+      </div>
+      <div class="logs" id="logs" role="log" aria-live="polite"><div class="empty">No output yet.</div></div>
+      <div class="tour" id="tour" role="tabpanel" aria-labelledby="pt-tour" hidden>
+        <div class="tour-body">
+          <h3 class="tour-h"><span id="tour-h"></span><span class="n" id="tour-n"></span></h3>
+          <p id="tour-p" aria-live="polite"></p>
+        </div>
+        <div class="tour-f">
+          <span class="dots" id="tour-dots" aria-hidden="true"></span>
+          <span class="sp"></span>
+          <button class="btn" id="tour-back" type="button">Back</button>
+          <button class="btn pri" id="tour-next" type="button">Next</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="agent" aria-label="Agent">
+    <div class="agent-h"><span class="idle"></span>Agent<span class="m">coming soon</span></div>
+    <div class="chat"><p class="msg">The agent will answer questions about this server here. It comes in a later build.</p></div>
+    <div class="ask"><input disabled placeholder="Not available yet" aria-label="Ask the agent (not available yet)"><span class="ctx">↵</span></div>
+  </aside>
+
+  <footer class="status" id="status">
+    <span id="s-where">◉ local</span><span id="s-phase">starting</span><span id="s-addr"></span>
+    <span class="sp"></span><span id="s-coll"></span><span id="s-ping"></span><span id="s-version"></span>
+  </footer>
+</div>
+<div class="spot" id="spot" aria-hidden="true" hidden><span id="spot-l"></span></div>
+<script src="json.js"></script>
+<script src="query.js"></script>
+<script src="cine.js"></script>
+<script src="intro.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
