@@ -52,6 +52,7 @@ mod hash_ring;
 pub mod json;
 mod lsm;
 mod manifest;
+pub mod mcp;
 mod memtable;
 mod merge;
 pub mod raft;

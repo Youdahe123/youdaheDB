@@ -984,6 +984,63 @@ impl Client {
         }
     }
 
+    /// Sends one request as it is and returns the server's success answer;
+    /// an error answer comes back as [`Error::Server`]. For callers that
+    /// build requests themselves (the MCP server, #129). Retried like the
+    /// typed calls, except DOC_INSERT, which is sent once. Hello and Auth
+    /// are refused: the client logs in by itself.
+    pub fn send(&mut self, req: &Request) -> Result<Response> {
+        let want = match req {
+            Request::Hello { .. } | Request::Auth { .. } => {
+                return Err(Error::InvalidInput(
+                    "Hello and Auth are the client's own; it logs in by itself".into(),
+                ))
+            }
+            Request::Ping => kind::PONG,
+            Request::Get { .. }
+            | Request::DocGet { .. }
+            | Request::DocPatch { .. }
+            | Request::GraphNode { .. }
+            | Request::GraphEdge { .. } => kind::VALUE,
+            Request::Put { .. }
+            | Request::Delete { .. }
+            | Request::DocInsert { .. }
+            | Request::DocReplace { .. }
+            | Request::DocUpsert { .. }
+            | Request::DocDelete { .. }
+            | Request::CreateIndex { .. }
+            | Request::DropIndex { .. }
+            | Request::GraphAddNode { .. }
+            | Request::GraphRemoveNode { .. }
+            | Request::GraphAddEdge { .. }
+            | Request::GraphRemoveEdge { .. } => kind::OK,
+            Request::Scan { .. }
+            | Request::DocScan { .. }
+            | Request::Collections { .. }
+            | Request::Indexes { .. }
+            | Request::Find { .. }
+            | Request::GraphNeighbours { .. }
+            | Request::Graphs { .. }
+            | Request::GraphNodes { .. } => kind::ROWS,
+            Request::GraphTraverse { .. } => kind::TRAVERSAL,
+        };
+        let since = req.since();
+        if since > 1 {
+            self.with_retry(|c| c.ensure_connected())?;
+            if self.version < since {
+                return Err(Error::Protocol(format!(
+                    "the server speaks protocol version {}; this request needs version {since}",
+                    self.version
+                )));
+            }
+        }
+        if matches!(req, Request::DocInsert { .. }) {
+            self.call_once(req, want)
+        } else {
+            self.call(req, want)
+        }
+    }
+
     // graphs need protocol version 3
     fn need_v3(&mut self) -> Result<()> {
         self.with_retry(|c| c.ensure_connected())?;
