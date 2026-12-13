@@ -844,6 +844,61 @@ impl Client {
         }
     }
 
+    /// Runs a multi-hop traversal from `t.start` over `graph` (#99) and
+    /// returns the server's answer. The server clamps each limit to its own
+    /// cap (100,000 visits, 1,000 results, 3 s) and says which it used; a
+    /// zero limit asks for the cap. A traversal only reads, so a retry is
+    /// safe.
+    pub fn traverse(
+        &mut self,
+        graph: &str,
+        t: &crate::graph::traverse::Traversal,
+    ) -> Result<wire::TraverseReply> {
+        check_graph(graph, &[&t.start], None)?;
+        if t.hops.is_empty() || t.hops.len() > crate::graph::traverse::MAX_HOPS {
+            return Err(Error::InvalidInput(format!(
+                "a traversal takes 1 to {} hops",
+                crate::graph::traverse::MAX_HOPS
+            )));
+        }
+        for h in &t.hops {
+            if let Some(l) = &h.label {
+                check_graph(graph, &[], Some(l))?;
+            }
+        }
+        let filter = match &t.filter {
+            None => None,
+            Some(f) => {
+                let equals = f.equals.to_json();
+                if f.field.is_empty() || f.field.len() > 1024 {
+                    return Err(Error::InvalidInput(
+                        "the filter field must be 1 to 1024 bytes".into(),
+                    ));
+                }
+                if equals.len() > wire::MAX_FILTER_VALUE {
+                    return Err(Error::InvalidInput("the filter value is too large".into()));
+                }
+                Some((f.field.clone(), equals))
+            }
+        };
+        self.need_v3()?;
+        let sat = |n: usize| n.min(u32::MAX as usize) as u32;
+        let req = Request::GraphTraverse {
+            graph: graph.into(),
+            start: t.start.clone(),
+            hops: t.hops.clone(),
+            mode: t.mode,
+            filter,
+            max_visits: sat(t.limits.max_visits),
+            max_results: sat(t.limits.max_results),
+            timeout_ms: t.limits.timeout.as_millis().min(u32::MAX as u128) as u32,
+        };
+        match self.call(&req, kind::TRAVERSAL)? {
+            Response::Traversal(r) => Ok(r),
+            r => Err(unexpected(&r)),
+        }
+    }
+
     // graphs need protocol version 3
     fn need_v3(&mut self) -> Result<()> {
         self.with_retry(|c| c.ensure_connected())?;
@@ -1305,6 +1360,7 @@ fn kind_of(r: &Response) -> u8 {
         Response::Ok => kind::OK,
         Response::Rows { .. } => kind::ROWS,
         Response::AuthReply { .. } => kind::AUTH_REPLY,
+        Response::Traversal(_) => kind::TRAVERSAL,
         Response::Error { .. } => kind::ERROR,
     }
 }
@@ -1317,6 +1373,7 @@ fn name(r: &Response) -> &'static str {
         Response::Ok => "OK",
         Response::Rows { .. } => "ROWS",
         Response::AuthReply { .. } => "AUTH_REPLY",
+        Response::Traversal(_) => "TRAVERSAL",
         Response::Error { .. } => "ERROR",
     }
 }

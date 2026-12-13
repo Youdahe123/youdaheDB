@@ -1,0 +1,231 @@
+//! GRAPH_TRAVERSE over the wire (#99, #129): the answer matches the
+//! engine's, the server clamps every limit to its own caps and says so,
+//! and an answer too big for one frame is cut to fit and marked "size".
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use youdaheDB::client::{Client, Error};
+use youdaheDB::env::std_env;
+use youdaheDB::graph::traverse::{Hop, Limits, Mode, PropFilter, Traversal, Way};
+use youdaheDB::graph::Dir;
+use youdaheDB::json::{parse, Value};
+use youdaheDB::server::{
+    Server, ServerConfig, TRAVERSE_MAX_RESULTS, TRAVERSE_MAX_VISITS, TRAVERSE_TIMEOUT_MS,
+};
+use youdaheDB::wire::{ErrorCode, TraverseStop, MAX_RESPONSE_FRAME};
+use youdaheDB::Engine;
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Running {
+    server: Server,
+    engine: Engine,
+    _dir: TestDir,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.server.shutdown();
+    }
+}
+
+fn start() -> Running {
+    let p = std::env::temp_dir().join(format!(
+        "ydb-traverse-wire-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    let dir = TestDir(p);
+    let engine = Engine::open(dir.0.join("db").to_str().unwrap()).unwrap();
+    let cfg = ServerConfig {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        ..ServerConfig::default()
+    };
+    Running {
+        server: Server::start(engine.clone(), &std_env(), cfg).unwrap(),
+        engine,
+        _dir: dir,
+    }
+}
+
+fn obj(text: &str) -> Value {
+    parse(text, Default::default()).unwrap()
+}
+
+fn hop(way: Way, label: Option<&str>) -> Hop {
+    Hop {
+        way,
+        label: label.map(str::to_string),
+    }
+}
+
+#[test]
+fn traverse_answers_like_the_engine_and_clamps_limits() {
+    let r = start();
+    let e = &r.engine;
+    for (id, city) in [
+        ("ada", "London"),
+        ("bob", "Paris"),
+        ("cy", "Paris"),
+        ("di", "Rome"),
+    ] {
+        e.graph_add_node("g", id, &obj(&format!(r#"{{"city":"{city}"}}"#)))
+            .unwrap();
+    }
+    e.graph_add_edge("g", "ada", "KNOWS", "bob", &obj("{}"))
+        .unwrap();
+    e.graph_add_edge("g", "bob", "KNOWS", "cy", &obj("{}"))
+        .unwrap();
+    e.graph_add_edge("g", "di", "KNOWS", "bob", &obj("{}"))
+        .unwrap();
+
+    let mut c = Client::connect(r.server.local_addr()).unwrap();
+    let t = Traversal {
+        start: "ada".into(),
+        hops: vec![hop(Way::Out, Some("KNOWS")), hop(Way::Both, None)],
+        mode: Mode::KHop,
+        filter: None,
+        limits: Limits {
+            max_visits: 1_000_000,
+            max_results: 100_000,
+            timeout: Duration::from_secs(60),
+        },
+    };
+    let got = c.traverse("g", &t).unwrap();
+    // the server's caps, not what was asked for
+    assert_eq!(
+        (got.max_visits, got.max_results, got.timeout_ms),
+        (
+            TRAVERSE_MAX_VISITS,
+            TRAVERSE_MAX_RESULTS,
+            TRAVERSE_TIMEOUT_MS
+        )
+    );
+    assert!(!got.truncated);
+    assert_eq!(got.reason, None);
+    // the same walk, run by the engine with the clamped limits
+    let mut clamped = t.clone();
+    clamped.limits = Limits {
+        max_visits: TRAVERSE_MAX_VISITS as usize,
+        max_results: TRAVERSE_MAX_RESULTS as usize,
+        timeout: Duration::from_millis(TRAVERSE_TIMEOUT_MS as u64),
+    };
+    let want = e.graph_traverse("g", &clamped).unwrap();
+    assert_eq!(got.paths, want.paths);
+    assert_eq!(got.visits, want.visits as u64);
+    assert_eq!(got.hops.len(), want.hops.len());
+    let ends: Vec<&str> = got.paths.iter().map(|p| p.end()).collect();
+    assert_eq!(ends, ["cy", "ada", "di"].map(String::from).as_slice());
+    assert_eq!(got.paths[1].steps[1].dir, Dir::In);
+
+    // smaller limits are kept; a filter applies to end nodes
+    let small = Traversal {
+        mode: Mode::Bfs,
+        filter: Some(PropFilter {
+            field: "city".into(),
+            equals: Value::String("Paris".into()),
+        }),
+        limits: Limits {
+            max_visits: 50,
+            max_results: 1,
+            timeout: Duration::from_millis(500),
+        },
+        ..t.clone()
+    };
+    let got = c.traverse("g", &small).unwrap();
+    assert_eq!(
+        (got.max_visits, got.max_results, got.timeout_ms),
+        (50, 1, 500)
+    );
+    assert_eq!(got.paths.len(), 1);
+    assert_eq!(got.paths[0].end(), "bob");
+    assert!(got.truncated);
+    assert_eq!(got.reason, Some(TraverseStop::Results));
+
+    // a missing start node, a bad label
+    match c.traverse(
+        "g",
+        &Traversal {
+            start: "zed".into(),
+            ..t.clone()
+        },
+    ) {
+        Err(Error::Server { code, .. }) => assert_eq!(code, ErrorCode::NOT_FOUND),
+        other => panic!("{other:?}"),
+    }
+    assert!(c.is_connected());
+    let bad = Traversal {
+        hops: vec![hop(Way::Out, Some("no spaces"))],
+        ..t.clone()
+    };
+    assert!(matches!(c.traverse("g", &bad), Err(Error::InvalidInput(_))));
+}
+
+#[test]
+fn an_answer_too_big_for_one_frame_is_cut_and_marked_size() {
+    let r = start();
+    let e = &r.engine;
+    // a chain of 8 nodes with 512-byte ids, then 1,000 leaves off its end:
+    // each 9-node path is about 4.7 KiB, so 1,000 of them pass 4 MiB
+    let id = |tag: &str| format!("{tag}{}", "x".repeat(512 - tag.len()));
+    let chain: Vec<String> = (0..8).map(|i| id(&format!("c{i}-"))).collect();
+    for n in &chain {
+        e.graph_add_node("big", n, &obj("{}")).unwrap();
+    }
+    for w in chain.windows(2) {
+        e.graph_add_edge("big", &w[0], "NEXT", &w[1], &obj("{}"))
+            .unwrap();
+    }
+    for i in 0..1000 {
+        let leaf = id(&format!("l{i:04}-"));
+        e.graph_add_node("big", &leaf, &obj("{}")).unwrap();
+        e.graph_add_edge("big", chain.last().unwrap(), "LEAF", &leaf, &obj("{}"))
+            .unwrap();
+    }
+    let mut hops = vec![hop(Way::Out, Some("NEXT")); 7];
+    hops.push(hop(Way::Out, Some("LEAF")));
+    let t = Traversal {
+        start: chain[0].clone(),
+        hops,
+        mode: Mode::KHop,
+        filter: None,
+        limits: Limits::default(),
+    };
+    let full = e.graph_traverse("big", &t).unwrap();
+    assert_eq!(full.paths.len(), 1000);
+    assert!(!full.truncated);
+
+    let mut c = Client::connect(r.server.local_addr()).unwrap();
+    let got = c.traverse("big", &t).unwrap();
+    assert!(got.truncated);
+    assert_eq!(got.reason, Some(TraverseStop::Size));
+    assert!(
+        !got.paths.is_empty() && got.paths.len() < 1000,
+        "{}",
+        got.paths.len()
+    );
+    // what came back is the start of the engine's answer, in order
+    assert_eq!(got.paths[..], full.paths[..got.paths.len()]);
+    let body: usize = got
+        .paths
+        .iter()
+        .map(youdaheDB::wire::traversal_path_len)
+        .sum();
+    assert!(body < MAX_RESPONSE_FRAME as usize);
+    // and the connection is fine afterwards
+    c.ping().unwrap();
+}
