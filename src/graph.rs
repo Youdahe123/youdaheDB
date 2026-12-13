@@ -762,6 +762,10 @@ impl Engine {
             }
             .ok_or_else(|| damaged(&k))?;
             let other = if dir == Dir::Out { e.dst } else { e.src };
+            // the parts came off disk: a bad one is damage, not bad input
+            if check_label(&e.label).is_err() || check_id(&other).is_err() {
+                return Err(damaged(&k));
+            }
             let size = row_bytes(&e.label, &other, &v);
             // a row that doesn't fit: there's more
             if rows.len() >= limit.max(1) || (!rows.is_empty() && bytes + size > max_bytes) {

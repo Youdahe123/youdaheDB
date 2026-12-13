@@ -237,7 +237,8 @@ fn a_walk_that_runs_out_of_time_says_so() {
     for _ in 0..20 {
         let r = e.graph_traverse("g", &q).unwrap();
         if r.reason == Some(Stop::Timeout) {
-            assert!(r.truncated && r.paths.len() < 3_000);
+            // it may stop after every node is found but before the next depth
+            assert!(r.truncated && r.paths.len() <= 3_000);
             timed_out = true;
             break;
         }
