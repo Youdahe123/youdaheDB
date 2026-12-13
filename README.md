@@ -680,6 +680,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Authentication — SCRAM-SHA-256, std-only crypto, verifiers-only users file | ✅ built | [#117](https://github.com/Youdahe123/youdaheDB/issues/117) |
 | Rust client library: typed errors, retry with backoff, connection pool | ✅ built | [#20](https://github.com/Youdahe123/youdaheDB/issues/20) |
 | CLI client: one-shot and interactive, JSON output, exit codes for scripts | ✅ built | [#21](https://github.com/Youdahe123/youdaheDB/issues/21) |
+| Graph storage: nodes and labelled edges as keys, atomic edge and cascade writes ([format](docs/graph.md)) | ✅ built | [#97](https://github.com/Youdahe123/youdaheDB/issues/97) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
 ```bash

@@ -31,6 +31,10 @@ pub struct Engine {
     // Document stripe locks (#127): leaves, taken before any engine lock
     // and released after the write that follows.
     docs: Arc<crate::docs::Locks>,
+    // Graph stripe locks (#97): their own array, so an index job holding
+    // every document stripe doesn't stall graph writes. Leaves, taken
+    // before any engine lock and never together with document stripes.
+    graph: Arc<crate::graph::Locks>,
     // Shared by every clone; the last one dropped stops and joins the
     // threads. They hold `inner`, `flush_lock`, `bg` and `comp`, never this.
     // `None` in the detached handle the index jobs thread (#128) holds.
@@ -752,6 +756,12 @@ impl WriteBatch {
         self.entries.is_empty()
     }
 
+    /// The batch's size in the log, checked against the 16 MiB limit.
+    #[cfg(test)]
+    pub(crate) fn body(&self) -> usize {
+        self.body
+    }
+
     fn validate(&self) -> io::Result<()> {
         for (k, v) in &self.entries {
             crate::record::check_size(k, v.as_deref())?;
@@ -852,6 +862,7 @@ impl Engine {
             bg,
             comp,
             docs,
+            graph: Arc::default(),
         };
         engine.start_index_jobs(env)?;
         Ok(engine)
@@ -874,6 +885,10 @@ impl Engine {
 
     pub(crate) fn doc_locks(&self) -> &crate::docs::Locks {
         &self.docs
+    }
+
+    pub(crate) fn graph_locks(&self) -> &crate::graph::Locks {
+        &self.graph
     }
 
     // Queues one request and returns once it is durable, or failed (#18).

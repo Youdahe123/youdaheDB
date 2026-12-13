@@ -47,6 +47,7 @@ pub mod crypto;
 pub mod docs;
 mod engine;
 pub mod env;
+pub mod graph;
 mod hash_ring;
 pub mod json;
 mod lsm;
