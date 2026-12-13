@@ -121,7 +121,7 @@ async fn data_dir_bytes(s: State<'_, Sidecar>) -> Result<u64, String> {
         .map_err(|e| e.to_string())?
 }
 
-/* ── first launch: the intro, sign-in screen and walkthrough ── */
+/* ── first launch: the local intro and welcome screen ── */
 
 #[tauri::command]
 fn intro_seen(i: State<'_, Intro>) -> bool {
@@ -134,7 +134,7 @@ fn intro_set_seen(i: State<'_, Intro>, seen: bool) -> Result<(), String> {
     i.set_seen(seen).map_err(|e| e.to_string())
 }
 
-/// Opens one of the sign-in screen's links, by name, in the system browser.
+/// Opens one of the welcome screen's links, by name, in the system browser.
 #[tauri::command]
 fn open_link(name: String) -> Result<(), String> {
     let url = intro::link(&name).ok_or_else(|| format!("no link named {name:?}"))?;

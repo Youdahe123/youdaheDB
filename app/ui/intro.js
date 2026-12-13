@@ -1,17 +1,14 @@
 // First launch: black; the five levels of the storage engine reveal and
 // close in; the opened screen (the levels over a traversal graph on the
-// left, sign-in on the right); Get Started's surge; the end line; then the
-// app, with the in-app walkthrough in the
-// bottom panel. The level and graph animation lives in cine.js, shared by
+// left, local welcome on the right); Get Started's surge; the end line; then
+// the app, with the in-app walkthrough in the bottom panel. The level and
+// graph animation lives in cine.js, shared by
 // the intro and Get Started. Seen-or-not lives in the app-data folder
 // (`intro_seen`, `intro_set_seen` in src-tauri/src/intro.rs), mirrored in
 // localStorage. The full state spec is in app/README.md, "First launch".
 //
-// Nobody signs in yet: accounts come with youdaheDB Cloud. The Google,
-// GitHub and email buttons only show a note saying so. This file never
-// reads the email or password fields (it only empties them), never opens a
-// provider page, and never sends or stores anything they hold. There is no
-// <form>, so nothing can submit. "Get Started" is the way in.
+// Cloud is coming soon. The first launch goes straight to the local database;
+// no account or provider sign-in is required.
 //
 // The server starts in the background the whole time; its state shows on
 // the opened screen, and if it fails the error and a restart are there
@@ -69,7 +66,6 @@
     cv.className = 'cv pre';
     right.classList.remove('rise');
     left.classList.remove('enter');
-    msg(false);
     cine.pause();
     cine.measure();
     if (reduce) { cine.pose('open', 0); cine.still(); opened(); return; }
@@ -100,21 +96,6 @@
   // a click, Enter or Esc skips the reveal
   gate.addEventListener('click', function () { if (stage === 1) open(true); });
 
-  // the placeholders: Google, GitHub, email. They say accounts aren't here yet
-  // and point at the way in. The password field is emptied, never read.
-  function msg(on) { $('g-msg').hidden = !on; }
-  function placeholder() {
-    $('g-pass').value = '';
-    msg(true);
-    $('g-start').focus({ preventScroll: true });
-  }
-  [].forEach.call(document.querySelectorAll('#gate [data-placeholder]'), function (b) { b.onclick = placeholder; });
-  ['g-mail', 'g-pass'].forEach(function (id) {
-    $(id).addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); placeholder(); }
-    });
-  });
-
   // the links open in the system browser, by name (open_link in intro.rs)
   [].forEach.call(document.querySelectorAll('#gate [data-link]'), function (b) {
     b.onclick = function () {
@@ -141,9 +122,6 @@
   function getStarted() {
     clear();
     stage = 5;
-    $('g-mail').value = '';
-    $('g-pass').value = '';
-    msg(false);
     markSeen();
     if (reduce) { cv.hidden = true; end(); return; }
     cv.classList.add('out');

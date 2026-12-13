@@ -1,9 +1,9 @@
-//! Whether the first-launch flow (black screen, intro, sign-in screen,
+//! Whether the first-launch flow (black screen, intro, local welcome,
 //! walkthrough) has been seen. Kept as a marker file, `intro-seen`, in the
 //! app-data folder, so it survives a reset of the webview's storage.
 //! Removing the file shows the whole flow again.
 //!
-//! Also the sign-in screen's links: the window asks for one by name and this
+//! Also the welcome screen's links: the window asks for one by name and this
 //! opens its fixed address in the system browser. The webview can't open
 //! any other address this way.
 
@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The links on the sign-in screen, by the name the window uses.
+/// The links on the welcome screen, by the name the window uses.
 pub const LINKS: &[(&str, &str)] = &[
     ("docs", "https://youdahedb.dev/docs.html"),
     ("github", "https://github.com/Youdahe123/youdaheDB"),

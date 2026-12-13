@@ -1345,7 +1345,7 @@
   setView('data');
   drawLogs(true);
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
-  // first launch: black screen, intro, sign-in, walkthrough (intro.js), while the server starts
+  // first launch: black screen, local welcome, and intro (intro.js), while the server starts
   YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke });
   if (invoke) { loadProjects(); poll(); } else offline();
 })();
