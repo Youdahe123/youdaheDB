@@ -1,8 +1,8 @@
 # Release binaries (#124). On a v* tag: build the server and CLI for every
-# platform, smoke-test each build, build the desktop app's unsigned installers
-# (#132: .dmg, .msi, .AppImage), then publish one GitHub Release with every
-# archive, installer and SHA256SUMS. A pull request that changes this file
-# builds and smoke-tests without publishing.
+# platform, smoke-test each build, build the desktop app's unsigned Mac/Linux
+# installers (#132: .dmg, .AppImage; Windows waits for #146), then publish one
+# GitHub Release with every archive, installer and SHA256SUMS. A pull request
+# that changes this file builds and smoke-tests without publishing.
 name: Release
 
 on:
@@ -101,7 +101,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The desktop app (app/, #132): unsigned installers with the server inside.
+  # The desktop app (app/, #132): unsigned Mac/Linux installers. Windows waits
+  # for the runtime and security fixes in #146.
   # app/scripts/sidecar.sh builds the server for the same target, and Tauri
   # bundles it as the sidecar.
   app:
@@ -118,9 +119,6 @@ jobs:
           - target: x86_64-apple-darwin
             os: macos-latest        # cross-built
             bundle: dmg
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            bundle: msi
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04        # the oldest glibc the AppImage then runs on
             bundle: appimage
