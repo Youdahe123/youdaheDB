@@ -318,7 +318,7 @@ fn drop_deletes_entries_and_a_recreate_starts_clean() {
     settle(&e, "c");
     let defs = e.indexes("c").unwrap();
     assert_eq!(defs.len(), 1);
-    assert_ne!(defs[0].gen, old);
+    assert!(defs[0].gen > old);
     let prefix = entry_prefix("c", old);
     let left = e
         .scan_range_system(Some(&prefix), Some(&prefix_end(&prefix)))
@@ -329,6 +329,73 @@ fn drop_deletes_entries_and_a_recreate_starts_clean() {
     assert_eq!(left, 0);
     assert_eq!(find_all(&e, "c", "a", &eq("1"), 1000).len(), 100);
     assert_exact(&e, "c");
+}
+
+#[test]
+fn generation_high_water_survives_drop_cleanup_and_reopen() {
+    let m = Arc::new(MemEnv::new(70));
+    let env: EnvRef = m.clone();
+    let old;
+    {
+        let e = Engine::open_with_env(&env, "db").unwrap();
+        e.create_index("c", "a").unwrap();
+        settle(&e, "c");
+        old = e.indexes("c").unwrap()[0].gen;
+        e.drop_index("c", "a").unwrap();
+        settle(&e, "c");
+        assert!(e.indexes("c").unwrap().is_empty());
+    }
+
+    let e = Engine::open_with_env(&env, "db").unwrap();
+    e.create_index("c", "a").unwrap();
+    settle(&e, "c");
+    let new = e.indexes("c").unwrap()[0].gen;
+    assert!(new > old);
+}
+
+#[test]
+fn legacy_definitions_seed_the_generation_high_water_mark() {
+    let m = Arc::new(MemEnv::new(72));
+    let env: EnvRef = m.clone();
+    let old;
+    {
+        let e = Engine::open_with_env(&env, "db").unwrap();
+        e.create_index("c", "a").unwrap();
+        settle(&e, "c");
+        old = e.indexes("c").unwrap()[0].gen;
+        let mut batch = WriteBatch::new();
+        batch.delete(&generation_key("c"));
+        e.write_system(batch).unwrap();
+    }
+
+    let e = Engine::open_with_env(&env, "db").unwrap();
+    e.create_index("c", "b").unwrap();
+    settle(&e, "c");
+    let new = e
+        .indexes("c")
+        .unwrap()
+        .into_iter()
+        .find(|def| def.path == "b")
+        .unwrap()
+        .gen;
+    assert!(new > old);
+}
+
+#[test]
+fn exhausted_generation_space_does_not_wrap() {
+    let (_m, e) = db(71);
+    e.doc_locks()
+        .indexes
+        .generations
+        .lock()
+        .unwrap()
+        .insert("c".to_string(), u64::MAX);
+
+    assert!(matches!(
+        e.create_index("c", "a"),
+        Err(DocError::Invalid(reason)) if reason.contains("generation space exhausted")
+    ));
+    assert!(e.indexes("c").unwrap().is_empty());
 }
 
 #[test]
