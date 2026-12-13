@@ -1156,6 +1156,8 @@ impl<D: Db> McpServer<D> {
             }
             Some(_) => return Err("filter must be an object {field, equals}".into()),
         };
+        // no more path bytes than this server could return anyway
+        let mut max_result_bytes = self.cfg.max_result_bytes.min(u32::MAX as usize) as u32;
         let (mut max_visits, mut max_results, mut timeout_ms) = (0, 0, 0);
         match a.get("limits") {
             None => {}
@@ -1164,6 +1166,7 @@ impl<D: Db> McpServer<D> {
                 max_visits = l.uint("max_visits", 0, u32::MAX)?;
                 max_results = l.uint("max_results", 0, u32::MAX)?;
                 timeout_ms = l.uint("timeout_ms", 0, u32::MAX)?;
+                max_result_bytes = l.uint("max_result_bytes", max_result_bytes, u32::MAX)?;
             }
             Some(_) => return Err("limits must be an object".into()),
         }
@@ -1176,6 +1179,7 @@ impl<D: Db> McpServer<D> {
             max_visits,
             max_results,
             timeout_ms,
+            max_result_bytes,
         };
         let t: TraverseReply = match self.send(req, false)? {
             Response::Traversal(t) => t,
@@ -1241,6 +1245,7 @@ impl<D: Db> McpServer<D> {
                             ("max_visits", n(t.max_visits as u64)),
                             ("max_results", n(t.max_results as u64)),
                             ("timeout_ms", n(t.timeout_ms as u64)),
+                            ("max_result_bytes", n(t.max_result_bytes as u64)),
                         ]),
                     ),
                     (
@@ -1574,14 +1579,14 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "traverse",
         kind: Kind::Read,
-        description: "Walk a graph from a start node, hop by hop. mode khop: nodes at the end of exactly those hops; bfs: every node within them. One shortest path per node found. The server caps work at 100000 visits, 1000 results and 3 s.",
+        description: "Walk a graph from a start node, hop by hop. mode khop: nodes at the end of exactly those hops; bfs: every node within them. One shortest path per node found. The server caps work at 100000 visits, 1000 results, 3 s and 4 MiB of paths.",
         params: &[
             GRAPH,
             ("start", r#"{"type":"string","description":"start node id"}"#, true),
             ("hops", r#"{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"way":{"type":"string","enum":["out","in","both"],"default":"out"},"label":{"type":"string"}}}}"#, true),
             ("mode", r#"{"type":"string","enum":["khop","bfs"],"default":"khop"}"#, false),
             ("filter", r#"{"type":"object","description":"keep end nodes whose top-level field equals a JSON value","properties":{"field":{"type":"string"},"equals":{}},"required":["field","equals"]}"#, false),
-            ("limits", r#"{"type":"object","properties":{"max_visits":{"type":"integer","minimum":1},"max_results":{"type":"integer","minimum":1},"timeout_ms":{"type":"integer","minimum":1}}}"#, false),
+            ("limits", r#"{"type":"object","properties":{"max_visits":{"type":"integer","minimum":1},"max_results":{"type":"integer","minimum":1},"timeout_ms":{"type":"integer","minimum":1},"max_result_bytes":{"type":"integer","minimum":1}}}"#, false),
         ],
         destructive: false,
         idempotent: true,

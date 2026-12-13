@@ -329,6 +329,8 @@ pub enum Request {
         max_visits: u32,
         max_results: u32,
         timeout_ms: u32,
+        /// Bytes of ids and labels across the returned paths.
+        max_result_bytes: u32,
     },
 }
 
@@ -366,10 +368,11 @@ pub struct TraverseReply {
     pub max_visits: u32,
     pub max_results: u32,
     pub timeout_ms: u32,
+    pub max_result_bytes: u32,
 }
 
 /// Bytes of a TRAVERSAL body before its hops and paths.
-pub const TRAVERSAL_FIXED: usize = 1 + 1 + 5 + 8 + 12 + 4 + 4;
+pub const TRAVERSAL_FIXED: usize = 1 + 1 + 5 + 8 + 16 + 4 + 4;
 /// Bytes one depth's stats take in a TRAVERSAL body.
 pub const TRAVERSAL_HOP: usize = 4 + 8 + 4 + 4 + 8;
 
@@ -914,6 +917,7 @@ impl Request {
                 max_visits,
                 max_results,
                 timeout_ms,
+                max_result_bytes,
             } => {
                 w = Writer::frame(kind::GRAPH_TRAVERSE, id);
                 w.str(graph);
@@ -942,6 +946,7 @@ impl Request {
                 w.u32(*max_visits);
                 w.u32(*max_results);
                 w.u32(*timeout_ms);
+                w.u32(*max_result_bytes);
             }
             Request::Indexes { coll } => {
                 w = Writer::frame(kind::INDEXES, id);
@@ -1312,6 +1317,7 @@ impl Request {
                     max_visits: r.u32("max_visits")?,
                     max_results: r.u32("max_results")?,
                     timeout_ms: r.u32("timeout_ms")?,
+                    max_result_bytes: r.u32("max_result_bytes")?,
                 }
             }
             other => return Err(WireError::bad(format!("unknown request kind {other:#04x}"))),
@@ -1377,6 +1383,7 @@ impl Response {
                 w.u32(t.max_visits);
                 w.u32(t.max_results);
                 w.u32(t.timeout_ms);
+                w.u32(t.max_result_bytes);
                 w.u32(t.hops.len() as u32);
                 for h in &t.hops {
                     w.u32(h.rows as u32);
@@ -1455,6 +1462,7 @@ impl Response {
                 let max_visits = r.u32("max_visits")?;
                 let max_results = r.u32("max_results")?;
                 let timeout_ms = r.u32("timeout_ms")?;
+                let max_result_bytes = r.u32("max_result_bytes")?;
                 let n = r.count("hop count", TRAVERSAL_HOP)?;
                 let mut hops = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -1499,6 +1507,7 @@ impl Response {
                     max_visits,
                     max_results,
                     timeout_ms,
+                    max_result_bytes,
                 })
             }
             kind::ERROR => Response::Error {
@@ -1785,6 +1794,7 @@ mod tests {
             max_visits: 7,
             max_results: 0,
             timeout_ms: 1500,
+            max_result_bytes: 99,
         }
     }
 
@@ -1826,6 +1836,7 @@ mod tests {
             max_visits: 100_000,
             max_results: 1_000,
             timeout_ms: 3_000,
+            max_result_bytes: 4 << 20,
         })
     }
 
@@ -1849,6 +1860,7 @@ mod tests {
             max_visits: 0,
             max_results: 0,
             timeout_ms: 0,
+            max_result_bytes: 0,
         };
         let f = split(&bare.encode(1));
         assert_eq!(Request::decode(f.kind, &f.body).unwrap(), bare);

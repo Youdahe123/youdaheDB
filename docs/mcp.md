@@ -99,7 +99,7 @@ Each result comes back twice: as `structuredContent` (typed JSON) and as the sam
 
 `--max-result-bytes` caps the whole JSON-RPC answer line as written, after escaping. A page that would pass it is cut at a row boundary and comes back with `"truncated": true`. For tools that page (`list_*`, `kv_scan`, `neighbours`), `next` then points just after the last row kept: send it back as `after` (`start` for `kv_scan`). A single document, value or property set bigger than the cap is replaced by a stub, `{"omitted": true, "bytes": N, ...}`. A traversal that doesn't fit keeps its paths in order and reports `"reason": "size"`.
 
-The server caps a traversal on its own: 100,000 visits, 1,000 results and 3 s, whatever the agent asks for. The answer says which limits were used.
+The server caps a traversal on its own: 100,000 visits, 1,000 results, 3 s and 4 MiB of path bytes, whatever the agent asks for. `youdahedb-mcp` asks for no more path bytes than `--max-result-bytes` unless the agent sets `limits.max_result_bytes`. The answer says which limits were used.
 
 ## Prompt injection: think before `--allow-writes`
 

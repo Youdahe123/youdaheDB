@@ -553,6 +553,7 @@ fn a_traversal_over_the_cap_is_cut_and_marked_size() {
             max_visits: 100_000,
             max_results: 1_000,
             timeout_ms: 3_000,
+            max_result_bytes: 4 << 20,
         }))
     });
     let line = srv
@@ -590,6 +591,7 @@ fn a_traversal_over_the_cap_is_cut_and_marked_size() {
             max_visits: 0,
             max_results: 5000,
             timeout_ms: 0,
+            max_result_bytes: cap as u32,
         }
     );
 }

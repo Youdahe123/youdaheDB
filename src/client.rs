@@ -931,7 +931,8 @@ impl Client {
 
     /// Runs a multi-hop traversal from `t.start` over `graph` (#99) and
     /// returns the server's answer. The server clamps each limit to its own
-    /// cap (100,000 visits, 1,000 results, 3 s) and says which it used; a
+    /// cap (100,000 visits, 1,000 results, 3 s, 4 MiB of path bytes) and
+    /// says which it used; a
     /// zero limit asks for the cap. A traversal only reads, so a retry is
     /// safe.
     pub fn traverse(
@@ -977,6 +978,7 @@ impl Client {
             max_visits: sat(t.limits.max_visits),
             max_results: sat(t.limits.max_results),
             timeout_ms: t.limits.timeout.as_millis().min(u32::MAX as u128) as u32,
+            max_result_bytes: sat(t.limits.max_result_bytes),
         };
         match self.call(&req, kind::TRAVERSAL)? {
             Response::Traversal(r) => Ok(r),

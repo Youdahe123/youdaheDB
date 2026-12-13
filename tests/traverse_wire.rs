@@ -14,7 +14,8 @@ use youdaheDB::graph::traverse::{Hop, Limits, Mode, PropFilter, Traversal, Way};
 use youdaheDB::graph::Dir;
 use youdaheDB::json::{parse, Value};
 use youdaheDB::server::{
-    Server, ServerConfig, TRAVERSE_MAX_RESULTS, TRAVERSE_MAX_VISITS, TRAVERSE_TIMEOUT_MS,
+    Server, ServerConfig, TRAVERSE_MAX_RESULTS, TRAVERSE_MAX_RESULT_BYTES, TRAVERSE_MAX_VISITS,
+    TRAVERSE_TIMEOUT_MS,
 };
 use youdaheDB::wire::{ErrorCode, TraverseStop, MAX_RESPONSE_FRAME};
 use youdaheDB::Engine;
@@ -103,16 +104,23 @@ fn traverse_answers_like_the_engine_and_clamps_limits() {
             max_visits: 1_000_000,
             max_results: 100_000,
             timeout: Duration::from_secs(60),
+            max_result_bytes: 16 << 20,
         },
     };
     let got = c.traverse("g", &t).unwrap();
     // the server's caps, not what was asked for
     assert_eq!(
-        (got.max_visits, got.max_results, got.timeout_ms),
+        (
+            got.max_visits,
+            got.max_results,
+            got.timeout_ms,
+            got.max_result_bytes
+        ),
         (
             TRAVERSE_MAX_VISITS,
             TRAVERSE_MAX_RESULTS,
-            TRAVERSE_TIMEOUT_MS
+            TRAVERSE_TIMEOUT_MS,
+            TRAVERSE_MAX_RESULT_BYTES
         )
     );
     assert!(!got.truncated);
@@ -123,6 +131,7 @@ fn traverse_answers_like_the_engine_and_clamps_limits() {
         max_visits: TRAVERSE_MAX_VISITS as usize,
         max_results: TRAVERSE_MAX_RESULTS as usize,
         timeout: Duration::from_millis(TRAVERSE_TIMEOUT_MS as u64),
+        max_result_bytes: TRAVERSE_MAX_RESULT_BYTES as usize,
     };
     let want = e.graph_traverse("g", &clamped).unwrap();
     assert_eq!(got.paths, want.paths);
@@ -143,6 +152,7 @@ fn traverse_answers_like_the_engine_and_clamps_limits() {
             max_visits: 50,
             max_results: 1,
             timeout: Duration::from_millis(500),
+            max_result_bytes: 1000,
         },
         ..t.clone()
     };
@@ -179,31 +189,36 @@ fn traverse_answers_like_the_engine_and_clamps_limits() {
 fn an_answer_too_big_for_one_frame_is_cut_and_marked_size() {
     let r = start();
     let e = &r.engine;
-    // a chain of 8 nodes with 512-byte ids, then 1,000 leaves off its end:
-    // each 9-node path is about 4.7 KiB, so 1,000 of them pass 4 MiB
-    let id = |tag: &str| format!("{tag}{}", "x".repeat(512 - tag.len()));
-    let chain: Vec<String> = (0..8).map(|i| id(&format!("c{i}-"))).collect();
+    // Every cap at once: 1,000 paths of 17 nodes (16 hops, the most),
+    // 4,192 bytes of ids and labels each, just under the 4 MiB result-bytes
+    // cap. The wire adds 136 bytes a path, which takes the answer past one
+    // response frame: the server cuts the last paths and says "size".
+    let id = |tag: &str, len: usize| format!("{tag}{}", "x".repeat(len - tag.len()));
+    let chain: Vec<String> = (0..16).map(|i| id(&format!("c{i}-"), 244)).collect();
     for n in &chain {
         e.graph_add_node("big", n, &obj("{}")).unwrap();
     }
     for w in chain.windows(2) {
-        e.graph_add_edge("big", &w[0], "NEXT", &w[1], &obj("{}"))
+        e.graph_add_edge("big", &w[0], "N", &w[1], &obj("{}"))
             .unwrap();
     }
     for i in 0..1000 {
-        let leaf = id(&format!("l{i:04}-"));
+        let leaf = id(&format!("l{i:04}-"), 256);
         e.graph_add_node("big", &leaf, &obj("{}")).unwrap();
-        e.graph_add_edge("big", chain.last().unwrap(), "LEAF", &leaf, &obj("{}"))
+        e.graph_add_edge("big", chain.last().unwrap(), "L", &leaf, &obj("{}"))
             .unwrap();
     }
-    let mut hops = vec![hop(Way::Out, Some("NEXT")); 7];
-    hops.push(hop(Way::Out, Some("LEAF")));
+    let mut hops = vec![hop(Way::Out, Some("N")); 15];
+    hops.push(hop(Way::Out, Some("L")));
     let t = Traversal {
         start: chain[0].clone(),
         hops,
         mode: Mode::KHop,
         filter: None,
-        limits: Limits::default(),
+        limits: Limits {
+            max_result_bytes: TRAVERSE_MAX_RESULT_BYTES as usize,
+            ..Limits::default()
+        },
     };
     let full = e.graph_traverse("big", &t).unwrap();
     assert_eq!(full.paths.len(), 1000);
@@ -226,6 +241,7 @@ fn an_answer_too_big_for_one_frame_is_cut_and_marked_size() {
         .map(youdaheDB::wire::traversal_path_len)
         .sum();
     assert!(body < MAX_RESPONSE_FRAME as usize);
+    assert!(got.paths.len() > 900, "{}", got.paths.len());
     // and the connection is fine afterwards
     c.ping().unwrap();
 }
