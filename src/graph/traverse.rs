@@ -409,4 +409,6 @@ impl Walk<'_> {
 }
 
 #[cfg(test)]
+mod qa_tests;
+#[cfg(test)]
 mod tests;
