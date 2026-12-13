@@ -149,7 +149,7 @@ youdahedb-server: serving ./data on 127.0.0.1:7878
 
 It speaks a small binary protocol, documented in [docs/protocol.md](docs/protocol.md) and implemented for clients in `youdaheDB::wire`:
 - **Framing:** every frame is a length, a kind, reserved flags and a request id. The first frame is a versioned Hello.
-- **Requests:** GET, PUT, DELETE, PING and a paged SCAN; JSON documents, indexes and find (version 2); graph nodes, edges and paged neighbours (version 3).
+- **Requests:** GET, PUT, DELETE, PING and a paged SCAN; JSON documents, indexes and find (version 2); graph nodes, edges, paged neighbours and multi-hop traversals (version 3).
 - **SCAN:** it collects each page under the engine's read lock and releases the lock before writing to the socket, so a slow client never holds up writers.
 - **Limits and isolation:** every read and write has an absolute deadline, and connections and buffered bytes have caps. A malformed request gets an error frame instead of crashing the server.
 
@@ -188,6 +188,15 @@ OK
 - **Output:** values print with control characters escaped, so a stored value can't take over your terminal. Use `get --raw` or `--json` for exact values.
 - **Passwords** come from a `chmod 600` file or `$YOUDAHEDB_PASSWORD`. Never a flag, since anyone on the machine can see a command line in `ps`.
 - **`--help`** has the details.
+
+### From an AI agent
+
+`youdahedb-mcp` ([#129](https://github.com/Youdahe123/youdaheDB/issues/129)) serves youdaheDB to agents as [Model Context Protocol](https://modelcontextprotocol.io) tools over stdio: list collections, get and find documents, scan keys, walk graphs. It logs in as an existing user; give it a read-only one. Writes need `--allow-writes`, and every result is capped. Setup for Claude Code and Claude Desktop is in [docs/mcp.md](docs/mcp.md):
+
+```
+$ printf '%s\n' "$PASSWORD" | youdahedb-server --users-file users --add-user agent --read-only
+$ claude mcp add youdahedb -- youdahedb-mcp --addr 127.0.0.1:7878 --user agent --password-file ~/.youdahedb/agent.pw
+```
 
 ### From Rust
 
@@ -680,6 +689,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Authentication — SCRAM-SHA-256, std-only crypto, verifiers-only users file | ✅ built | [#117](https://github.com/Youdahe123/youdaheDB/issues/117) |
 | Rust client library: typed errors, retry with backoff, connection pool | ✅ built | [#20](https://github.com/Youdahe123/youdaheDB/issues/20) |
 | CLI client: one-shot and interactive, JSON output, exit codes for scripts | ✅ built | [#21](https://github.com/Youdahe123/youdaheDB/issues/21) |
+| MCP server for AI agents: read tools, opt-in scoped writes, capped results, read-only users ([setup](docs/mcp.md)) | ✅ built | [#129](https://github.com/Youdahe123/youdaheDB/issues/129) |
 | Graph storage: nodes and labelled edges as keys, atomic edge and cascade writes, streaming neighbours, multi-hop traversals with limits, REPL commands ([format](docs/graph.md)) | ✅ built | [#97](https://github.com/Youdahe123/youdaheDB/issues/97) [#98](https://github.com/Youdahe123/youdaheDB/issues/98) [#99](https://github.com/Youdahe123/youdaheDB/issues/99) |
 | Raft consensus, sharding, transactions, SQL + Postgres wire protocol | 📐 designed | [#54](https://github.com/Youdahe123/youdaheDB/issues/54) [#55](https://github.com/Youdahe123/youdaheDB/issues/55) [#56](https://github.com/Youdahe123/youdaheDB/issues/56) [#57](https://github.com/Youdahe123/youdaheDB/issues/57) |
 
