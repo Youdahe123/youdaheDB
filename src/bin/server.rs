@@ -27,7 +27,7 @@ const USAGE: &str =
     "usage: youdahedb-server [--version] [--config FILE] [--print-config] [--dir PATH] \
 [--listen IP:PORT] [--max-connections N] [--memory-budget SIZE] [--memtable-size SIZE] \
 [--compaction-rate SIZE|unlimited] [--allow-plaintext-remote] [--users-file PATH]
-       youdahedb-server --users-file PATH --add-user NAME [--iterations N]   (password on stdin)
+       youdahedb-server --users-file PATH --add-user NAME [--read-only] [--iterations N]   (password on stdin)
        youdahedb-server --users-file PATH --remove-user NAME";
 
 // flag -> config key; each takes a value
@@ -42,7 +42,8 @@ const FLAGS: &[(&str, &str)] = &[
 ];
 
 enum UserAction {
-    Add(String),
+    /// The name, and whether the user is read-only (#129).
+    Add(String, bool),
     Remove(String),
 }
 
@@ -74,7 +75,7 @@ fn edit_users(env: &EnvRef, cfg: &Config, action: UserAction, iterations: Option
         }
     }
     let done = match action {
-        UserAction::Add(name) => {
+        UserAction::Add(name, readonly) => {
             // std can't turn terminal echo off: pipe it in, e.g.
             // `read -rs P && printf '%s\n' "$P" | youdahedb-server ... --add-user alice`
             let mut line = String::new();
@@ -93,7 +94,9 @@ fn edit_users(env: &EnvRef, cfg: &Config, action: UserAction, iterations: Option
             users
                 .set_password(env, &name, password)
                 .unwrap_or_else(|e| fail(&e.to_string()));
-            format!("{verb} user {name}")
+            users.set_readonly(&name, readonly);
+            let access = if readonly { "read-only" } else { "read-write" };
+            format!("{verb} user {name} ({access})")
         }
         UserAction::Remove(name) => {
             if !users.remove(&name) {
@@ -157,7 +160,9 @@ fn main() {
             .any(|a| a == "--config" || FLAGS.iter().any(|(f, _)| f == a))
     {
         println!(
-            "{USAGE}\n\nFlags override the config file. Every setting, with its default \
+            "{USAGE}\n\n--add-user sets the user's password and access: read-only with \
+             --read-only (the server refuses its writes; use one for AI agents), read-write \
+             without it, even for an existing read-only user.\n\nFlags override the config file. Every setting, with its default \
              (the config file's [section] key = value):\n\n{}",
             Config::help()
         );
@@ -169,6 +174,7 @@ fn main() {
     let mut print = false;
     let mut action = None;
     let mut iterations = None;
+    let mut read_only = false;
     let mut flags: Vec<(&str, &str, String)> = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -190,7 +196,7 @@ fn main() {
             "--add-user" | "--remove-user" => {
                 let name = value(arg);
                 let a = if arg == "--add-user" {
-                    UserAction::Add(name)
+                    UserAction::Add(name, false)
                 } else {
                     UserAction::Remove(name)
                 };
@@ -198,6 +204,7 @@ fn main() {
                     usage_fail("one --add-user or --remove-user at a time");
                 }
             }
+            "--read-only" => read_only = true,
             "--iterations" => {
                 iterations = Some(
                     value("--iterations")
@@ -234,6 +241,11 @@ fn main() {
         return;
     }
     let env = std_env();
+    let action = match action {
+        Some(UserAction::Add(name, _)) => Some(UserAction::Add(name, read_only)),
+        _ if read_only => usage_fail("--read-only only goes with --add-user"),
+        other => other,
+    };
     if let Some(action) = action {
         return edit_users(&env, &cfg, action, iterations);
     }

@@ -1016,6 +1016,8 @@ impl Client {
                         | ErrorCode::CONFLICT
                         | ErrorCode::NOT_FOUND
                         | ErrorCode::INVALID_DOCUMENT
+                        | ErrorCode::INDEX_BUILDING
+                        | ErrorCode::READ_ONLY
                 ) =>
             {
                 self.in_flight = false

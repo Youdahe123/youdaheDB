@@ -128,6 +128,9 @@ impl ErrorCode {
     pub const INVALID_DOCUMENT: ErrorCode = ErrorCode(12);
     /// Version 2: a find on an index that is still being built (#128).
     pub const INDEX_BUILDING: ErrorCode = ErrorCode(13);
+    /// A request that writes, from a read-only user (#129). Nothing ran;
+    /// the connection stays open.
+    pub const READ_ONLY: ErrorCode = ErrorCode(14);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,6 +345,42 @@ impl Request {
             | Request::Graphs { .. }
             | Request::GraphNodes { .. } => 3,
             _ => 1,
+        }
+    }
+
+    /// Whether this request changes data. A read-only user's writes are
+    /// refused before they run (#129). Every request is listed, so a new
+    /// one must be classified here before it compiles.
+    pub fn is_write(&self) -> bool {
+        match self {
+            Request::Put { .. }
+            | Request::Delete { .. }
+            | Request::DocInsert { .. }
+            | Request::DocReplace { .. }
+            | Request::DocUpsert { .. }
+            | Request::DocPatch { .. }
+            | Request::DocDelete { .. }
+            | Request::CreateIndex { .. }
+            | Request::DropIndex { .. }
+            | Request::GraphAddNode { .. }
+            | Request::GraphRemoveNode { .. }
+            | Request::GraphAddEdge { .. }
+            | Request::GraphRemoveEdge { .. } => true,
+            Request::Hello { .. }
+            | Request::Auth { .. }
+            | Request::Ping
+            | Request::Get { .. }
+            | Request::Scan { .. }
+            | Request::DocGet { .. }
+            | Request::DocScan { .. }
+            | Request::Collections { .. }
+            | Request::Indexes { .. }
+            | Request::Find { .. }
+            | Request::GraphNode { .. }
+            | Request::GraphEdge { .. }
+            | Request::GraphNeighbours { .. }
+            | Request::Graphs { .. }
+            | Request::GraphNodes { .. } => false,
         }
     }
 }

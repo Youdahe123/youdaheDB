@@ -5,7 +5,12 @@
 //! #! secret=<base64, 32 bytes>
 //! #! iterations=100000
 //! alice:<salt b64>:100000:<StoredKey b64>:<ServerKey b64>
+//! agent:<salt b64>:100000:<StoredKey b64>:<ServerKey b64>:ro
 //! ```
+//!
+//! - An optional sixth field `ro` makes the user read-only (#129): the
+//!   server refuses every request that writes. Files without it still parse,
+//!   and a read-write user's line has no sixth field.
 //!
 //! - `secret` is made once, when the file is created, and never changes.
 //!   Unknown user names get a stand-in verifier derived from it, so a
@@ -17,7 +22,7 @@
 //!   one sniffed login can log in as that user. Writes go to a new private
 //!   temp file, fsync, rename, then a directory sync.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +46,8 @@ pub struct UsersFile {
     secret: [u8; DIGEST_LEN],
     iterations: u32,
     users: BTreeMap<String, Verifier>,
+    // names of the read-only users, each also in `users`
+    readonly: BTreeSet<String>,
 }
 
 // the secret and verifiers stay out of logs
@@ -49,6 +56,7 @@ impl fmt::Debug for UsersFile {
         f.debug_struct("UsersFile")
             .field("iterations", &self.iterations)
             .field("users", &self.users.len())
+            .field("readonly", &self.readonly.len())
             .finish_non_exhaustive()
     }
 }
@@ -84,6 +92,7 @@ impl UsersFile {
             secret,
             iterations,
             users: BTreeMap::new(),
+            readonly: BTreeSet::new(),
         })
     }
 
@@ -114,6 +123,7 @@ impl UsersFile {
         let mut secret = None;
         let mut iterations = None;
         let mut users = BTreeMap::new();
+        let mut readonly = BTreeSet::new();
         for (i, line) in text.lines().enumerate() {
             let n = Some(i + 1);
             if let Some(h) = line.strip_prefix("#!") {
@@ -159,12 +169,17 @@ impl UsersFile {
                 ));
             };
             let f: Vec<&str> = line.split(':').collect();
-            let [name, salt, it, stored, server] = f[..] else {
-                return Err(invalid(
-                    path,
-                    n,
-                    "expected name:salt:iterations:storedkey:serverkey",
-                ));
+            let (name, salt, it, stored, server, ro) = match f[..] {
+                [name, salt, it, stored, server] => (name, salt, it, stored, server, false),
+                [name, salt, it, stored, server, "ro"] => (name, salt, it, stored, server, true),
+                _ => {
+                    return Err(invalid(
+                        path,
+                        n,
+                        "expected name:salt:iterations:storedkey:serverkey, then :ro for a \
+                         read-only user",
+                    ))
+                }
             };
             if !valid_name(name) {
                 return Err(invalid(
@@ -195,12 +210,16 @@ impl UsersFile {
             if users.insert(name.to_string(), v).is_some() {
                 return Err(invalid(path, n, format!("user {name} appears twice")));
             }
+            if ro {
+                readonly.insert(name.to_string());
+            }
         }
         match (secret, iterations) {
             (Some(secret), Some(iterations)) => Ok(UsersFile {
                 secret,
                 iterations,
                 users,
+                readonly,
             }),
             _ => Err(invalid(
                 path,
@@ -224,6 +243,25 @@ impl UsersFile {
 
     pub fn contains(&self, name: &str) -> bool {
         self.users.contains_key(name)
+    }
+
+    /// Whether `name` is a read-only user. False for an unknown name.
+    pub fn is_readonly(&self, name: &str) -> bool {
+        self.readonly.contains(name)
+    }
+
+    /// Makes an existing user read-only or read-write; false if there is no
+    /// such user.
+    pub fn set_readonly(&mut self, name: &str, readonly: bool) -> bool {
+        if !self.users.contains_key(name) {
+            return false;
+        }
+        if readonly {
+            self.readonly.insert(name.to_string());
+        } else {
+            self.readonly.remove(name);
+        }
+        true
     }
 
     /// The user's verifier and true, or for an unknown name a stand-in and
@@ -265,6 +303,7 @@ impl UsersFile {
 
     /// Removes `name`; false if there was no such user.
     pub fn remove(&mut self, name: &str) -> bool {
+        self.readonly.remove(name);
         self.users.remove(name).is_some()
     }
 
@@ -274,11 +313,16 @@ impl UsersFile {
         out.push_str(&format!("#! iterations={}\n", self.iterations));
         for (name, v) in &self.users {
             out.push_str(&format!(
-                "{name}:{}:{}:{}:{}\n",
+                "{name}:{}:{}:{}:{}{}\n",
                 base64_encode(&v.salt),
                 v.iterations,
                 base64_encode(&v.stored_key),
-                base64_encode(&v.server_key)
+                base64_encode(&v.server_key),
+                if self.readonly.contains(name) {
+                    ":ro"
+                } else {
+                    ""
+                }
             ));
         }
         out
@@ -420,6 +464,52 @@ mod tests {
         ] {
             let e = UsersFile::parse(&bad, p).err().unwrap().to_string();
             assert!(e.contains(want), "{e} (wanted {want:?})");
+        }
+    }
+
+    #[test]
+    fn read_only_users_parse_and_round_trip() {
+        let (env, mut f) = file(MIN_ITERATIONS);
+        f.set_password(&env, "alice", "correct horse").unwrap();
+        f.set_password(&env, "agent", "battery staple").unwrap();
+        // an old file (five fields) parses, and nobody is read-only
+        let old = f.to_text();
+        assert!(!old.contains(":ro"));
+        let p = Path::new("/u");
+        let g = UsersFile::parse(&old, p).unwrap();
+        assert!(!g.is_readonly("alice") && !g.is_readonly("agent"));
+        // only the read-only user's line gets the sixth field
+        assert!(f.set_readonly("agent", true));
+        assert!(!f.set_readonly("nobody", true));
+        let text = f.to_text();
+        assert_eq!(text.matches(":ro\n").count(), 1);
+        assert!(text
+            .lines()
+            .any(|l| l.starts_with("agent:") && l.ends_with(":ro")));
+        let g = UsersFile::parse(&text, p).unwrap();
+        assert!(g.is_readonly("agent"));
+        assert!(!g.is_readonly("alice"));
+        assert!(!g.is_readonly("mallory"));
+        assert_eq!(g.to_text(), text);
+        // and back to read-write; removing forgets it
+        f.set_readonly("agent", false);
+        assert!(!f.to_text().contains(":ro"));
+        f.set_readonly("agent", true);
+        f.remove("agent");
+        f.set_password(&env, "agent", "battery staple").unwrap();
+        assert!(!f.is_readonly("agent"));
+        // a sixth field other than ro, or a seventh, is refused
+        let agent = text.lines().find(|l| l.starts_with("agent:")).unwrap();
+        for bad in [
+            agent.replace(":ro", ":rw"),
+            format!("{agent}:ro"),
+            agent.replace(":ro", ":"),
+        ] {
+            let e = UsersFile::parse(&text.replace(agent, &bad), p)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(e.contains("expected"), "{e}");
         }
     }
 

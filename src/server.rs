@@ -475,6 +475,8 @@ impl Conn {
             );
         }
         let version: u16;
+        // the logged-in user is read-only: every write is refused (#129)
+        let mut readonly = false;
         match Request::decode(frame.kind, &frame.body) {
             Ok(Request::Hello {
                 min_version,
@@ -520,7 +522,7 @@ impl Conn {
                             ),
                         );
                     }
-                    Some(users) => self.scram(shared, users, deadline)?,
+                    Some(users) => readonly = self.scram(shared, users, deadline)?,
                 }
             }
             Ok(_) => unreachable!("a HELLO frame decodes to Hello"),
@@ -576,6 +578,13 @@ impl Conn {
                                  speaks {version}",
                                 req.since()
                             ),
+                        );
+                        (error(e), None)
+                    }
+                    Ok(req) if readonly && req.is_write() => {
+                        let e = WireError::new(
+                            ErrorCode::READ_ONLY,
+                            "this user is read-only; the request was not run",
                         );
                         (error(e), None)
                     }
@@ -689,13 +698,13 @@ impl Conn {
 
     /// The SCRAM-SHA-256 exchange between Hello and Welcome, all within the
     /// handshake deadline. Every failure gets the same answer, a second
-    /// late, and closes.
+    /// late, and closes. On success, whether the user is read-only.
     fn scram(
         &mut self,
         shared: &Shared,
         users: &UsersFile,
         deadline: Duration,
-    ) -> Result<(), Closed> {
+    ) -> Result<bool, Closed> {
         let (id, client_first) = self.auth_frame(shared, deadline)?;
         let mut raw = [0u8; 24];
         if self.env.fill_secure_random(&mut raw).is_err() {
@@ -710,11 +719,14 @@ impl Conn {
         };
         let write = shared.cfg.write_timeout;
         self.send(id, &Response::AuthReply { data: server_first }, write)?;
+        // read before finish() takes the session; an unknown name never
+        // gets past finish()
+        let readonly = users.is_readonly(session.user());
         let (id, client_final) = self.auth_frame(shared, deadline)?;
         match session.finish(&client_final) {
             Ok(server_final) => {
                 self.send(id, &Response::AuthReply { data: server_final }, write)?;
-                Ok(())
+                Ok(readonly)
             }
             Err(_) => self.auth_failed(id),
         }
