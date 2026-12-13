@@ -149,7 +149,7 @@ youdahedb-server: serving ./data on 127.0.0.1:7878
 
 It speaks a small binary protocol, documented in [docs/protocol.md](docs/protocol.md) and implemented for clients in `youdaheDB::wire`:
 - **Framing:** every frame is a length, a kind, reserved flags and a request id. The first frame is a versioned Hello.
-- **Requests:** GET, PUT, DELETE, PING and a paged SCAN.
+- **Requests:** GET, PUT, DELETE, PING and a paged SCAN; JSON documents, indexes and find (version 2); graph nodes, edges and paged neighbours (version 3).
 - **SCAN:** it collects each page under the engine's read lock and releases the lock before writing to the socket, so a slow client never holds up writers.
 - **Limits and isolation:** every read and write has an absolute deadline, and connections and buffered bytes have caps. A malformed request gets an error frame instead of crashing the server.
 

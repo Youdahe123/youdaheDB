@@ -870,6 +870,64 @@ fn doc_page(
     Ok((Response::Rows { rows, next }, bytes))
 }
 
+fn graph_error(e: crate::graph::GraphError) -> Response {
+    use crate::graph::GraphError;
+    let code = match &e {
+        GraphError::Invalid(_) => ErrorCode::INVALID_DOCUMENT,
+        GraphError::NotFound(_) => ErrorCode::NOT_FOUND,
+        GraphError::TooLarge(_) => ErrorCode::TOO_LARGE,
+        GraphError::Io(e) => return engine_error(io::Error::new(e.kind(), e.to_string())),
+    };
+    error(WireError::new(code, e.to_string()))
+}
+
+// properties arrive as JSON text: an object within the document limits
+fn graph_props(text: &str) -> Result<crate::json::Value, crate::graph::GraphError> {
+    crate::json::parse(text, crate::json::Limits::default())
+        .map_err(|e| crate::graph::GraphError::Invalid(format!("properties: {e}")))
+}
+
+// One page of a node's edges, as DocScan's pages: up to `limit` rows of
+// (`<label>\0<id>`, properties) within MAX_SCAN_BYTES (row_bytes counts a
+// row as exactly its wire size), with `next` (the last row's key) when
+// another row exists.
+fn neighbours_page(
+    db: &Engine,
+    graph: &str,
+    id: &str,
+    out: bool,
+    label: Option<&str>,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<(Response, usize), crate::graph::GraphError> {
+    use crate::graph::{Dir, GraphError};
+    let after = match after {
+        None => None,
+        Some(a) => match a.split_once('\0') {
+            Some((l, i)) if !i.contains('\0') => Some((l, i)),
+            _ => {
+                return Err(GraphError::Invalid(
+                    "a neighbours cursor is a row's key: <label>, NUL, <id>".into(),
+                ))
+            }
+        },
+    };
+    let dir = if out { Dir::Out } else { Dir::In };
+    let limit = limit.min(MAX_SCAN_ROWS) as usize;
+    let (rows, bytes, more) =
+        db.graph_neighbour_rows(graph, id, dir, label, after, limit, MAX_SCAN_BYTES)?;
+    let page: Vec<(String, String)> = rows
+        .into_iter()
+        .map(|(l, other, props)| (format!("{l}\0{other}"), props))
+        .collect();
+    let next = if more {
+        page.last().map(|(k, _)| k.clone())
+    } else {
+        None
+    };
+    Ok((Response::Rows { rows: page, next }, bytes))
+}
+
 fn busy() -> Response {
     error(WireError::new(
         ErrorCode::BUSY,
@@ -1037,6 +1095,120 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
                 }
                 Err(e) => doc_error(e),
             }
+        }
+        Request::GraphAddNode { graph, id, props } => {
+            match graph_props(&props).and_then(|p| db.graph_add_node(&graph, &id, &p)) {
+                Ok(()) => Response::Ok,
+                Err(e) => graph_error(e),
+            }
+        }
+        Request::GraphNode { graph, id } => match db.graph_node(&graph, &id) {
+            Ok(Some(v)) => return value_response(shared, v.to_json()),
+            Ok(None) => Response::Value(None),
+            Err(e) => graph_error(e),
+        },
+        Request::GraphRemoveNode { graph, id } => match db.graph_remove_node(&graph, &id) {
+            Ok(true) => Response::Ok,
+            Ok(false) => error(WireError::new(ErrorCode::NOT_FOUND, "no node with that id")),
+            Err(e) => graph_error(e),
+        },
+        Request::GraphAddEdge {
+            graph,
+            src,
+            label,
+            dst,
+            props,
+        } => match graph_props(&props)
+            .and_then(|p| db.graph_add_edge(&graph, &src, &label, &dst, &p))
+        {
+            Ok(()) => Response::Ok,
+            Err(e) => graph_error(e),
+        },
+        Request::GraphEdge {
+            graph,
+            src,
+            label,
+            dst,
+        } => match db.graph_edge(&graph, &src, &label, &dst) {
+            Ok(Some(v)) => return value_response(shared, v.to_json()),
+            Ok(None) => Response::Value(None),
+            Err(e) => graph_error(e),
+        },
+        Request::GraphRemoveEdge {
+            graph,
+            src,
+            label,
+            dst,
+        } => match db.graph_remove_edge(&graph, &src, &label, &dst) {
+            Ok(true) => Response::Ok,
+            Ok(false) => error(WireError::new(ErrorCode::NOT_FOUND, "no such edge")),
+            Err(e) => graph_error(e),
+        },
+        Request::GraphNeighbours {
+            graph,
+            id,
+            out,
+            label,
+            after,
+            limit,
+        } => {
+            // while collecting: the page and the one row read past it
+            let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
+                return (busy(), None);
+            };
+            return match neighbours_page(
+                db,
+                &graph,
+                &id,
+                out,
+                label.as_deref(),
+                after.as_deref(),
+                limit,
+            ) {
+                Ok((response, bytes)) => {
+                    reserved.shrink_to(2 * (bytes + 64));
+                    (response, Some(reserved))
+                }
+                Err(e) => (graph_error(e), None),
+            };
+        }
+        Request::Graphs { after, limit } => {
+            let limit = limit.min(MAX_SCAN_ROWS) as usize;
+            match db.graphs_after(after.as_deref(), limit + 1) {
+                Ok(mut names) => {
+                    // at most 1000 names of 64 bytes: well inside a frame
+                    let more = names.len() > limit;
+                    names.truncate(limit);
+                    let next = if more { names.last().cloned() } else { None };
+                    Response::Rows {
+                        rows: names.into_iter().map(|n| (n, String::new())).collect(),
+                        next,
+                    }
+                }
+                Err(e) => graph_error(e),
+            }
+        }
+        Request::GraphNodes {
+            graph,
+            after,
+            limit,
+        } => {
+            let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
+                return (busy(), None);
+            };
+            let limit = limit.min(MAX_SCAN_ROWS) as usize;
+            return match db.graph_node_rows(&graph, after.as_deref(), limit, MAX_SCAN_BYTES) {
+                Ok((rows, bytes, more)) => {
+                    let next = if more {
+                        rows.last().map(|(id, _)| id.clone())
+                    } else {
+                        None
+                    };
+                    reserved.shrink_to(2 * (bytes + 64));
+                    (Response::Rows { rows, next }, Some(reserved))
+                }
+                Err(e) => (graph_error(e), None),
+            };
         }
         Request::Scan { start, end, limit } => {
             // while collecting: the page and the one row read past it
