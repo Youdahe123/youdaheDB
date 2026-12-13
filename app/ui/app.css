@@ -1,0 +1,277 @@
+/* youdaheDB app: the console frame from web/dashboard.html, same tokens and
+   components. Additions are marked "app:" and built only from these tokens. */
+@font-face{font-family:"Geist";font-style:normal;font-weight:300 500;font-display:swap;src:url(fonts/Geist.woff2) format("woff2")}
+@font-face{font-family:"Geist Mono";font-style:normal;font-weight:400 500;font-display:swap;src:url(fonts/GeistMono.woff2) format("woff2")}
+:root{
+  --bg0:#0a0a0b; --bg1:#0f0f11; --bg2:#141417; --bg3:#1b1b1f; --hl:#202026;
+  --t0:#fff; --t1:rgba(255,255,255,.88); --t2:rgba(255,255,255,.55); --t3:rgba(255,255,255,.34); --t4:rgba(255,255,255,.2);
+  --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.05);
+  --blue:#3987e5; --orange:#d95926; --green:#199e70; --good:#0ca30c; --warn:#fab219; --crit:#d03b3b; --violet:#8a6fe0;
+  --accent:#1c5cab;
+  --sans:"Geist",ui-sans-serif,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;
+  --mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg0);color:var(--t1);font-family:var(--sans);font-size:12.5px;overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit;background:none;border:0;outline:0;border-radius:0}
+button{cursor:pointer}
+.mono{font-family:var(--mono)}
+[hidden]{display:none!important}
+/* app: visible keyboard focus, the blue border of .ask input:focus */
+:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+
+/* ── frame ── */
+.app{display:grid;height:100vh;grid-template-rows:32px 1fr 22px;grid-template-columns:44px 228px 1fr 300px}
+.act{grid-column:1;grid-row:2}.side{grid-column:2;grid-row:2}.main{grid-column:3;grid-row:2}.agent{grid-column:4}
+.title{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:0 10px;background:var(--bg1);border-bottom:1px solid var(--line);font-size:12px;color:var(--t2);user-select:none;-webkit-user-select:none}
+/* app: on macOS the window's own traffic lights sit here (overlay title bar) */
+.title .lights{width:58px;flex:none}
+.title .name{font-family:var(--mono);color:var(--t1)}
+.title .search{margin:0 auto;width:min(420px,40%);height:22px;border:1px solid var(--line);background:var(--bg0);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--t3);font-size:11.5px;cursor:text;position:relative}
+/* app: the search is a real input; its list is a .tip-like popover */
+.title .search:focus-within{border-color:var(--blue)}
+.title .search input{flex:1;min-width:0;color:var(--t1);font-size:11.5px}
+.title .search input::placeholder{color:var(--t3)}
+.title .search input:focus-visible{outline:0}
+.pop{position:absolute;left:-1px;right:-1px;top:21px;background:var(--bg2);border:1px solid var(--line);z-index:9;max-height:320px;overflow:auto}
+.pop button{display:flex;width:100%;gap:8px;padding:5px 10px;text-align:left;color:var(--t2);font-size:11.5px}
+.pop button .k{font-family:var(--mono);font-size:10.5px;color:var(--t3);margin-left:auto}
+.pop button.on,.pop button:hover{background:var(--hl);color:var(--t0)}
+.pop .none{padding:6px 10px;color:var(--t3)}
+.title .search kbd{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--t3)}
+.title .who{font-family:var(--mono);font-size:11px}
+
+.act{background:var(--bg1);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding-top:6px;gap:2px}
+.act button{width:44px;height:42px;display:grid;place-items:center;color:var(--t3);position:relative}
+.act button:hover{color:var(--t1)}
+.act button.on{color:var(--t0)}.act button.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;background:var(--t0)}
+.act button:disabled{color:var(--t4);cursor:default}
+.act svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.5}
+.act .sp{flex:1}
+.act .badge{position:absolute;right:7px;top:7px;min-width:14px;height:14px;background:var(--blue);color:#fff;font-size:9px;display:grid;place-items:center;font-family:var(--mono);padding:0 3px}
+
+.side{background:var(--bg1);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.side-h{height:34px;display:flex;align-items:center;padding:0 14px;font-size:10.5px;letter-spacing:.12em;color:var(--t3);text-transform:uppercase}
+.tree{overflow:auto;flex:1;padding-bottom:10px}
+.grp{width:100%;text-align:left;padding:4px 10px 2px 8px;font-size:11px;color:var(--t1);display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:500}
+.grp .car{display:inline-block;width:10px;color:var(--t3);transition:transform .12s}
+.grp.closed .car{transform:rotate(-90deg)}
+.grp.closed + .items{display:none}
+.it{width:100%;text-align:left;display:flex;align-items:center;gap:7px;padding:3px 10px 3px 26px;color:var(--t2);cursor:pointer;white-space:nowrap}
+.it:hover{background:var(--hl);color:var(--t1)}
+.it.sel{background:var(--bg3);color:var(--t0);box-shadow:inset 1px 0 0 var(--blue)}
+.it .dot{width:7px;height:7px;flex:none}
+.it .r{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--t3)}
+/* app: a section that isn't built yet */
+.it.off{cursor:default;color:var(--t3)}.it.off:hover{background:none;color:var(--t3)}
+/* app: group counts, item glyphs and the one-line "coming soon" notes */
+.grp .gr{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--t3);font-weight:400}
+.it .g{font-family:var(--mono);font-size:10px;color:var(--t3);width:12px;margin:0 -2px 0 -3px;flex:none;text-align:center}
+.it .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.it.add{color:var(--t3)}
+.it.hist{font-family:var(--mono);font-size:11px}
+.it.note{cursor:default;color:var(--t3);font-size:11px}.it.note:hover{background:none;color:var(--t3)}
+.soon{margin:0 0 4px;padding:0 10px 0 40px;font-size:10.5px;line-height:1.45;color:var(--t3)}
+.ok{background:var(--good)}.wn{background:var(--warn)}.bad{background:var(--crit)}.fol{background:var(--t4)}
+
+/* ── main ── */
+.main{display:grid;grid-template-rows:34px 1fr 190px;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;background:var(--bg0)}
+.tabs{display:flex;background:var(--bg1);border-bottom:1px solid var(--line);overflow:hidden}
+.tab{display:flex;align-items:center;gap:7px;padding:0 14px;border-right:1px solid var(--line);color:var(--t2);cursor:pointer;white-space:nowrap;font-size:12px}
+.tab.on{background:var(--bg0);color:var(--t0);box-shadow:inset 0 1px 0 var(--blue)}
+.tab .ic{font-family:var(--mono);font-size:10px;color:var(--t3)}
+.views{position:relative;min-height:0}
+.view{position:absolute;inset:0;overflow:auto;display:none}
+.view.on{display:block}
+.tab .x{color:var(--t4);margin-left:4px;font-size:11px;padding:0 2px}
+.tab .x:hover{color:var(--t1)}
+.tab:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.crumbs{height:26px;display:flex;align-items:center;gap:6px;padding:0 14px;font-family:var(--mono);font-size:11px;color:var(--t3);border-bottom:1px solid var(--line2)}
+.crumbs b{color:var(--t1);font-weight:400}
+
+.toolbar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line2);flex-wrap:wrap}
+.toolbar .sp{flex:1}
+.toolbar .msg{color:var(--t1);font-size:11.5px;min-width:0}
+.toolbar .msg code{font-family:var(--mono);font-size:11px;color:var(--t2)}
+.pane-h{padding:9px 12px;border-bottom:1px solid var(--line2);font-size:10.5px;letter-spacing:.12em;color:var(--t3);text-transform:uppercase;display:flex;justify-content:space-between}
+.pane-h span{letter-spacing:0;text-transform:none;font-family:var(--mono)}
+.section-h{padding:12px 12px 4px;font-size:10.5px;letter-spacing:.12em;color:var(--t3);text-transform:uppercase}
+
+/* app: home view, two panes split by a hairline like .net */
+.home{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.home>section{min-width:0}
+.home>section+section{border-left:1px solid var(--line)}
+.home .body{padding:0 12px 12px}
+.home .body .section-h{padding-left:0}
+
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 16px;margin:10px 0;font-size:11.5px}
+.kv span{color:var(--t2)}
+.kv b{font-family:var(--mono);font-weight:400;color:var(--t1);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:text;-webkit-user-select:text}
+.kv b.dim{color:var(--t3)}
+.btnrow{display:flex;gap:6px;flex-wrap:wrap}
+.btn{border:1px solid var(--line);padding:5px 10px;font-size:11.5px;color:var(--t1);white-space:nowrap}
+.btn:hover{background:var(--hl)}
+.btn:disabled{color:var(--t3);cursor:default}.btn:disabled:hover{background:none}
+.btn.danger{border-color:rgba(208,59,59,.5);color:#f08a8a}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.pri:disabled{opacity:.5}
+.pill{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:10.5px}
+.pill::before{content:"";width:7px;height:7px;background:var(--t3)}
+.pill.good::before{background:var(--good)}.pill.warn::before{background:var(--warn)}.pill.info::before{background:var(--blue)}
+/* app: the down/error state, --crit like .bad */
+.pill.crit::before{background:var(--crit)}
+
+/* app: form fields, the .ask input look */
+.form{display:grid;grid-template-columns:70px minmax(0,1fr);gap:6px 10px;align-items:center;margin:10px 0}
+.form label{color:var(--t2);font-size:11.5px}
+.in{border:1px solid var(--line);background:var(--bg0);padding:6px 9px;font-size:12px;width:100%;min-width:0}
+.in.mono{font-family:var(--mono);font-size:11.5px}
+.in:focus{border-color:var(--blue)}
+.in::placeholder{color:var(--t3)}
+.note{display:flex;gap:7px;align-items:flex-start;font-size:11.5px;color:var(--t2);line-height:1.5;margin:8px 0}
+.note::before{content:"";width:7px;height:7px;flex:none;margin-top:5px;background:var(--t3)}
+.note.warn::before{background:var(--warn)}.note.crit::before{background:var(--crit)}.note.good::before{background:var(--good)}
+.note b{font-weight:500;color:var(--t1)}
+.note code{font-family:var(--mono);font-size:11px}
+
+/* ── bottom panel ── */
+.panel{border-top:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--bg0)}
+.ptabs{display:flex;gap:18px;padding:0 14px;height:30px;align-items:center;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3);border-bottom:1px solid var(--line2)}
+.ptabs button{letter-spacing:inherit;text-transform:inherit;color:var(--t3);padding:8px 0}
+.ptabs button.on{color:var(--t0);box-shadow:inset 0 -1px 0 var(--t0)}
+.ptabs .sp{flex:1}
+.ptabs .n{font-family:var(--mono);letter-spacing:0;text-transform:none}
+.logs{flex:1;overflow:auto;font-family:var(--mono);font-size:11px;line-height:1.65;padding:4px 14px;user-select:text;-webkit-user-select:text}
+.logs div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logs .ts{color:var(--t4)}.logs .lv{display:inline-block;width:42px}
+.logs .INFO{color:var(--blue)}.logs .WARN{color:var(--warn)}.logs .ERROR{color:var(--crit)}.logs .AGENT{color:var(--violet)}
+.logs .src{color:var(--t3)}
+.logs .empty{color:var(--t3)}
+
+/* ── agent (placeholder until #138) ── */
+.agent{background:var(--bg1);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;grid-row:2}
+.agent-h{height:34px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--t2)}
+.agent-h .idle{width:7px;height:7px;background:var(--t4)}
+.agent-h .m{margin-left:auto;font-family:var(--mono);letter-spacing:0;text-transform:none;color:var(--t3)}
+.chat{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.msg{font-size:12px;line-height:1.55;color:var(--t2)}
+.ask{border-top:1px solid var(--line);padding:10px 12px;display:flex;gap:8px;align-items:center}
+.ask input{flex:1;border:1px solid var(--line);background:var(--bg0);padding:7px 9px;font-size:12px}
+.ask input:disabled{color:var(--t3)}
+.ask .ctx{font-family:var(--mono);font-size:10px;color:var(--t3)}
+
+/* ── status bar ── */
+.status{grid-column:1/-1;background:var(--accent);color:#fff;display:flex;align-items:center;gap:16px;padding:0 10px;font-family:var(--mono);font-size:11px;overflow:hidden}
+.status .sp{flex:1}
+.status span{opacity:.92;white-space:nowrap}
+
+/* ── app: tables (the dashboard's .flows and .tune) ── */
+table{width:100%;border-collapse:collapse}
+.flows td,.flows th{padding:5px 12px;text-align:left;font-size:11px;border-bottom:1px solid var(--line2);white-space:nowrap}
+.flows th{color:var(--t3);font-weight:400;font-family:var(--mono);font-size:10px;position:sticky;top:0;background:var(--bg0);box-shadow:inset 0 -1px 0 var(--line2)}
+.flows td{font-family:var(--mono);color:var(--t1);max-width:240px;overflow:hidden;text-overflow:ellipsis}
+.flows tr:hover td{background:var(--hl);cursor:pointer}
+.flows tr.sel td{background:var(--bg3);color:var(--t0)}
+.flows tr.sel td:first-child{box-shadow:inset 2px 0 0 var(--blue)}
+.flows td.id{color:var(--t0)}
+.flows td .str{color:#ce9178}.flows td .num{color:#b5cea8}.flows td .lit{color:#c586c0}.flows td .obj{color:var(--t2)}.flows td .none{color:var(--t4)}
+.flows td.idx,.flows th.idx{width:1%;color:var(--t4);text-align:right;padding-right:4px}
+.tune td,.tune th{padding:7px 12px;border-bottom:1px solid var(--line2);text-align:left;font-size:12px}
+.tune th{color:var(--t3);font-weight:400;font-family:var(--mono);font-size:10.5px}
+.tune td.v{font-family:var(--mono);font-size:11.5px}
+.tune td.dim{color:var(--t2)}
+.tune td.acts{text-align:right;white-space:nowrap}
+.tune tr.cur td:first-child{box-shadow:inset 2px 0 0 var(--blue)}
+.tune.ref td{padding:5px 12px;font-size:11.5px;color:var(--t2)}
+.tune.ref td.v{color:var(--t1);white-space:nowrap;width:1%}
+.btn.sm{padding:3px 8px;font-size:11px}
+.chip{border:1px solid var(--line);padding:3px 9px;font-size:11px;color:var(--t2)}
+.chip.on{background:var(--bg3);color:var(--t0)}
+.chip:hover{color:var(--t1)}
+.toolbar .lbl{font-size:11px;color:var(--t3)}
+.toolbar .meta,.pager .meta,.qbar .meta{font-family:var(--mono);font-size:11px;color:var(--t3)}
+.in.sel{width:auto;padding:4px 6px;background:var(--bg0)}
+.toolbar .in{width:auto}
+.pad{margin:8px 12px}
+.check{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--t2)}
+.check input{appearance:none;-webkit-appearance:none;width:12px;height:12px;border:1px solid var(--t3);flex:none;margin:0}
+.check input:checked{background:var(--blue);border-color:var(--blue);box-shadow:inset 0 0 0 2px var(--bg0)}
+
+/* ── app: data browser, split like the dashboard's .net ── */
+#v-data.on{display:flex;flex-direction:column;overflow:hidden}
+.split{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 340px;min-height:0}
+.split-l{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--line)}
+.split-r{overflow:auto;min-width:0;background:var(--bg0)}
+.findbar .in{padding:4px 7px}
+.findbar #fi-v1,.findbar #fi-v2{width:140px}
+.tablewrap{flex:1;overflow:auto;min-height:0}
+.tablewrap:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.empty-state{padding:24px 14px;color:var(--t2);font-size:12px;line-height:1.6;max-width:520px}
+.empty-state b{color:var(--t0);font-weight:500;display:block;margin-bottom:2px}
+.empty-state .btnrow{margin-top:10px}
+.pager{display:flex;align-items:center;gap:6px;padding:6px 12px;border-top:1px solid var(--line2)}
+.pager .sp{flex:1}
+.pager .sel,.pager .btn{flex:none}
+.pager .lbl{font-size:11px;color:var(--t3);white-space:nowrap}
+.pager .meta{margin-left:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pane-h .h{font-family:var(--sans);letter-spacing:.12em;text-transform:uppercase}
+.pane-h #dd-id{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px;color:var(--t1)}
+.detail-body{border-bottom:1px solid var(--line)}
+.detail-body .msgline{padding:12px;color:var(--t3);font-size:11.5px;line-height:1.55}
+.detail-body .btnrow{padding:8px 12px}
+.detail-body .form{margin:10px 12px}
+.detail-body .meta{font-family:var(--mono);font-size:10.5px;color:var(--t3);padding:0 12px 8px}
+.confirm{display:flex;align-items:center;gap:6px;padding:8px 12px;border-top:1px solid var(--line2);font-size:11.5px;color:var(--t1);flex-wrap:wrap}
+.ixrow{display:flex;align-items:center;gap:8px;padding:5px 12px;border-bottom:1px solid var(--line2);font-size:11.5px}
+.ixrow .p{font-family:var(--mono);color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ixrow .pill{margin-left:auto}
+.ixrow .why{flex-basis:100%;font-size:11px;color:var(--t2);font-family:var(--mono)}
+.ixrow.none{color:var(--t3)}
+.ixadd{display:flex;gap:6px;padding:8px 12px}
+.ixadd .in{padding:4px 7px;flex:1}
+
+/* ── app: code views (the dashboard's .editor), editable via an overlay ── */
+.editor{display:grid;grid-template-columns:44px minmax(0,1fr);font-family:var(--mono);font-size:12px;line-height:1.7;border-bottom:1px solid var(--line2)}
+.gutter{color:var(--t4);text-align:right;padding:10px 10px 10px 0;user-select:none;-webkit-user-select:none;white-space:pre}
+.code{margin:0;padding:10px 12px;white-space:pre;color:var(--t1);font:inherit;min-height:0;overflow:visible;user-select:text;-webkit-user-select:text}
+.code .k{color:#c586c0}.code .l{color:#4ec9b0}.code .s{color:#ce9178}.code .n{color:#b5cea8}.code .c{color:var(--t3)}.code .p{color:#9cdcfe}
+.code .bad{color:var(--crit);text-decoration:underline}
+.editor.view-only .code{white-space:pre-wrap;word-break:break-all}
+.codewrap{position:relative;min-width:0;overflow:auto}
+.codewrap .hl{pointer-events:none}
+.codewrap .ta:focus-visible{outline:0}
+.codewrap .ta{position:absolute;inset:0;width:100%;height:100%;resize:none;color:transparent;caret-color:var(--t0);background:transparent;overflow:hidden}
+.codewrap .ta::selection{background:rgba(57,135,229,.35);color:transparent}
+.editor:focus-within{box-shadow:inset 0 0 0 1px var(--blue)}
+.editor.json{max-height:none}
+.editor.json .codewrap{min-height:180px}
+.qed .codewrap{min-height:120px}
+.qbar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line2)}
+.qbar .end{margin-left:auto}
+.qerr{margin:0;padding:8px 12px 8px 56px;font-family:var(--mono);font-size:12px;line-height:1.7;color:var(--crit);border-bottom:1px solid var(--line2);white-space:pre;overflow:auto}
+.qerr .src{color:var(--t1)}
+.qerr .msg{color:var(--t1);font-family:var(--sans);font-size:11.5px;white-space:pre-wrap}
+.json-out{margin:0;padding:10px 12px;font-family:var(--mono);font-size:11.5px;line-height:1.65;white-space:pre-wrap;word-break:break-all;color:var(--t1);user-select:text;-webkit-user-select:text}
+.json-out .k{color:#c586c0}.json-out .s{color:#ce9178}.json-out .n{color:#b5cea8}.json-out .p{color:#9cdcfe}.json-out .c{color:var(--t3)}
+.results td,.results th{padding:5px 12px;border-bottom:1px solid var(--line2);text-align:left;font-family:var(--mono);font-size:11.5px;white-space:nowrap;max-width:320px;overflow:hidden;text-overflow:ellipsis}
+.results th{color:var(--t3);font-weight:400;font-size:10.5px}
+
+/* ── app: status ── */
+.charts{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--line)}
+.chart{border-right:1px solid var(--line);padding:8px 10px 6px;min-width:0}
+.chart:last-child{border-right:0}
+.chart h4{margin:0 0 4px;font-weight:400;font-size:11px;color:var(--t2);display:flex;justify-content:space-between;gap:8px;white-space:nowrap}
+.chart h4 b{font-family:var(--mono);color:var(--t0);font-weight:500}
+.chart svg{display:block;width:100%;height:70px}
+.chart .nodata{font-family:var(--mono);font-size:10px;fill:var(--t3)}
+.logs.inline{max-height:220px;flex:none}
+.pwprompt{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line2);background:var(--bg1)}
+.pwprompt .msg{font-size:11.5px;color:var(--t1)}
+.pwprompt .in{width:220px;padding:4px 8px}
+
+@media(max-width:1300px){.home{grid-template-columns:1fr}.home>section+section{border-left:0;border-top:1px solid var(--line)}}
+@media(max-width:1100px){.app{grid-template-columns:44px 190px 1fr}.agent{display:none}}
+@media(max-width:1340px){.split{grid-template-columns:minmax(0,1fr) 280px}.findbar #fi-v1,.findbar #fi-v2{width:90px}.pager .lbl,.pager #d-first{display:none}.toolbar,.pager{gap:6px}}
+*{scrollbar-width:none}
+::-webkit-scrollbar{display:none}

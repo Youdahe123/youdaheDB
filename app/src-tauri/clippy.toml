@@ -1,0 +1,2 @@
+# The engine's clippy.toml bans direct OS calls in engine code (#71). The app
+# is not engine code: it manages a process and files on purpose.
