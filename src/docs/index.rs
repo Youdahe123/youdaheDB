@@ -3,7 +3,7 @@
 //! - definition: `\0x\0<coll>\0<gen>` → `{"path":..,"state":..,"reason":..}`
 //! - backfill cursor: `\0x\0<coll>\0<gen>\0after` → the last id indexed
 //! - entry: `\0i\0<coll>\0<gen>\0<enc(value)><id>` → `""`
-//! - generation high-water mark: `\0g\0<coll>` → the highest allocated gen
+//! - generation high-water mark: `\0xg\0<coll>` → the highest allocated gen
 //!
 //! `gen` (16 hex digits) is new for every index, so a dropped index's
 //! entries, still being cleaned up, never mix with a new index on the same
@@ -52,7 +52,7 @@ const DROP_BATCH: usize = 1_000;
 
 const DEF: &str = "\0x\0";
 const ENTRY: &str = "\0i\0";
-const GEN: &str = "\0g\0";
+const GEN: &str = "\0xg\0";
 
 /// Where an index is in its life.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -418,7 +418,7 @@ impl Engine {
             work |= matches!(def.state, IndexState::Building | IndexState::Dropping);
             all.entry(coll.to_string()).or_default().push(def);
         }
-        let scan = self.scan_range_system(Some(GEN), Some("\0g\u{1}"))?;
+        let scan = self.scan_range_system(Some(GEN), Some("\0xg\u{1}"))?;
         let rows: Vec<(String, String)> = scan.iter()?.collect::<io::Result<_>>()?;
         drop(scan);
         let mut generations = BTreeMap::new();
