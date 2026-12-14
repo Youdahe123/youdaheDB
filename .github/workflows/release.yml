@@ -163,6 +163,11 @@ jobs:
       - name: Build the server sidecar
         run: bash app/scripts/sidecar.sh ${{ matrix.target }}
 
+      - name: Test fresh desktop profile and project isolation
+        if: matrix.target != 'x86_64-apple-darwin'
+        working-directory: app/src-tauri
+        run: cargo test --release --locked --target ${{ matrix.target }} -- --include-ignored
+
       # the sidecar is built above, in this job's bash (on Windows a bare
       # `bash` from Tauri's beforeBuildCommand could be WSL's)
       - name: Build

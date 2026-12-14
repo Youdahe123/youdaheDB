@@ -73,6 +73,7 @@ pub struct Snapshot {
     pub version: Option<String>,
     pub app_dir: String,
     pub data_dir: String,
+    pub local_name: String,
     pub users_file: String,
     pub user: Option<String>,
     pub error: Option<String>,
@@ -116,6 +117,7 @@ struct Paths {
 }
 
 struct Inner {
+    local_name: String,
     phase: Phase,
     child: Option<Child>,
     pid: Option<u32>,
@@ -138,6 +140,7 @@ struct Logs {
 }
 
 struct Shared {
+    lifecycle: Mutex<()>,
     paths: Paths,
     inner: Mutex<Inner>,
     logs: Mutex<Logs>,
@@ -188,7 +191,9 @@ impl Sidecar {
         };
         Sidecar(Arc::new(Shared {
             paths,
+            lifecycle: Mutex::new(()),
             inner: Mutex::new(Inner {
+                local_name: "local".into(),
                 phase: Phase::Starting,
                 child: None,
                 pid: None,
@@ -266,7 +271,8 @@ impl Sidecar {
             addr: i.addr.map(|a| a.to_string()),
             version: i.version.clone(),
             app_dir: p.app_dir.display().to_string(),
-            data_dir: p.data_dir.display().to_string(),
+            local_name: i.local_name.clone(),
+            data_dir: self.directory(&i.local_name).display().to_string(),
             users_file: p.users_file.display().to_string(),
             user: i.credential.as_ref().map(|c| c.user.clone()),
             error: i.error.clone(),
@@ -281,6 +287,10 @@ impl Sidecar {
 
     /// Starts the server unless it's already up. Errors land in the state.
     pub fn start(&self) {
+        let _guard = lock(&self.0.lifecycle);
+        self.start_locked();
+    }
+    fn start_locked(&self) {
         {
             let mut i = lock(&self.0.inner);
             if i.child.is_some() {
@@ -318,7 +328,7 @@ impl Sidecar {
 
         let mut child = command(&p.server_bin)
             .arg("--dir")
-            .arg(&p.data_dir)
+            .arg(self.directory(&lock(&self.0.inner).local_name))
             .args(["--listen", "127.0.0.1:0"])
             .arg("--users-file")
             .arg(&p.users_file)
@@ -472,6 +482,10 @@ impl Sidecar {
     /// it's still there after [`STOP_GRACE`]. Every write the server
     /// acknowledged is already fsynced in its WAL, so either way is safe.
     pub fn stop(&self) {
+        let _guard = lock(&self.0.lifecycle);
+        self.stop_locked();
+    }
+    fn stop_locked(&self) {
         let child = {
             let mut i = lock(&self.0.inner);
             if i.child.is_some() {
@@ -513,13 +527,74 @@ impl Sidecar {
             }
             Ok(n)
         }
-        let dir = &self.0.paths.data_dir;
+        let dir = &self.directory(&lock(&self.0.inner).local_name);
         walk(dir).map_err(|e| format!("{}: {e}", dir.display()))
     }
 
     pub fn restart(&self) {
-        self.stop();
-        self.start();
+        let _guard = lock(&self.0.lifecycle);
+        self.stop_locked();
+        self.start_locked();
+    }
+
+    fn directory(&self, name: &str) -> PathBuf {
+        let paths = &self.0.paths;
+        if name == "local" {
+            paths.data_dir.clone()
+        } else {
+            paths.app_dir.join("databases").join(name)
+        }
+    }
+
+    pub fn databases(&self) -> Result<Vec<String>, String> {
+        let root = self.0.paths.app_dir.join("databases");
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let mut names = vec![];
+        for item in fs::read_dir(root).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            if item.file_type().map_err(|e| e.to_string())?.is_dir() {
+                if let Ok(name) = item.file_name().into_string() {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort();
+        names.insert(0, "local".into());
+        Ok(names)
+    }
+
+    pub fn switch_database(&self, name: String, create: bool) -> Result<(), String> {
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return Err("Use 1–64 letters, numbers, underscores or hyphens.".into());
+        }
+        let _guard = lock(&self.0.lifecycle);
+        let names = self.databases()?;
+        if create {
+            if names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                return Err("That database already exists.".into());
+            }
+            fs::create_dir(self.directory(&name)).map_err(|e| e.to_string())?;
+        } else if !names.contains(&name) {
+            return Err("Unknown local database.".into());
+        }
+        self.stop_locked();
+        {
+            let mut i = lock(&self.0.inner);
+            i.local_name = name;
+            i.target = Target::Local;
+            i.health = Health::default();
+        }
+        self.start_locked();
+        let i = lock(&self.0.inner);
+        if let Some(e) = &i.error {
+            return Err(e.clone());
+        }
+        Ok(())
     }
 
     /// Tries `addr` (host:port, port 7878 if left out) and, if it answers a
@@ -814,5 +889,12 @@ mod os {
         let _ = child.kill();
         let _ = child.wait();
         "terminated"
+    }
+}
+
+#[cfg(test)]
+impl Sidecar {
+    pub fn test_binary(&mut self, path: PathBuf) {
+        Arc::get_mut(&mut self.0).unwrap().paths.server_bin = path;
     }
 }

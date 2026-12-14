@@ -1,5 +1,4 @@
-// The query editor's language: the read commands of youdahedb-cli, one per
-// line, so what works here works in the terminal too. Parsing happens here so
+// The editor supports CLI reads and desktop graph traversals, one per line. Parsing happens here so
 // an error can point at the column it's about; the server still checks
 // everything and its errors are shown verbatim.
 (function () {
@@ -90,6 +89,14 @@
     function extra(n) { return rest.length > n ? fail('unexpected word', rest[n], line) : null; }
     var e;
     switch (cmd) {
+      case 'traverse':
+        if ((e = coll(0))) return e;
+        if (!rest[1] || !text(rest[1])) return fail('expected a starting node', rest[1], line);
+        if (!rest[2] || !/^(?:[1-9]|1[0-6])$/.test(rest[2].s)) return fail('depth must be 1 to 16', rest[2], line);
+        var direction = rest[3] ? rest[3].s : 'out';
+        if (!/^(out|in|both)$/.test(direction)) return fail('expected out, in or both', rest[3], line);
+        return extra(5) || { op: 'traverse', graph: rest[0].s, start: text(rest[1]), depth: +rest[2].s,
+          direction: direction, label: rest[4] ? text(rest[4]) : null, limit: limit };
       case 'collections':
         return extra(0) || { op: 'collections' };
       case '@indexes':
@@ -144,12 +151,12 @@
         if ((e = extra(2))) return e;
         return { op: 'scan', start: rest[0] ? text(rest[0]) : null, end: rest[1] ? text(rest[1]) : null, limit: limit };
       default:
-        return fail('unknown command: try find, doc get, doc list, get, scan, collections or index list', w0, line);
+        return fail('unknown command: try traverse, find, doc get, doc list, get, scan, collections or index list', w0, line);
     }
   }
 
   // Colours a line by the role of each word.
-  var KW = /^(doc|index|find|get|list|scan|collections|after|--limit)$/i;
+  var KW = /^(traverse|both|out|in|doc|index|find|get|list|scan|collections|after|--limit)$/i;
   function highlightLine(line) {
     var esc = window.YJ.esc;
     var ws = words(line);

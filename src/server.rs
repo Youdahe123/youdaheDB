@@ -38,6 +38,21 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 /// How long a failed login waits before it is answered (#117).
 pub const AUTH_FAILURE_DELAY: Duration = Duration::from_secs(1);
 
+/// The most edge rows (and filter reads) one GRAPH_TRAVERSE may visit; a
+/// request asking for more, or for 0, gets this.
+pub const TRAVERSE_MAX_VISITS: u32 = 100_000;
+/// The most paths one GRAPH_TRAVERSE may return.
+pub const TRAVERSE_MAX_RESULTS: u32 = 1_000;
+/// The longest one GRAPH_TRAVERSE may run, in milliseconds: well under a
+/// client's 10 s read timeout, so a retried traversal can't run twice for
+/// long.
+pub const TRAVERSE_TIMEOUT_MS: u32 = 3_000;
+/// The most bytes of ids and labels one GRAPH_TRAVERSE may return. The
+/// wire adds a few bytes per node and step, so a walk at every cap can
+/// still pass one response frame by a little: those last paths are cut
+/// and the answer says "size".
+pub const TRAVERSE_MAX_RESULT_BYTES: u32 = 4 << 20;
+
 /// Server settings. [`ServerConfig::default`] listens on 127.0.0.1:7878.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -1210,6 +1225,67 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
                 Err(e) => (graph_error(e), None),
             };
         }
+        Request::GraphTraverse {
+            graph,
+            start,
+            hops,
+            mode,
+            filter,
+            max_visits,
+            max_results,
+            timeout_ms,
+            max_result_bytes,
+        } => {
+            // the answer is at most one response frame, charged twice
+            let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
+                return (busy(), None);
+            };
+            let clamp = |asked: u32, cap: u32| if asked == 0 { cap } else { asked.min(cap) };
+            let max_visits = clamp(max_visits, TRAVERSE_MAX_VISITS);
+            let max_results = clamp(max_results, TRAVERSE_MAX_RESULTS);
+            let timeout_ms = clamp(timeout_ms, TRAVERSE_TIMEOUT_MS);
+            let max_result_bytes = clamp(max_result_bytes, TRAVERSE_MAX_RESULT_BYTES);
+            let filter = match filter {
+                None => None,
+                Some((field, equals)) => {
+                    match crate::json::parse(&equals, crate::json::Limits::default()) {
+                        Ok(v) => Some(crate::graph::traverse::PropFilter { field, equals: v }),
+                        Err(e) => {
+                            return (
+                                graph_error(crate::graph::GraphError::Invalid(format!(
+                                    "filter value: {e}"
+                                ))),
+                                None,
+                            )
+                        }
+                    }
+                }
+            };
+            let t = crate::graph::traverse::Traversal {
+                start,
+                hops,
+                mode,
+                filter,
+                limits: crate::graph::traverse::Limits {
+                    max_visits: max_visits as usize,
+                    max_results: max_results as usize,
+                    timeout: Duration::from_millis(timeout_ms as u64),
+                    max_result_bytes: max_result_bytes as usize,
+                },
+            };
+            return match db.graph_traverse(&graph, &t) {
+                Ok(done) => {
+                    let (reply, bytes) = traversal_reply(
+                        done,
+                        [max_visits, max_results, timeout_ms, max_result_bytes],
+                        MAX_RESPONSE_FRAME as usize - wire::HEADER_LEN,
+                    );
+                    reserved.shrink_to(2 * (bytes + 64));
+                    (Response::Traversal(reply), Some(reserved))
+                }
+                Err(e) => (graph_error(e), None),
+            };
+        }
         Request::Scan { start, end, limit } => {
             // while collecting: the page and the one row read past it
             let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
@@ -1231,6 +1307,52 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
         }
     };
     (response, None)
+}
+
+// A traversal's answer and its body's size. Paths are kept in order while
+// the body stays within `max` bytes; the rest are left out, and the answer
+// says truncated, for "size".
+fn traversal_reply(
+    t: crate::graph::traverse::Traversed,
+    [max_visits, max_results, timeout_ms, max_result_bytes]: [u32; 4],
+    max: usize,
+) -> (wire::TraverseReply, usize) {
+    use crate::graph::traverse::Stop;
+    use wire::TraverseStop;
+    let mut bytes = wire::TRAVERSAL_FIXED + t.hops.len() * wire::TRAVERSAL_HOP;
+    let mut paths = Vec::with_capacity(t.paths.len());
+    let mut cut = false;
+    for p in t.paths {
+        let len = wire::traversal_path_len(&p);
+        if bytes + len > max {
+            cut = true;
+            break;
+        }
+        bytes += len;
+        paths.push(p);
+    }
+    let reason = if cut {
+        Some(TraverseStop::Size)
+    } else {
+        t.reason.map(|r| match r {
+            Stop::Visits => TraverseStop::Visits,
+            Stop::Results => TraverseStop::Results,
+            Stop::Timeout => TraverseStop::Timeout,
+        })
+    };
+    let reply = wire::TraverseReply {
+        paths,
+        hops: t.hops,
+        visits: t.visits as u64,
+        truncated: t.truncated || cut,
+        reason,
+        stopped_at: t.stopped_at.map(|d| d as u32),
+        max_visits,
+        max_results,
+        timeout_ms,
+        max_result_bytes,
+    };
+    (reply, bytes)
 }
 
 // One page and its size in bytes, collected under the read lock, which is

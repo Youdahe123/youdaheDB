@@ -45,16 +45,17 @@ and `intro-seen`.
 ## Screens
 
 Every value comes from the server, through the engine's own client
-(`src-tauri/src/db.rs`) over one logged-in connection; the window calls it
+(`src-tauri/src/db.rs`) over authenticated connections; the window calls it
 with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
 
-- **Projects** (⌘1). A project is one server: **Local**, the bundled one,
-  plus servers you add by address. They're saved in `projects.json` in the
+- **Projects** (⌘1). Use **Create local project** to open a new database under
+  `databases/NAME` in the app-data directory. The original **local** database
+  stays in `data/` and opens by default. Remote projects are optional. They are saved in `projects.json` in the
   app-data folder (mode 0600); a password only if you tick the box, otherwise
-  the app asks when you open the project. One database per server for now.
+  the app asks when you open the project.
 - **Data** (⌘2). Collections in the explorer; documents in a table, a page
   at a time with the DOC_SCAN cursor (50 to 1000 rows a page, never the
-  whole collection), so 100k+ documents page as fast as 10. View, edit
+  whole collection). View, edit
   (replace), patch (RFC 7396), delete, insert; a new collection is made by
   inserting its first document. **Find by index** pages FIND results;
   indexes are created, watched while they build, and dropped in the right
@@ -62,11 +63,17 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   never round-tripped through `JSON.parse`, so `1.0` and big numbers stay
   as stored. Keys: ↑ ↓ select, Enter edit, ⌫ delete, ← → page, `n` new,
   `/` find, `r` reload, ⌘S save, Esc cancel.
-- **Query** (⌘3). The CLI's read commands, one per line; ⌘↵ runs the line
+- **Query** (⌘3). Read commands, one per line; ⌘↵ runs the line
   at the cursor: `find COLL PATH OP VALUE [OP VALUE]`, `doc get`,
   `doc list`, `get`, `scan`, `collections`, `index list`, `--limit N`.
+  To try graphs, expand **Graph data** in Query. Save nodes `ada` and `bob`
+  in graph `friends`, then save an edge from `ada` with label `knows` to `bob`.
+  Run `traverse friends ada 2 out knows`. Depth is 1–16. Direction can be
+  `out` (default), `in` or `both`. Omit the label to follow any edge.
+  **Cancel** interrupts the editor connection and discards late results.
+  Work already dispatched may finish on the server.
   Results as a table or JSON, Load more for the next page, a history in the
-  explorer. Parse errors point at the column. Writes, unindexed filters,
+  explorer. Parse errors point at the column. Query text writes, unindexed filters,
   sorting and counts aren't supported yet, and the screen says so.
 - **Status** (⌘4). State, version, address, port, pid, uptime, data folder
   and its size on disk, login, ping and protocol version, recent warnings and
@@ -175,14 +182,13 @@ built first: Tauri's build script checks that it exists.
 ```sh
 cd app/src-tauri
 cargo tauri build                    # this OS's installers
-cargo tauri build --bundles dmg      # or msi, appimage
+cargo tauri build --bundles dmg      # or appimage
 ```
 
 Output lands in `app/src-tauri/target/release/bundle/`. Builds are unsigned:
-macOS asks you to right-click and Open the first time, Windows SmartScreen
-asks you to choose "Run anyway".
+See the [download guide](https://youdahedb.dev/download.html) for macOS installation. Windows support is deferred to #146.
 
-CI builds `.dmg` (Apple silicon and Intel), `.msi` and `.AppImage` on every
+CI builds `.dmg` (Apple silicon and Intel), and `.AppImage` on every
 `v*` tag and attaches them to the release, next to the server binaries (the
 `app` job in `.github/workflows/release.yml`).
 
@@ -211,3 +217,17 @@ python3 app/scripts/icon.py --ico app/src-tauri/icons/icon.ico \
 
 `ui/fonts/` holds Geist and Geist Mono (latin, variable weight) under the SIL
 Open Font License; see `ui/fonts/OFL.txt`.
+
+
+## Release checks
+
+Run these from the repository root with loopback access. The desktop test uses a fresh temporary profile and leaves existing projects alone.
+
+```sh
+bash app/scripts/sidecar.sh
+cargo test --release --locked --manifest-path app/src-tauri/Cargo.toml -- --include-ignored
+cargo test --release --locked --test traverse_wire -- --include-ignored --nocapture
+node --test app/scripts/query.test.cjs
+```
+
+The paging test inserts 100,000 documents, checks every ID across 100-row pages and verifies 10,000 indexed matches. The desktop test covers project isolation, invalid edits, persistence, traversal and interruption of an editor connection.

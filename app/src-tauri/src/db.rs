@@ -18,6 +18,8 @@ const MAX_PAGE: u32 = 1000;
 #[derive(Clone)]
 pub struct Db {
     sidecar: Sidecar,
+    pending: Arc<Mutex<std::collections::HashMap<u32, Option<Interrupt>>>>,
+    query: Option<u32>,
     conn: Arc<Mutex<Option<(String, Client)>>>,
 }
 
@@ -143,6 +145,8 @@ impl Db {
     pub fn new(sidecar: Sidecar) -> Db {
         Db {
             sidecar,
+            pending: Default::default(),
+            query: None,
             conn: Arc::new(Mutex::new(None)),
         }
     }
@@ -162,7 +166,7 @@ impl Db {
             *guard = None;
             let mut opts = Options::new()
                 .retry(Retry {
-                    attempts: 2,
+                    attempts: if self.query.is_some() { 1 } else { 2 },
                     base: Duration::from_millis(100),
                     max: Duration::from_millis(300),
                 })
@@ -176,6 +180,16 @@ impl Db {
             *guard = Some((ep.key, c));
         }
         let (_, c) = guard.as_mut().expect("connected above");
+        if let Some(id) = self.query {
+            let interrupt = c
+                .interrupt_handle()
+                .map_err(|e| DbError::new(e.to_string()))?;
+            let mut pending = self.pending.lock().unwrap();
+            let slot = pending
+                .get_mut(&id)
+                .ok_or_else(|| DbError::new("Query cancelled"))?;
+            *slot = Some(Box::new(interrupt));
+        }
         f(c).map_err(DbError::from)
     }
 
@@ -265,4 +279,228 @@ impl Db {
 fn prefix(addr: &str, mut e: DbError) -> DbError {
     e.message = format!("{addr}: {}", e.message);
     e
+}
+
+type Interrupt = Box<dyn FnOnce() + Send>;
+
+#[derive(Deserialize)]
+pub struct Walk {
+    graph: String,
+    start: String,
+    depth: usize,
+    direction: String,
+    label: Option<String>,
+    limit: usize,
+}
+
+#[derive(Serialize)]
+pub struct Paths {
+    rows: Vec<(String, String)>,
+    visits: u64,
+    stopped: Option<String>,
+}
+
+impl Db {
+    // Editor reads have a dedicated socket. Interrupting one must never
+    // close a concurrent insert or drop the browser's session.
+    pub fn begin(&self, id: u32) -> Db {
+        self.pending.lock().unwrap().insert(id, None);
+        let mut db = self.clone();
+        db.query = Some(id);
+        db.conn = Default::default();
+        db
+    }
+
+    pub fn finish(&self, id: u32, cancel: bool) {
+        let interrupt = self.pending.lock().unwrap().remove(&id).flatten();
+        if cancel {
+            if let Some(f) = interrupt {
+                f();
+            }
+        }
+    }
+
+    pub fn graph_save(
+        &self,
+        graph: String,
+        node: String,
+        edge: Option<(String, String)>,
+        props: String,
+    ) -> DbResult<()> {
+        self.with(|c| match edge {
+            Some((label, dst)) => c.add_edge(&graph, &node, &label, &dst, &props),
+            None => c.add_node(&graph, &node, &props),
+        })
+    }
+
+    pub fn walk(&self, w: Walk) -> DbResult<Paths> {
+        use youdaheDB::graph::{
+            traverse::{Hop, Limits, Mode, Traversal, Way, MAX_HOPS},
+            Dir,
+        };
+        if !(1..=MAX_HOPS).contains(&w.depth) {
+            return Err(DbError::new("Invalid depth"));
+        }
+        let way = match w.direction.as_str() {
+            "in" => Way::In,
+            "out" => Way::Out,
+            "both" => Way::Both,
+            _ => return Err(DbError::new("Invalid direction")),
+        };
+        let t = Traversal {
+            start: w.start,
+            hops: (0..w.depth)
+                .map(|_| Hop {
+                    way,
+                    label: w.label.clone(),
+                })
+                .collect(),
+            mode: Mode::Bfs,
+            filter: None,
+            limits: Limits {
+                max_results: w.limit.clamp(1, 1000),
+                ..Default::default()
+            },
+        };
+        let result = self.with(|c| c.traverse(&w.graph, &t))?;
+        let rows = result
+            .paths
+            .into_iter()
+            .map(|p| {
+                let mut path = p.nodes.first().cloned().unwrap_or_default();
+                for (step, node) in p.steps.iter().zip(p.nodes.iter().skip(1)) {
+                    path += &match step.dir {
+                        Dir::Out => format!(" —{}→ {node}", step.label),
+                        Dir::In => format!(" ←{}— {node}", step.label),
+                    };
+                }
+                (p.end().to_owned(), path)
+            })
+            .collect();
+        Ok(Paths {
+            rows,
+            visits: result.visits,
+            stopped: result.reason.map(|r| format!("{r:?}")),
+        })
+    }
+}
+
+#[cfg(test)]
+mod acceptance {
+    use super::*;
+    use std::{fs, thread};
+
+    fn ready(s: &Sidecar) {
+        let start = Instant::now();
+        while s.endpoint().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "startup failed: {:?}",
+                s.snapshot().error
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the bundled server and loopback access"]
+    fn fresh_desktop() {
+        let root = std::env::temp_dir().join(format!("ydb-desktop-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let mut s = Sidecar::new(root.clone());
+        s.test_binary(
+            std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("youdahedb-server"),
+        );
+        struct Stop(Sidecar);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.stop();
+            }
+        }
+        let guard = Stop(s.clone());
+        s.start();
+        ready(&s);
+        let db = Db::new(s.clone());
+        assert!(db.collections().unwrap().is_empty());
+        assert!(s.switch_database("../bad".into(), true).is_err());
+        s.switch_database("demo".into(), true).unwrap();
+        ready(&s);
+        assert!(s.switch_database("demo".into(), true).is_err());
+        db.insert("people", "ada", r#"{"age":25}"#).unwrap();
+        assert!(db.replace("people", "ada", "{").is_err());
+        db.create_index("people", "age").unwrap();
+        let start = Instant::now();
+        loop {
+            match db.find("people", "age", Cond::Eq { value: "25".into() }, None, 100) {
+                Err(e)
+                    if e.code == Some("INDEX_BUILDING")
+                        && start.elapsed() < Duration::from_secs(5) =>
+                {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                r => {
+                    assert_eq!(r.unwrap().rows[0].0, "ada");
+                    break;
+                }
+            }
+        }
+        for id in ["ada", "bob", "cy"] {
+            db.graph_save("friends".into(), id.into(), None, "{}".into())
+                .unwrap();
+        }
+        for (src, dst) in [("ada", "bob"), ("bob", "cy")] {
+            db.graph_save(
+                "friends".into(),
+                src.into(),
+                Some(("knows".into(), dst.into())),
+                "{}".into(),
+            )
+            .unwrap();
+        }
+        let q = db.begin(1);
+        let r = q
+            .walk(Walk {
+                graph: "friends".into(),
+                start: "ada".into(),
+                depth: 2,
+                direction: "out".into(),
+                label: None,
+                limit: 100,
+            })
+            .unwrap();
+        assert_eq!(r.rows[1].0, "cy");
+        db.finish(1, false);
+        let q = db.begin(2);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            q.with(|c| {
+                tx.send(()).unwrap();
+                wait.recv().unwrap();
+                c.collections()
+            })
+        });
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        db.finish(2, true);
+        resume.send(()).unwrap();
+        assert!(worker.join().unwrap().is_err());
+        assert_eq!(db.collections().unwrap(), vec!["people"]);
+        s.switch_database("local".into(), false).unwrap();
+        ready(&s);
+        assert!(db.collections().unwrap().is_empty());
+        s.switch_database("demo".into(), false).unwrap();
+        ready(&s);
+        assert_eq!(
+            db.get_doc("people", "ada").unwrap().value.unwrap(),
+            r#"{"age":25}"#
+        );
+        drop(guard);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

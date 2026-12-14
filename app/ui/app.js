@@ -156,7 +156,7 @@
   function projName() {
     var s = S.snap;
     if (!s) return 'local';
-    if (s.target.kind === 'local') return 'local';
+    if (s.target.kind === 'local') return s.local_name;
     var p = S.projects.find(function (p) { return p.addr === s.target.addr && p.user === (s.target.user || ''); });
     return p ? p.name : s.target.addr;
   }
@@ -185,13 +185,22 @@
     var reach = s.health.reachable;
 
     // the server this window talks to: did it change, or come and go?
-    var key = s.target.kind + ' ' + (s.target.addr || '') + ' ' + (s.target.user || '');
+    var key = s.local_name + ' ' + s.target.kind + ' ' + (s.target.addr || '') + ' ' + (s.target.user || '');
     var ready = local ? s.phase === 'running' && !!s.addr : true;
     if (local && ready && !reach && s.health.error) ready = false;
     if (!local && !reach && s.health.error) ready = false;
     if (key !== S.key) {
       S.key = key;
       S.ready = ready;
+      if (active) cancelQuery();
+      $('graph-form').reset();
+      $('graph-form').oninput();
+      $('g-info').textContent = 'Save both nodes first. Fill in a label and destination to save an edge. Saving replaces existing properties.';
+      if (Q) {
+        Q.rows = []; Q.next = null;
+        $('q-out').textContent = $('q-meta').textContent = '';
+        $('q-rbar').hidden = $('q-err').hidden = true;
+      }
       resetData();
       if (ready) loadColls();
     } else if (ready !== S.ready) {
@@ -445,7 +454,7 @@
       var st = stateOf(p);
       var it = h('button', 'it' + (current(p) ? ' sel' : ''));
       it.type = 'button';
-      it.append(h('span', 'dot ' + st[2]), h('span', 'nm', p ? p.name : 'Local'), h('span', 'r', st[1]));
+      it.append(h('span', 'dot ' + st[2]), h('span', 'nm', p ? p.name : (S.snap ? S.snap.local_name : 'Local')), h('span', 'r', st[1]));
       it.title = p ? p.addr + (p.user ? ' as ' + p.user : '') : 'The server bundled with this app';
       it.onclick = function () { openProject(p); };
       tree.append(it);
@@ -464,7 +473,7 @@
       var tr = h('tr', current(p) ? 'cur' : '');
       var s = S.snap;
       tr.append(
-        h('td', null, p ? p.name : 'Local'),
+        h('td', null, p ? p.name : (S.snap ? S.snap.local_name : 'Local')),
         h('td', 'v', p ? p.addr : (s && s.addr ? s.addr + ' · bundled' : 'bundled server')),
         h('td', 'v dim', p ? (p.user ? p.user + (p.saved_password ? ' · password saved' : '') : 'no login') : (s && s.user ? s.user : '—')));
       var stc = h('td'); var pl = h('span'); pill(pl, st[0], current(p) ? 'current · ' + st[1] : st[1]); stc.append(pl);
@@ -491,9 +500,38 @@
     });
     $('proj-n').textContent = all.length + (all.length === 1 ? ' project' : ' projects');
   }
+  function loadLocal(selected) {
+    return call('local_databases').then(function (names) {
+      var select = $('local-select');
+      select.textContent = '';
+      names.forEach(function (name) { select.append(new Option(name, name)); });
+      select.value = selected || 'local';
+    });
+  }
+  function localError(e) {
+    $('proj-err').textContent = errText(e);
+    $('proj-err').hidden = false;
+  }
+  if (invoke) loadLocal().catch(localError);
+  function switchLocal(create) {
+    var name = create ? $('local-name').value.trim() : $('local-select').value;
+    var controls = Array.from($('local-form').elements);
+    controls.forEach(function (el) { el.disabled = true; });
+    $('proj-err').hidden = true;
+    call('switch_database', { name: name, create: create }).then(function () {
+      $('local-name').value = '';
+      return Promise.all([call("status").then(render), loadLocal(name)]);
+    }).catch(localError).finally(function () {
+      controls.forEach(function (el) { el.disabled = false; });
+    });
+  }
+  $('local-form').onsubmit = function (e) { e.preventDefault(); switchLocal(true); };
+  $('local-open').onclick = function () { switchLocal(false); };
+
   var pwFor = null;
   function openProject(p) {
     $('proj-err').hidden = true;
+    if (!p && current(p)) { setView('data'); return; }
     if (!p) { call('use_local'); $('pw-form').hidden = true; return; }
     if (current(p)) { setView('data'); return; }
     call('project_open', { id: p.id, password: null }).then(function () {
@@ -558,19 +596,23 @@
   /* ── collections ── */
   function resetData() {
     seq++;
+    S.loading = false;
     S.colls = null; S.collErr = null; S.coll = null; S.page = null; S.pageErr = null;
     S.indexes = null; S.ixErr = null; S.sel = -1; S.detail = { mode: 'none' }; S.mode = 'all'; S.find = null;
     S.cursors = [null]; S.bases = [0]; S.pageNo = 0;
     drawColls(); drawData(); drawIndexes(); drawDetail(); drawTabs();
   }
   function loadColls() {
+    var project = S.key;
     return call('db_collections').then(function (list) {
+      if (project !== S.key) return;
       S.colls = list; S.collErr = null;
       if (S.coll && list.indexOf(S.coll) < 0) list = S.colls = list.concat([S.coll]).sort();
       drawColls();
       if (!S.coll && list.length && S.view === 'data') openColl(list[0]);
       else drawData();
     }).catch(function (e) {
+      if (project !== S.key) return;
       S.collErr = errText(e);
       drawColls(); drawData();
     });
@@ -854,17 +896,17 @@
   var ixTimer = null;
   function loadIndexes() {
     clearTimeout(ixTimer);
-    var coll = S.coll;
+    var coll = S.coll, project = S.key;
     if (!coll || !S.ready) { drawIndexes(); return; }
     call('db_indexes', { coll: coll }).then(function (list) {
-      if (coll !== S.coll) return;
+      if (project !== S.key || coll !== S.coll) return;
       S.indexes = list; S.ixErr = null;
     }).catch(function (e) {
-      if (coll !== S.coll) return;
+      if (project !== S.key || coll !== S.coll) return;
       // a collection with no documents yet has no indexes to list
       S.indexes = null; S.ixErr = errText(e);
     }).then(function () {
-      if (coll !== S.coll) return;
+      if (project !== S.key || coll !== S.coll) return;
       drawIndexes();
       if (S.mode === 'find') drawFindPaths();
       // building and dropping indexes change on their own: watch them
@@ -1158,7 +1200,39 @@
     var mark = ' '.repeat(from) + '^'.repeat(Math.max(1, to - from));
     el.append(h('span', null, 'line ' + no + ', col ' + (from + 1) + '\n'), src, document.createTextNode(mark + ' '), h('span', 'msg', msg));
   }
+  function edgeMode() { return !!($('g-label').value || $('g-dst').value); }
+  $('graph-form').oninput = function () {
+    $('g-label').required = $('g-dst').required = edgeMode();
+    $('g-save').textContent = edgeMode() ? 'Save edge' : 'Save node';
+  };
+  $('graph-form').onsubmit = function (e) {
+    e.preventDefault();
+    var project = S.key, info = $('g-info'), graph = $('g-name').value, node = $('g-node').value;
+    var edge = edgeMode() ? [$('g-label').value, $('g-dst').value] : null;
+    if (!S.ready) { info.textContent = 'Connect to a database first.'; return; }
+    $('g-save').disabled = true;
+    call('graph_save', { graph: graph, node: node, edge: edge, props: $('g-props').value }).then(function () {
+      if (project !== S.key) return;
+      info.textContent = (edge ? 'Edge' : 'Node') + ' saved. Try traverse ' + graph + ' ' + JSON.stringify(node) + ' 2 both';
+    }).catch(function (e) { if (project === S.key) info.textContent = errText(e); })
+      .finally(function () { $('g-save').disabled = false; });
+  };
+
+  var active = 0, nextQuery = 0;
+  function idle() {
+    active = 0;
+    $('q-run').disabled = $('q-more').disabled = false;
+    $('q-cancel').hidden = true;
+  }
+  function cancelQuery() {
+    if (!active) return;
+    call('cancel_query', { queryId: active }).catch(function (e) { console.error(e); });
+    idle();
+    $('q-meta').textContent = 'Cancelled';
+  }
+  $('q-cancel').onclick = cancelQuery;
   function runQuery(more) {
+    if (active) return;
     if (!more) {
       var cur = currentLine();
       var line = cur.text;
@@ -1167,23 +1241,32 @@
       if (cmd.empty) { $('q-meta').textContent = 'nothing to run on this line'; return; }
       if (cmd.error) { qerror(line, cur.no, cmd.error, cmd.from, cmd.to); $('q-meta').textContent = ''; return; }
       if (!S.ready) { qerror(line, cur.no, 'not connected to a server', 0, line.trim().length); return; }
-      Q = { cmd: cmd, rows: [], next: null, as: Q.as, ms: 0, line: line.trim(), pages: 0 };
+      Q = { cmd: cmd, rows: [], next: null, as: Q.as, ms: 0, line: line.trim(), lineNo: cur.no, pages: 0 };
       addHistory(Q.line);
     }
     var c = Q.cmd, after = Q.next, p;
+    var id = active = ++nextQuery;
+    function read(command, args) { return call(command, Object.assign({ queryId: id }, args)); }
+    $('q-cancel').hidden = false;
+    if (!more) { $('q-out').textContent = ''; $('q-rbar').hidden = true; }
     switch (c.op) {
-      case 'collections': p = call('db_collections').then(function (l) { return { rows: l.map(function (n) { return [n]; }), kind: 'names' }; }); break;
-      case 'indexes': p = call('db_indexes', { coll: c.coll }).then(function (l) { return { rows: l.map(function (x) { return [x.path, x.state]; }), kind: 'indexes' }; }); break;
-      case 'docget': p = call('db_get', { coll: c.coll, id: c.id }).then(function (r) { return { rows: r.value == null ? [] : [[c.id, r.value]], kind: 'docs', ms: r.ms }; }); break;
-      case 'doclist': p = call('db_docs', { coll: c.coll, after: after != null ? after : c.after, limit: c.limit }).then(function (r) { return { rows: r.rows, next: r.next, kind: 'docs', ms: r.ms }; }); break;
-      case 'find': p = call('db_find', { coll: c.coll, path: c.path, cond: c.cond, after: after, limit: c.limit }).then(function (r) { return { rows: r.rows, next: r.next, kind: 'docs', ms: r.ms }; }); break;
-      case 'get': p = call('kv_get', { key: c.key }).then(function (r) { return { rows: r.value == null ? [] : [[c.key, r.value]], kind: 'kv', ms: r.ms }; }); break;
-      case 'scan': p = call('kv_scan', { start: after != null ? after : c.start, end: c.end, limit: c.limit }).then(function (r) { return { rows: r.rows, next: r.next, kind: 'kv', ms: r.ms }; }); break;
+      case 'traverse': p = read('graph_walk', { walk: c }).then(function (r) {
+        return { rows: r.rows, kind: 'paths', stats: ' · ' + num(r.visits) + ' visits' + (r.stopped ? ' · truncated (' + r.stopped + ')' : '') };
+      }); break;
+      case 'collections': p = read('db_collections').then(function (l) { return { rows: l.map(function (n) { return [n]; }), kind: 'names' }; }); break;
+      case 'indexes': p = read('db_indexes', { coll: c.coll }).then(function (l) { return { rows: l.map(function (x) { return [x.path, x.state]; }), kind: 'indexes' }; }); break;
+      case 'docget': p = read('db_get', { coll: c.coll, id: c.id }).then(function (r) { return { rows: r.value == null ? [] : [[c.id, r.value]], kind: 'docs', ms: r.ms }; }); break;
+      case 'doclist': p = read('db_docs', { coll: c.coll, after: after != null ? after : c.after, limit: c.limit }).then(function (r) { return { rows: r.rows, next: r.next, kind: 'docs', ms: r.ms }; }); break;
+      case 'find': p = read('db_find', { coll: c.coll, path: c.path, cond: c.cond, after: after, limit: c.limit }).then(function (r) { return { rows: r.rows, next: r.next, kind: 'docs', ms: r.ms }; }); break;
+      case 'get': p = read('kv_get', { key: c.key }).then(function (r) { return { rows: r.value == null ? [] : [[c.key, r.value]], kind: 'kv', ms: r.ms }; }); break;
+      case 'scan': p = read('kv_scan', { start: after != null ? after : c.start, end: c.end, limit: c.limit }).then(function (r) { return { rows: r.rows, next: r.next, kind: 'kv', ms: r.ms }; }); break;
     }
     var t0 = performance.now();
     $('q-run').disabled = true; $('q-more').disabled = true;
     $('q-meta').textContent = 'running…';
     p.then(function (r) {
+      if (id !== active) return;
+      Q.stats = r.stats || "";
       Q.kind = r.kind;
       Q.rows = Q.rows.concat(r.rows);
       Q.next = r.next || null;
@@ -1191,10 +1274,10 @@
       Q.pages++;
       drawResults();
     }).catch(function (e) {
-      var cur = currentLine();
-      qerror(Q.line, cur.no, 'the server said ' + errText(e), 0, Q.line.length);
+      if (id !== active) return;
+      qerror(Q.line, Q.lineNo, 'the server said ' + errText(e), 0, Q.line.length);
       $('q-meta').textContent = '';
-    }).then(function () { $('q-run').disabled = false; $('q-more').disabled = false; });
+    }).finally(function () { if (id === active) idle(); });
   }
   function drawResults() {
     $('q-rbar').hidden = false;
@@ -1203,13 +1286,14 @@
     $('q-as-json').classList.toggle('on', Q.as === 'json');
     $('q-as-table').setAttribute('aria-pressed', Q.as === 'table');
     $('q-as-json').setAttribute('aria-pressed', Q.as === 'json');
-    $('q-meta').textContent = num(Q.rows.length) + (Q.rows.length === 1 ? ' row' : ' rows') + (Q.next ? ' · more available' : '') + ' · ' + ms(Q.ms) + (Q.pages > 1 ? ' over ' + Q.pages + ' pages' : '');
+    $('q-meta').textContent = num(Q.rows.length) + (Q.rows.length === 1 ? ' row' : ' rows') + (Q.next ? ' · more available' : '') + ' · ' + ms(Q.ms) + (Q.pages > 1 ? ' over ' + Q.pages + ' pages' : '') + Q.stats;
     var out = $('q-out');
     out.textContent = '';
     if (!Q.rows.length) { out.append(h('div', 'empty-state', Q.kind === 'docs' || Q.kind === 'kv' ? 'No rows match.' : 'Nothing here yet.')); return; }
     if (Q.as === 'json') {
       var pre = h('pre', 'json-out'), parts = [];
       if (Q.kind === 'docs') parts = Q.rows.map(function (r) { return '{"id":' + JSON.stringify(r[0]) + ',"doc":' + r[1] + '}'; });
+      else if (Q.kind === 'paths') parts = Q.rows.map(function (r) { return JSON.stringify({ node: r[0], path: r[1] }); });
       else if (Q.kind === 'kv') parts = Q.rows.map(function (r) { return '{"key":' + JSON.stringify(r[0]) + ',"value":' + JSON.stringify(r[1]) + '}'; });
       else if (Q.kind === 'indexes') parts = Q.rows.map(function (r) { return '{"path":' + JSON.stringify(r[0]) + ',"state":' + r[1] + '}'; });
       else parts = Q.rows.map(function (r) { return JSON.stringify(r[0]); });
@@ -1223,6 +1307,7 @@
       th.append(h('th', null, 'id'));
       cols.forEach(function (c) { th.append(h('th', null, c)); });
     } else if (Q.kind === 'kv') th.append(h('th', null, 'key'), h('th', null, 'value'));
+    else if (Q.kind === 'paths') th.append(h('th', null, 'node'), h('th', null, 'path'));
     else if (Q.kind === 'indexes') th.append(h('th', null, 'path'), h('th', null, 'state'));
     else th.append(h('th', null, 'collection'));
     var thead = h('thead'); thead.append(th); t.append(thead);
@@ -1284,7 +1369,7 @@
     var items = [];
     ORDER.forEach(function (v) { items.push({ label: VIEWS[v].name, k: 'view', go: function () { setView(v); } }); });
     (S.colls || []).forEach(function (c) { items.push({ label: c, k: 'collection', go: function () { setView('data'); openColl(c); } }); });
-    [null].concat(S.projects).forEach(function (p) { items.push({ label: p ? p.name : 'Local', k: 'project', go: function () { openProject(p); } }); });
+    [null].concat(S.projects).forEach(function (p) { items.push({ label: p ? p.name : (S.snap ? S.snap.local_name : 'Local'), k: 'project', go: function () { openProject(p); } }); });
     items.push({ label: 'Replay intro', k: 'help', go: function () { YIntro.replay(); } });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
   }

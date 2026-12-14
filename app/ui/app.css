@@ -275,3 +275,6 @@ table{width:100%;border-collapse:collapse}
 @media(max-width:1340px){.split{grid-template-columns:minmax(0,1fr) 280px}.findbar #fi-v1,.findbar #fi-v2{width:90px}.pager .lbl,.pager #d-first{display:none}.toolbar,.pager{gap:6px}}
 *{scrollbar-width:none}
 ::-webkit-scrollbar{display:none}
+.graph-tools summary{cursor:pointer;padding:10px 12px;color:var(--t2);font-size:12px;border-bottom:1px solid var(--line2)}
+.graph-tools .in{flex:1 1 100px}
+#local-form .in{max-width:180px}

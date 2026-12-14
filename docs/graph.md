@@ -122,6 +122,13 @@ wait on MVCC snapshots (#37). A node with many edges that was just removed
 still costs scan time for its tombstones until compaction drops them, and
 the visit budget doesn't see that time.
 
+**Over the wire.** GRAPH_TRAVERSE (protocol version 3) runs a traversal on
+the server, with its limits clamped to 100k visits, 1,000 results, 3 s
+and 4 MiB of path bytes,
+and its answer cut to one response frame (reason "size"); see
+[protocol.md](protocol.md#traversals). The Rust client calls it
+`Client::traverse`.
+
 ## Tests
 
 - `src/graph/tests.rs`: key order and isolation, cascades (including at

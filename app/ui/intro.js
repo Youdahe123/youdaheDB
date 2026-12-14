@@ -161,7 +161,7 @@
     { h: 'What youdaheDB is', view: 'projects', at: null,
       p: 'youdaheDB is a database you run yourself: JSON documents in collections, plus key-value reads, on an LSM storage engine that writes every change to disk before it answers. This app is its console: it runs the server and lets you browse, edit and query what it stores.' },
     { h: 'Projects', view: 'projects', at: '#tree-projects', tag: 'projects',
-      p: 'A project is one server. **Local** is the server bundled with this app: it starts when the app opens and stops when you quit. To work with another youdaheDB server, add it by address on the Projects screen (`⌘1`).' },
+      p: 'Choose **Create local project** on Projects (`⌘1`) to start a separate database. Switch back to **local** to reopen your default database. No account is required.' },
     { h: 'Collections and documents', view: 'data', at: '#d-wrap', tag: 'documents',
       p: 'The Data screen (`⌘2`) lists your collections in the explorer. Pick one to page through its documents here; select a row to see the whole document on the right. `↑` `↓` move, `←` `→` change page.' },
     { h: 'Insert and edit', view: 'data', at: '#d-new', tag: 'new document',
@@ -175,7 +175,7 @@
     { h: 'Go anywhere with ⌘K', view: null, at: '#search', tag: '⌘K',
       p: '`⌘K` jumps to a collection, a screen or a project. Type **Replay intro** there to see this again.' },
     { h: 'Coming soon', view: null, at: '#tree-soon', tag: 'coming soon',
-      p: '**Graph** (nodes, edges and traversals) and the **Agent** (questions about your server, in plain words) are on the way. They’ll show up here and in the activity bar when they ship.' }
+      p: '**Graph visualization** (use Query for nodes, edges and traversals) and the **Agent** (questions about your server, in plain words) are on the way. They’ll show up here and in the activity bar when they ship.' }
   ];
   // **bold** and `code` in a step's text, built as DOM (no innerHTML)
   function rich(el, s) {

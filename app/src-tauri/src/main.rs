@@ -143,6 +143,44 @@ fn open_link(name: String) -> Result<(), String> {
 
 /* ── data: documents, indexes, find and key-value reads ── */
 
+async fn reading<T: Send + 'static>(
+    db: &State<'_, Db>,
+    id: Option<u32>,
+    f: impl FnOnce(Db) -> DbResult<T> + Send + 'static,
+) -> DbResult<T> {
+    let Some(id) = id else {
+        return blocking(db, f).await;
+    };
+    let query = db.begin(id);
+    let result = tauri::async_runtime::spawn_blocking(move || f(query)).await;
+    db.finish(id, false);
+    result.map_err(|e| DbError {
+        code: None,
+        message: e.to_string(),
+    })?
+}
+
+#[tauri::command]
+fn cancel_query(db: State<'_, Db>, query_id: u32) {
+    db.finish(query_id, true);
+}
+
+#[tauri::command]
+async fn graph_walk(db: State<'_, Db>, query_id: u32, walk: db::Walk) -> DbResult<db::Paths> {
+    reading(&db, Some(query_id), move |d| d.walk(walk)).await
+}
+
+#[tauri::command]
+async fn graph_save(
+    db: State<'_, Db>,
+    graph: String,
+    node: String,
+    edge: Option<(String, String)>,
+    props: String,
+) -> DbResult<()> {
+    blocking(&db, move |d| d.graph_save(graph, node, edge, props)).await
+}
+
 async fn blocking<T: Send + 'static>(
     db: &State<'_, Db>,
     f: impl FnOnce(Db) -> DbResult<T> + Send + 'static,
@@ -157,23 +195,32 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn db_collections(db: State<'_, Db>) -> DbResult<Vec<String>> {
-    blocking(&db, |d| d.collections()).await
+async fn db_collections(query_id: Option<u32>, db: State<'_, Db>) -> DbResult<Vec<String>> {
+    reading(&db, query_id, |d| d.collections()).await
 }
 
 #[tauri::command]
 async fn db_docs(
+    query_id: Option<u32>,
     db: State<'_, Db>,
     coll: String,
     after: Option<String>,
     limit: u32,
 ) -> DbResult<Rows> {
-    blocking(&db, move |d| d.docs(&coll, after.as_deref(), limit)).await
+    reading(&db, query_id, move |d| {
+        d.docs(&coll, after.as_deref(), limit)
+    })
+    .await
 }
 
 #[tauri::command]
-async fn db_get(db: State<'_, Db>, coll: String, id: String) -> DbResult<One> {
-    blocking(&db, move |d| d.get_doc(&coll, &id)).await
+async fn db_get(
+    query_id: Option<u32>,
+    db: State<'_, Db>,
+    coll: String,
+    id: String,
+) -> DbResult<One> {
+    reading(&db, query_id, move |d| d.get_doc(&coll, &id)).await
 }
 
 #[tauri::command]
@@ -197,8 +244,12 @@ async fn db_delete(db: State<'_, Db>, coll: String, id: String) -> DbResult<bool
 }
 
 #[tauri::command]
-async fn db_indexes(db: State<'_, Db>, coll: String) -> DbResult<Vec<Index>> {
-    blocking(&db, move |d| d.indexes(&coll)).await
+async fn db_indexes(
+    query_id: Option<u32>,
+    db: State<'_, Db>,
+    coll: String,
+) -> DbResult<Vec<Index>> {
+    reading(&db, query_id, move |d| d.indexes(&coll)).await
 }
 
 #[tauri::command]
@@ -213,6 +264,7 @@ async fn db_drop_index(db: State<'_, Db>, coll: String, path: String) -> DbResul
 
 #[tauri::command]
 async fn db_find(
+    query_id: Option<u32>,
     db: State<'_, Db>,
     coll: String,
     path: String,
@@ -220,25 +272,26 @@ async fn db_find(
     after: Option<String>,
     limit: u32,
 ) -> DbResult<Rows> {
-    blocking(&db, move |d| {
+    reading(&db, query_id, move |d| {
         d.find(&coll, &path, cond, after.as_deref(), limit)
     })
     .await
 }
 
 #[tauri::command]
-async fn kv_get(db: State<'_, Db>, key: String) -> DbResult<One> {
-    blocking(&db, move |d| d.kv_get(&key)).await
+async fn kv_get(query_id: Option<u32>, db: State<'_, Db>, key: String) -> DbResult<One> {
+    reading(&db, query_id, move |d| d.kv_get(&key)).await
 }
 
 #[tauri::command]
 async fn kv_scan(
+    query_id: Option<u32>,
     db: State<'_, Db>,
     start: Option<String>,
     end: Option<String>,
     limit: u32,
 ) -> DbResult<Rows> {
-    blocking(&db, move |d| {
+    reading(&db, query_id, move |d| {
         d.kv_scan(start.as_deref(), end.as_deref(), limit)
     })
     .await
@@ -258,6 +311,19 @@ fn quit_on_signals(app: tauri::AppHandle) -> std::io::Result<()> {
     Ok(())
 }
 
+#[tauri::command]
+fn local_databases(s: State<'_, Sidecar>) -> Result<Vec<String>, String> {
+    s.databases()
+}
+
+#[tauri::command]
+async fn switch_database(s: State<'_, Sidecar>, name: String, create: bool) -> Result<(), String> {
+    let sidecar = s.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || sidecar.switch_database(name, create))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -274,6 +340,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            local_databases,
+            switch_database,
             status,
             logs,
             restart_server,
@@ -287,6 +355,9 @@ fn main() {
             intro_seen,
             intro_set_seen,
             open_link,
+            graph_save,
+            graph_walk,
+            cancel_query,
             db_collections,
             db_docs,
             db_get,

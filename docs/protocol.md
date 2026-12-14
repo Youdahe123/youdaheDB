@@ -113,9 +113,10 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x26` | GRAPH_NEIGHBOURS | `graph: str`, `id: str`, `dir: u8` (0 out, 1 in), `label: opt str`, `after: opt str`, `limit: u32` | ROWS |
 | `0x27` | GRAPHS | `after: opt str`, `limit: u32` | ROWS |
 | `0x28` | GRAPH_NODES | `graph: str`, `after: opt str`, `limit: u32` | ROWS |
+| `0x29` | GRAPH_TRAVERSE | see [Traversals](#traversals) | TRAVERSAL |
 | `0x7F` | STARTTLS | reserved | – |
 
-Kinds `0x10`–`0x1B` need version 2 and kinds `0x20`–`0x28` version 3. On an older connection they are answered `BAD_REQUEST`, or `TOO_LARGE` if a field is over the decode limits, and the connection stays open.
+Kinds `0x10`–`0x1B` need version 2 and kinds `0x20`–`0x29` version 3. On an older connection they are answered `BAD_REQUEST`, or `TOO_LARGE` if a field is over the decode limits, and the connection stays open.
 
 Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. Upgrading: a database written before #127 that holds such keys keeps them on disk, but they can no longer be read through the key-value API. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
 
@@ -131,6 +132,7 @@ PUT and DELETE are acknowledged once the write is durable: in the write-ahead lo
 | `0x84` | OK | – |
 | `0x86` | ROWS | `count: u32`, then `count` × (`key: str`, `value: str`), then `next: opt str` |
 | `0x87` | AUTH_REPLY | `data: str`, a SCRAM message |
+| `0x88` | TRAVERSAL | see [Traversals](#traversals) |
 | `0xFF` | ERROR | `code: u16`, `message: str` |
 
 ## Scanning
@@ -189,6 +191,38 @@ Version 3 stores graphs of nodes and labelled edges. The storage format is in [g
 - **GRAPHS** answers graph names, and **GRAPH_NODES** a graph's nodes in id order as (id, properties). Both page like COLLECTIONS and DOC_SCAN.
 
 Pages follow [SCAN's limits](#scanning), counting a neighbour row as its key and value plus 8 bytes: at most 1000 rows and 4 MiB, and always at least one row. Like SCAN, they are not a snapshot.
+
+## Traversals
+
+GRAPH_TRAVERSE (version 3, [#99](https://github.com/Youdahe123/youdaheDB/issues/99)) walks a graph from one start node, hop by hop, and answers one witness path per node it finds. What a walk returns and in what order is in [graph.md](graph.md); this is the encoding.
+
+Request body:
+
+| field | encoding |
+|---|---|
+| `graph`, `start` | `str` each |
+| `hops` | `u8` count, 1 to 16; then per hop `way: u8` (0 out, 1 in, 2 both) and `label: opt str` |
+| `mode` | `u8`: 0 k-hop (nodes at the end of exactly that many hops), 1 BFS (every node within that many hops, once) |
+| `filter` | `u8` 0, or 1 then `field: str` (top level) and `equals: str`, JSON text of at most 64 KiB; only end nodes whose `field` equals it are kept |
+| `max_visits`, `max_results`, `timeout_ms`, `max_result_bytes` | `u32` each |
+
+**Limits.** The server clamps each limit to its own cap, and 0 asks for the cap: 100,000 visits (edge rows read, plus one per filter check), 1,000 results, 3,000 ms, and 4 MiB of path bytes (ids and labels across the paths returned; reaching it stops the walk with reason 2, results). The timeout cap stays well under a client's read timeout, so a retried traversal never runs twice for long. The answer carries the limits actually used.
+
+Response body (TRAVERSAL):
+
+| field | encoding |
+|---|---|
+| `truncated` | `u8` 0 or 1 |
+| `reason` | `u8`: 0 none, 1 visits, 2 results, 3 timeout, 4 size |
+| `stopped_at` | `u8` presence, then `u32` the depth that was running (0 is leaving the start); 0 when absent |
+| `visits` | `u64` |
+| `max_visits`, `max_results`, `timeout_ms`, `max_result_bytes` | `u32` each, the limits used |
+| `hops` | `u32` count; per depth `rows: u32`, `bytes: u64`, `new_nodes: u32`, `filtered: u32`, `elapsed_us: u64` |
+| `paths` | `u32` count; per path `n: u32` (at least 1), `n` node ids (`str`), then `n - 1` steps of `label: str` and `dir: u8` (0 out, 1 in) |
+
+**Size.** An answer is at most one response frame. The 4 MiB path-bytes cap keeps it close, but the encoding adds 4 bytes per node and per step, so a walk at every cap can pass the frame by a few KiB. If the paths would take it past that, the server keeps them in order up to the frame and leaves the rest out, with `truncated` 1 and `reason` 4 (size). The answer is charged to the memory budget like a SCAN page: a full frame while the walk runs, then twice the body until it's sent. The walk's own working memory (the nodes it has seen, at most one per visit) isn't charged.
+
+Errors: a missing start node is `NOT_FOUND`; a bad graph name, id, label, filter value or limit is `INVALID_DOCUMENT`.
 
 ## Indexes
 

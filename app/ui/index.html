@@ -72,7 +72,7 @@
     <button data-view="projects" title="Projects  ⌘1"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/></svg></button>
     <button data-view="data" title="Data  ⌘2"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 10h16M4 15h16M10 5v14"/></svg></button>
     <button data-view="query" title="Query  ⌘3"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg></button>
-    <button disabled title="Graph: coming soon"><svg viewBox="0 0 24 24"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M6 8l5 8M18 8l-5 8"/></svg></button>
+    <button disabled title="Graph visualization coming soon · Use Query for traversals"><svg viewBox="0 0 24 24"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M6 8l5 8M18 8l-5 8"/></svg></button>
     <button data-view="status" title="Status  ⌘4"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="badge" id="prob-badge" hidden></span></button>
     <button disabled title="Agent: coming soon"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg></button>
     <span class="sp"></span>
@@ -89,7 +89,7 @@
       <div class="items" id="tree-history"></div>
       <button class="grp" aria-expanded="true"><span class="car">▾</span>Coming soon</button>
       <div class="items" id="tree-soon">
-        <div class="it off" aria-disabled="true"><span class="dot fol"></span>Graph<span class="r">coming soon</span></div>
+        <div class="it off" aria-disabled="true"><span class="dot fol"></span>Graph view<span class="r">coming soon</span></div>
         <p class="soon">Nodes, edges and traversals, once the server speaks them.</p>
         <div class="it off" aria-disabled="true"><span class="dot fol"></span>Agent<span class="r">coming soon</span></div>
         <p class="soon">Ask about this server in plain words.</p>
@@ -112,6 +112,14 @@
           <button class="btn pri" id="banner-restart">Restart server</button>
         </div>
         <div class="pane-h">Projects <span id="proj-n"></span></div>
+        <form id="local-form" class="toolbar">
+          <label for="local-select">On this computer</label>
+          <select class="in" id="local-select"></select>
+          <button class="btn" id="local-open" type="button">Open</button>
+          <span class="sp"></span>
+          <input id="local-name" class="in" required maxlength="64" placeholder="New database name" aria-label="New database name">
+          <button class="btn pri">Create local project</button>
+        </form>
         <table class="tune"><thead><tr><th>Name</th><th>Address</th><th>Login</th><th>State</th><th></th></tr></thead><tbody id="proj-rows"></tbody></table>
         <form class="pwprompt" id="pw-form" hidden autocomplete="off">
           <span class="msg">Password for <b class="mono" id="pw-who"></b></span>
@@ -122,7 +130,7 @@
         <p class="note crit pad" id="proj-err" hidden></p>
         <div class="home">
           <section aria-labelledby="h-add">
-            <div class="pane-h" id="h-add">Add a project <span>another youdaheDB server</span></div>
+            <div class="pane-h" id="h-add">Remote project <span>optional</span></div>
             <div class="body">
               <form class="form" id="connect-form" autocomplete="off">
                 <label for="f-name">Name</label><input class="in" id="f-name" placeholder="defaults to the address" spellcheck="false">
@@ -141,7 +149,7 @@
           <section aria-labelledby="h-about">
             <div class="pane-h" id="h-about">About projects</div>
             <div class="body">
-              <p class="note"><span>A project is one server. <b>Local</b> is the server bundled with this app: it starts with the app and stops when you quit. Every acknowledged write is already on disk, so quitting never loses data.</span></p>
+              <p class="note"><span>Local projects have separate data folders. The default project opens at startup. <b>Local</b> is the server bundled with this app: it starts with the app and stops when you quit. Every acknowledged write is already on disk, so quitting never loses data.</span></p>
               <p class="note"><span>Saved projects keep their address and user in the app-data folder. A password is kept only if you tick the box, in a file only your user can read.</span></p>
               <p class="note"><span>Several databases on one server aren't supported yet: add each server as its own project.</span></p>
             </div>
@@ -209,6 +217,7 @@
         </div>
         <div class="qbar">
           <button class="btn pri" id="q-run">▶ Run</button>
+          <button class="btn" id="q-cancel" hidden>Cancel</button>
           <span class="meta">⌘↵ runs the line at the cursor</span>
           <span class="meta end" id="q-meta"></span>
         </div>
@@ -220,8 +229,21 @@
           <button class="btn" id="q-more" hidden>Load more</button>
         </div>
         <div id="q-out"></div>
+        <details class="graph-tools">
+          <summary>Graph data · add or update nodes and edges</summary>
+          <form class="toolbar" id="graph-form">
+            <input class="in" id="g-name" placeholder="Graph" aria-label="Graph" required>
+            <input class="in" id="g-node" placeholder="Node ID" aria-label="Node ID" required>
+            <input class="in" id="g-label" placeholder="Edge label" aria-label="Edge label">
+            <input class="in" id="g-dst" placeholder="Destination ID" aria-label="Destination ID">
+            <input class="in" id="g-props" value="{}" aria-label="JSON properties" required>
+            <button class="btn" id="g-save">Save node</button>
+          </form>
+          <p class="note pad" id="g-info" role="status">Save both nodes first. Fill in a label and destination to save an edge. Saving replaces existing properties.</p>
+        </details>
         <div class="section-h">What you can run</div>
         <table class="tune ref"><tbody>
+          <tr><td class="v">traverse GRAPH START DEPTH [out|in|both] [LABEL]</td><td>Shortest paths within 1–16 hops. Defaults to outgoing edges. Try <code>traverse friends ada 2 both</code>.</td></tr>
           <tr><td class="v">find COLL PATH = VALUE</td><td>Documents whose field equals a value. Needs a ready index on the field.</td></tr>
           <tr><td class="v">find COLL PATH &gt;= LOW &lt; HIGH</td><td>A range: one bound or two (&gt; &gt;= &lt; &lt;=). Values are JSON; a bare word is a string.</td></tr>
           <tr><td class="v">doc get COLL ID</td><td>One document by id.</td></tr>
