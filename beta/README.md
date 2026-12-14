@@ -30,8 +30,8 @@ shared environment. It contains no development mail sink.
   Only an eligible sign-in triggers a transactional message. Codes expire after
   ten minutes and five unsuccessful attempts. Delivery errors are logged by
   status without the recipient or passcode.
-- Keep the MAC_BUILDS KV namespace private. Put the approved Apple silicon
-  DMG at youdaheDB-0.1.0-arm64.dmg. Never attach the installer to a public release.
+- Keep the MAC_BUILDS KV namespace private for invited prerelease builds.
+  Versioned public releases publish their installers through the Release workflow.
 - Validate with a dedicated test address before switching site traffic. Test
   sign-in, an uninvited address, expiration, sign-out and direct installer
   access. The gated page does not trust the old sandbox localStorage flag.

@@ -2,7 +2,7 @@
 # the engine at the repo root keeps zero dependencies.
 [package]
 name = "youdahedb-app"
-version = "0.1.0"
+version = "0.1.1"
 license = "MIT"
 description = "youdaheDB desktop app: the server and its console in one window"
 repository = "https://github.com/Youdahe123/youdaheDB"
