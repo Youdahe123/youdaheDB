@@ -849,6 +849,13 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
         replication are on the way, so today it fits app state and early-access projects best.</p></details>
     <details><summary>What do I need to run it?</summary>
       <p>Just your app. youdaheDB is one library with no third-party dependencies: no server, no container.</p></details>
+    <details><summary>macOS says “youdaheDB” is damaged and can’t be opened. What should I do?</summary>
+      <p>The current Mac app is ad-hoc signed and not notarized. If you downloaded it from the
+        <a href="https://github.com/Youdahe123/youdaheDB/releases/latest" target="_blank" rel="noopener">official youdaheDB release</a>,
+        move it to <code>/Applications</code>, open Terminal, and run:</p>
+      <div class="code"><pre><code>xattr -dr com.apple.quarantine "/Applications/youdaheDB.app"</code></pre></div>
+      <p>This removes macOS’s quarantine flag; it does not repair a corrupted download or invalid
+        signature. If it still won’t open, delete that copy and download the DMG again.</p></details>
     <details><summary>What happens if the power goes out?</summary>
       <p>Everything you were told was saved comes back. Each write reaches disk before the call returns, and
         recovery replays the log on restart.</p></details>
