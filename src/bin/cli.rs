@@ -45,6 +45,7 @@ commands:
   scan [--limit N] [START [END]]
                         rows with START <= key < END, one per line
   ping
+  sql STATEMENT [PARAMS]    one SQL statement and optional JSON array
 
 documents (#127; the server must speak protocol version 2):
   doc insert COLL ID JSON   add a JSON object; fails (exit 7) if ID exists
@@ -300,6 +301,7 @@ enum Cmd {
         limit: Option<u64>,
     },
     Ping,
+    Sql(String, String),
     /// doc insert, replace, upsert or patch
     DocWrite {
         op: &'static str,
@@ -465,6 +467,15 @@ fn parse_duration(s: &str) -> Option<Duration> {
 /// `COMMAND [COMMAND OPTIONS] [--] ARGS...`. Arguments may start with `-`
 /// (`put counter -1`); only option values are checked.
 fn parse_cmd(words: &[String], interactive: bool) -> Result<Cmd, Fail> {
+    if words[0] == "sql" {
+        if !(2..=3).contains(&words.len()) {
+            return Err(usage("sql STATEMENT [JSON_PARAMS]"));
+        }
+        return Ok(Cmd::Sql(
+            words[1].clone(),
+            words.get(2).cloned().unwrap_or_else(|| "[]".into()),
+        ));
+    }
     if words[0] == "doc" {
         return parse_doc(&words[1..], interactive);
     }
@@ -877,6 +888,11 @@ fn exec<W: Write>(c: &mut Client, cmd: Cmd, out: &mut Out<W>, one_shot: bool) ->
         Cmd::Delete { key } => {
             c.delete(&key).map_err(fail)?;
             ok(out)
+        }
+        Cmd::Sql(text, params) => {
+            let result = c.sql(&text, &params).map_err(fail)?;
+            writeln!(out.w, "{}", safe_json(&result))?;
+            Ok(OK)
         }
         Cmd::Ping => {
             c.ping().map_err(fail)?;

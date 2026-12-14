@@ -25,3 +25,11 @@ test('invalid traversal highlights the offending token', () => {
   assert.match(parse('traverse friends ada 2 sideways').error, /direction|expected/);
   assert.match(parse('traverse friends ada 2 --limit 1001').error, /limit/);
 });
+
+test('SQL reaches the server verbatim and write commands are distinguished', () => {
+  const statement = "SELECT * FROM people WHERE name = 'a # b --limit 4';";
+  assert.deepEqual(parse(statement), {op:'sql',statement,write:false});
+  assert.equal(parse("update people set name='Ada' where id=1").write,true);
+  assert.equal(parse("DELETE FROM people WHERE id='a'").write,true);
+  assert.equal(parse("doc get people abc").op,"docget");
+});

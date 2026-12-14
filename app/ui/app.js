@@ -675,7 +675,7 @@
     });
   }
   function columns(rows) {
-    var cols = [], seen = {};
+    var cols = [], seen = Object.create(null);
     rows.forEach(function (r) {
       r.f = r.f || YJ.fields(r[1]);
       r.f.forEach(function (f) { if (!seen[f[0]] && cols.length < 8) { seen[f[0]] = 1; cols.push(f[0]); } });
@@ -1247,9 +1247,17 @@
     var c = Q.cmd, after = Q.next, p;
     var id = active = ++nextQuery;
     function read(command, args) { return call(command, Object.assign({ queryId: id }, args)); }
-    $('q-cancel').hidden = false;
+    $('q-cancel').hidden = !!c.write;
     if (!more) { $('q-out').textContent = ''; $('q-rbar').hidden = true; }
     switch (c.op) {
+      case 'sql': p = read('db_sql', { statement: c.statement }).then(function (r) {
+        if (id === active && c.write) {
+          loadColls();
+          if (S.coll) { loadPage(); loadIndexes(); }
+        }
+        return { kind: 'sql', rows: r.rows.map(function (raw) { return [null, raw]; }),
+          stats: ' · ' + num(r.scanned) + ' scanned' + (c.write ? ' · ' + num(r.affected) + ' affected' : '') };
+      }); break;
       case 'traverse': p = read('graph_walk', { walk: c }).then(function (r) {
         return { rows: r.rows, kind: 'paths', stats: ' · ' + num(r.visits) + ' visits' + (r.stopped ? ' · truncated (' + r.stopped + ')' : '') };
       }); break;
@@ -1275,7 +1283,9 @@
       drawResults();
     }).catch(function (e) {
       if (id !== active) return;
-      qerror(Q.line, Q.lineNo, 'the server said ' + errText(e), 0, Q.line.length);
+      var msg = errText(e), loc = /line 1, column (\d+)/.exec(msg);
+      var pos = loc ? Math.max(0, Number(loc[1]) - 1) : 0;
+      qerror(c.statement || Q.line, Q.lineNo, msg, pos, loc ? pos + 1 : Q.line.length);
       $('q-meta').textContent = '';
     }).finally(function () { if (id === active) idle(); });
   }
@@ -1289,10 +1299,11 @@
     $('q-meta').textContent = num(Q.rows.length) + (Q.rows.length === 1 ? ' row' : ' rows') + (Q.next ? ' · more available' : '') + ' · ' + ms(Q.ms) + (Q.pages > 1 ? ' over ' + Q.pages + ' pages' : '') + Q.stats;
     var out = $('q-out');
     out.textContent = '';
-    if (!Q.rows.length) { out.append(h('div', 'empty-state', Q.kind === 'docs' || Q.kind === 'kv' ? 'No rows match.' : 'Nothing here yet.')); return; }
+    if (!Q.rows.length) { out.append(h('div', 'empty-state', Q.kind === 'sql' ? (Q.cmd.write ? 'Statement completed.' : 'No rows match.') : Q.kind === 'docs' || Q.kind === 'kv' ? 'No rows match.' : 'Nothing here yet.')); return; }
     if (Q.as === 'json') {
       var pre = h('pre', 'json-out'), parts = [];
-      if (Q.kind === 'docs') parts = Q.rows.map(function (r) { return '{"id":' + JSON.stringify(r[0]) + ',"doc":' + r[1] + '}'; });
+      if (Q.kind === 'sql') parts = Q.rows.map(function (r) { return r[1]; });
+      else if (Q.kind === 'docs') parts = Q.rows.map(function (r) { return '{"id":' + JSON.stringify(r[0]) + ',"doc":' + r[1] + '}'; });
       else if (Q.kind === 'paths') parts = Q.rows.map(function (r) { return JSON.stringify({ node: r[0], path: r[1] }); });
       else if (Q.kind === 'kv') parts = Q.rows.map(function (r) { return '{"key":' + JSON.stringify(r[0]) + ',"value":' + JSON.stringify(r[1]) + '}'; });
       else if (Q.kind === 'indexes') parts = Q.rows.map(function (r) { return '{"path":' + JSON.stringify(r[0]) + ',"state":' + r[1] + '}'; });
@@ -1302,9 +1313,9 @@
       return;
     }
     var t = h('table', 'results'), th = h('tr'), cols;
-    if (Q.kind === 'docs') {
+    if (Q.kind === 'docs' || Q.kind === 'sql') {
       cols = columns(Q.rows);
-      th.append(h('th', null, 'id'));
+      if (Q.kind === 'docs') th.append(h('th', null, 'id'));
       cols.forEach(function (c) { th.append(h('th', null, c)); });
     } else if (Q.kind === 'kv') th.append(h('th', null, 'key'), h('th', null, 'value'));
     else if (Q.kind === 'paths') th.append(h('th', null, 'node'), h('th', null, 'path'));
@@ -1314,9 +1325,9 @@
     var tb = h('tbody');
     Q.rows.forEach(function (r) {
       var tr = h('tr');
-      if (Q.kind === 'docs') {
-        tr.append(h('td', null, r[0]));
-        var by = {}; r.f.forEach(function (f) { by[f[0]] = f[1]; });
+      if (Q.kind === 'docs' || Q.kind === 'sql') {
+        if (Q.kind === 'docs') tr.append(h('td', null, r[0]));
+        var by = Object.create(null); r.f.forEach(function (f) { by[f[0]] = f[1]; });
         cols.forEach(function (c) { var cv = YJ.cell(by[c]); var td = h('td'); td.append(h('span', cv[1], cv[1] === 'none' ? '' : cv[0])); tr.append(td); });
       } else if (Q.kind === 'indexes') {
         var st = state({ state: r[1] });

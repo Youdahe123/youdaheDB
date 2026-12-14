@@ -964,6 +964,22 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
             ErrorCode::BAD_REQUEST,
             "Auth only during the handshake, between Hello and Welcome",
         )),
+        Request::Sql { statement, params } => {
+            let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
+                return (busy(), None);
+            };
+            let result = match crate::json::parse(&params, Default::default()) {
+                Ok(crate::json::Value::Array(values)) => db.sql(&statement, &values),
+                _ => Err("SQL parameters must be a JSON array".into()),
+            };
+            return match result {
+                Ok(v) => {
+                    reserved.shrink_to(2 * (v.len() + 64));
+                    (Response::Value(Some(v)), Some(reserved))
+                }
+                Err(e) => (error(WireError::new(ErrorCode::BAD_REQUEST, e)), None),
+            };
+        }
         Request::Ping => Response::Pong,
         Request::Get { key } => match db.get(&key) {
             Ok(Some(v)) => {

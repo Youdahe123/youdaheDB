@@ -52,6 +52,10 @@
   }
 
   function parse(line) {
+    // Keep SQL quoting and literal question marks intact for the server parser.
+    if (/^\s*(select|create\s+table|insert\s+into|update|delete\s+from)\b/i.test(line)) {
+      return { op: 'sql', statement: line, write: !/^\s*select\b/i.test(line) };
+    }
     var ws = words(line);
     if (ws.error) return ws;
     // --limit N, anywhere after the command
@@ -156,7 +160,7 @@
   }
 
   // Colours a line by the role of each word.
-  var KW = /^(traverse|both|out|in|doc|index|find|get|list|scan|collections|after|--limit)$/i;
+  var KW = /^(select|where|from|order|by|limit|asc|desc|and|values|into|table|set|traverse|both|out|in|doc|index|find|get|list|scan|collections|after|--limit)$/i;
   function highlightLine(line) {
     var esc = window.YJ.esc;
     var ws = words(line);

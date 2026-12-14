@@ -210,7 +210,7 @@
 
       <!-- ── query ── -->
       <div class="view" id="v-query" role="tabpanel">
-        <div class="crumbs"><span class="c-proj">local</span> <span>›</span> <b>query</b> <span>·</span> read-only</div>
+        <div class="crumbs"><span class="c-proj">local</span> <span>›</span> <b>query</b> <span>·</span> SQL and commands</div>
         <div class="editor qed">
           <div class="gutter" id="q-gutter">1</div>
           <div class="codewrap"><pre class="code hl" id="q-hl" aria-hidden="true"></pre><textarea class="code ta" id="q-text" spellcheck="false" aria-label="Query" autocomplete="off"></textarea></div>
@@ -243,6 +243,10 @@
         </details>
         <div class="section-h">What you can run</div>
         <table class="tune ref"><tbody>
+          <tr><td class="v">SELECT id, age FROM people WHERE age &gt;= 18 ORDER BY age DESC LIMIT 20</td><td>Query a document collection or a SQL table. Results include the number of rows scanned.</td></tr>
+          <tr><td class="v">CREATE TABLE people (id TEXT PRIMARY KEY, age INTEGER)</td><td>Create a collection with typed SQL columns.</td></tr>
+          <tr><td class="v">INSERT INTO people (id, age) VALUES ('ada', 32)</td><td>Insert a row. SQL writes commit immediately.</td></tr>
+          <tr><td class="v">UPDATE people SET age = 33 WHERE id = 'ada'</td><td>Change one row by primary key. DELETE FROM also requires WHERE id = …</td></tr>
           <tr><td class="v">traverse GRAPH START DEPTH [out|in|both] [LABEL]</td><td>Shortest paths within 1–16 hops. Defaults to outgoing edges. Try <code>traverse friends ada 2 both</code>.</td></tr>
           <tr><td class="v">find COLL PATH = VALUE</td><td>Documents whose field equals a value. Needs a ready index on the field.</td></tr>
           <tr><td class="v">find COLL PATH &gt;= LOW &lt; HIGH</td><td>A range: one bound or two (&gt; &gt;= &lt; &lt;=). Values are JSON; a bare word is a string.</td></tr>
@@ -252,7 +256,7 @@
           <tr><td class="v">collections · index list COLL</td><td>What's on the server.</td></tr>
           <tr><td class="v">--limit N</td><td>Rows per page, at most 1000 (default 100). Load more fetches the next page.</td></tr>
         </tbody></table>
-        <p class="note pad">Not supported yet: filters on fields without an index, combining conditions, sorting, counts, joins, graph patterns and writes (edit documents in Data). Each run fetches one page of at most 1000 rows, so there's no long-running query to cancel. Times are the request's round trip; the server doesn't report rows scanned yet.</p>
+        <p class="note pad">Run one SQL statement per line. SELECT returns up to 1,000 rows. Use AND to combine comparisons. Joins and aggregates are unavailable. Cancel stops waiting for a read. Writes cannot be cancelled.</p>
       </div>
 
       <!-- ── status ── -->

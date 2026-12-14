@@ -166,6 +166,11 @@ fn cancel_query(db: State<'_, Db>, query_id: u32) {
 }
 
 #[tauri::command]
+async fn db_sql(db: State<'_, Db>, query_id: u32, statement: String) -> DbResult<db::SqlRows> {
+    reading(&db, Some(query_id), move |d| d.sql(&statement)).await
+}
+
+#[tauri::command]
 async fn graph_walk(db: State<'_, Db>, query_id: u32, walk: db::Walk) -> DbResult<db::Paths> {
     reading(&db, Some(query_id), move |d| d.walk(walk)).await
 }
@@ -356,6 +361,7 @@ fn main() {
             intro_set_seen,
             open_link,
             graph_save,
+            db_sql,
             graph_walk,
             cancel_query,
             db_collections,

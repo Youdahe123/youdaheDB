@@ -63,7 +63,7 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   never round-tripped through `JSON.parse`, so `1.0` and big numbers stay
   as stored. Keys: ↑ ↓ select, Enter edit, ⌫ delete, ← → page, `n` new,
   `/` find, `r` reload, ⌘S save, Esc cancel.
-- **Query** (⌘3). Read commands, one per line; ⌘↵ runs the line
+- **Query** (⌘3). SQL and commands, one per line. ⌘↵ runs the line
   at the cursor: `find COLL PATH OP VALUE [OP VALUE]`, `doc get`,
   `doc list`, `get`, `scan`, `collections`, `index list`, `--limit N`.
   To try graphs, expand **Graph data** in Query. Save nodes `ada` and `bob`
@@ -73,8 +73,10 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   **Cancel** interrupts the editor connection and discards late results.
   Work already dispatched may finish on the server.
   Results as a table or JSON, Load more for the next page, a history in the
-  explorer. Parse errors point at the column. Query text writes, unindexed filters,
-  sorting and counts aren't supported yet, and the screen says so.
+  explorer. Parse errors point at the column. [SQL](../docs/sql.md) supports
+  CREATE TABLE, INSERT, SELECT with WHERE, ORDER BY and LIMIT, and primary-key
+  UPDATE and DELETE. Writes commit immediately. Use Status to find the local
+  port for the [Python and TypeScript SDKs](../sdk/README.md).
 - **Status** (⌘4). State, version, address, port, pid, uptime, data folder
   and its size on disk, login, ping and protocol version, recent warnings and
   errors. A remote server only reports reachability, ping and protocol: the

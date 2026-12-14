@@ -169,7 +169,7 @@
     { h: 'Indexes and find', view: 'data', at: ['#ix-form', '#v-data .split-r'], tag: 'indexes',
       p: 'To find documents by a field, add an index on its path here, for example `address.city`. Once it shows ready, **Find by index** (`/`) searches by that field: equal to a value, or within a range.' },
     { h: 'Query', view: 'query', at: '#v-query .qed', tag: 'query',
-      p: 'The Query screen (`⌘3`) runs read commands, one per line, like `find users age >= 30` or `doc get users 42`. `⌘↵` runs the line at the cursor; results show as a table or as JSON.' },
+      p: 'The Query screen (`⌘3`) runs SQL and commands, one per line, like `SELECT * FROM users LIMIT 10` or `doc get users 42`. `⌘↵` runs the line at the cursor; results show as a table or as JSON.' },
     { h: 'Status', view: 'status', at: '#v-status .charts', tag: 'status',
       p: 'The Status screen (`⌘4`) shows the local server: its state, version, port, uptime, data folder and size on disk, ping, and recent warnings and errors. Its logs stream in this panel too.' },
     { h: 'Go anywhere with ⌘K', view: null, at: '#search', tag: '⌘K',

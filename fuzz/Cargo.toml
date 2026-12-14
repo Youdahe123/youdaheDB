@@ -58,3 +58,10 @@ path = "fuzz_targets/parse_json.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "parse_sql"
+path = "fuzz_targets/parse_sql.rs"
+test = false
+doc = false
+bench = false

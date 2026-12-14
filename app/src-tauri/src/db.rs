@@ -281,6 +281,13 @@ fn prefix(addr: &str, mut e: DbError) -> DbError {
     e
 }
 
+#[derive(Serialize)]
+pub struct SqlRows {
+    rows: Vec<String>,
+    scanned: i64,
+    affected: i64,
+}
+
 type Interrupt = Box<dyn FnOnce() + Send>;
 
 #[derive(Deserialize)]
@@ -330,6 +337,32 @@ impl Db {
         self.with(|c| match edge {
             Some((label, dst)) => c.add_edge(&graph, &node, &label, &dst, &props),
             None => c.add_node(&graph, &node, &props),
+        })
+    }
+
+    pub fn sql(&self, statement: &str) -> DbResult<SqlRows> {
+        use youdaheDB::json::{parse, Limits, Value};
+        let raw = self.with(|c| c.sql(statement, "[]"))?;
+        let parsed = parse(
+            &raw,
+            Limits {
+                max_depth: 70,
+                max_items: 2_000_000,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| DbError::new(e.to_string()))?;
+        let Some(Value::Array(rows)) = parsed.get("rows") else {
+            return Err(DbError::new("Invalid SQL reply"));
+        };
+        let number = |name| match parsed.get(name) {
+            Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+            _ => 0,
+        };
+        Ok(SqlRows {
+            rows: rows.iter().map(Value::to_json).collect(),
+            scanned: number("scanned"),
+            affected: number("affected"),
         })
     }
 
@@ -463,6 +496,11 @@ mod acceptance {
             )
             .unwrap();
         }
+        let r = db
+            .sql("SELECT id, age FROM people WHERE age >= 18")
+            .unwrap();
+        assert_eq!(r.scanned, 1);
+        assert_eq!(r.rows, vec![r#"{"id":"ada","age":25}"#]);
         let q = db.begin(1);
         let r = q
             .walk(Walk {

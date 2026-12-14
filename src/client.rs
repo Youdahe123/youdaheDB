@@ -389,6 +389,26 @@ impl Client {
         }
     }
 
+    /// Execute one SQL statement with a JSON array of positional parameters.
+    /// Never replay an ambiguous write after disconnection.
+    pub fn sql(&mut self, statement: &str, params: &str) -> Result<String> {
+        if statement.len() > 65536 {
+            return Err(Error::InvalidInput("SQL exceeds 64 KiB".into()));
+        }
+        check_json(params)?;
+        self.need_v3()?;
+        match self.call_once(
+            &Request::Sql {
+                statement: statement.into(),
+                params: params.into(),
+            },
+            kind::VALUE,
+        )? {
+            Response::Value(Some(v)) => Ok(v),
+            _ => Err(Error::Protocol("expected SQL result".into())),
+        }
+    }
+
     /// Adds a JSON document (an object) to a collection; the server answers
     /// once it's durable. Fails with [`ErrorCode::CONFLICT`] if the id
     /// exists. Unlike the other calls, an insert is never sent twice: after a
