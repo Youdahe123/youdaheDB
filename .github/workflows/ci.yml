@@ -67,7 +67,7 @@ jobs:
       - run: cargo build --release --locked --bin youdahedb-server
       - run: npm ci --prefix sdk/node
       - run: npm run build --prefix sdk/node
-      - run: node --test app/scripts/query.test.cjs
+      - run: node --test app/scripts/*.test.cjs
       - run: PYTHONPATH=sdk/python python3 sdk/conformance.py
       - run: python3 -m pip wheel --no-deps ./sdk/python
       - run: npm pack ./sdk/node

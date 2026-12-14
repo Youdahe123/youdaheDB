@@ -20,6 +20,13 @@
 .g-left:not(.m-open):not(.m-center) .g-net{opacity:0;transition:opacity .25s}
 .g-layers{position:relative;list-style:none;margin:0;padding:0;width:100%;display:flex;flex-direction:column;gap:46px}
 .ly{display:flex;justify-content:center;padding:0 112px;transform-origin:50% 50%}
+/* Keep plate widths and reveal timing in the stylesheet. The packaged
+   webview blocks inline style attributes. */
+.g-layers>.ly:nth-child(1){--i:0;--w:28%}
+.g-layers>.ly:nth-child(2){--i:1;--w:42%}
+.g-layers>.ly:nth-child(3){--i:2;--w:58%}
+.g-layers>.ly:nth-child(4){--i:3;--w:78%}
+.g-layers>.ly:nth-child(5){--i:4;--w:100%}
 .ly-b{position:relative;width:var(--w);display:block}
 .ly-p{display:flex;height:18px;border:1px solid var(--line);background:var(--line2);transition:border-color .35s}
 .ly-p i{flex:1}
