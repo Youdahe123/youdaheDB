@@ -278,7 +278,7 @@ fn the_handshake_must_come_first_and_agree() {
 
     let mut c = Client::raw(&server);
     assert_eq!(
-        code(c.call(&hello(3, 5, "NONE"))),
+        code(c.call(&hello(4, 5, "NONE"))),
         ErrorCode::UNSUPPORTED_VERSION
     );
     assert!(c.closed());
@@ -287,7 +287,7 @@ fn the_handshake_must_come_first_and_agree() {
     let mut c = Client::raw(&server);
     assert!(matches!(
         c.call(&hello(0, 9, "NONE")),
-        Response::Welcome { version: 2, .. }
+        Response::Welcome { version: 3, .. }
     ));
 
     let mut c = Client::raw(&server);
