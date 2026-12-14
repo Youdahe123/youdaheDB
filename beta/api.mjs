@@ -71,9 +71,9 @@ export async function beta(request, services) {
       { headers: h },
     );
   }
-  function challenge(email, wait, code, session) {
+  function challenge(email, wait, session) {
     return reply(
-      { step: "verify", email, wait, ...(preview ? { code } : {}) },
+      { step: "verify", email, wait },
       session,
       600,
     );
@@ -84,7 +84,6 @@ export async function beta(request, services) {
       return challenge(
         row.email,
         Math.max(0, row.sent + 60 - now),
-        preview?.inbox.get(id),
       );
     return reply({ step: row.stage });
   }
@@ -118,7 +117,6 @@ export async function beta(request, services) {
   if (!body || typeof body !== "object") return error(400, "Invalid form.");
   if (path === "logout") {
     if (id) await db.run("DELETE FROM beta_sessions WHERE id=?", id);
-    preview?.inbox.delete(id);
     return reply({ step: "signin" }, "", 0);
   }
   if (path === "start") {
@@ -150,7 +148,7 @@ export async function beta(request, services) {
     }
     const session = token(),
       key = await digest(session),
-      code = passcode();
+      code = preview?.code ?? passcode();
     const member = await services.member(email);
     const proof = await digest(secret + key + code);
     if (id) await db.run("DELETE FROM beta_sessions WHERE id=?", id);
@@ -163,9 +161,8 @@ export async function beta(request, services) {
       now,
       now + 600,
     );
-    if (preview) preview.inbox.set(key, code);
-    else if (member) services.deliver(email, code);
-    return challenge(email, 60, code, session);
+    if (!preview && member) services.deliver(email, code);
+    return challenge(email, 60, session);
   }
   if (!row) return login();
   if (path === "verify") {
@@ -196,7 +193,6 @@ export async function beta(request, services) {
       );
       return invalid();
     }
-    preview?.inbox.delete(id);
     return reply({ step: used.stage }, session);
   }
   if (path === "complete") {

@@ -8,8 +8,8 @@ Run with Node 24 or newer from the repository root.
 BETA_DMG=/absolute/path/to/youdaheDB.dmg node beta/dev.mjs
 ```
 
-Open http://127.0.0.1:4173/download. The development server accepts only
-beta@example.com. The test inbox appears below the verification form. The
+Open http://127.0.0.1:4173/access.html?next=console.html and enter 624815.
+The passcode is fixed only in the loopback development server. The
 SQLite store is in memory and resets when the process exits. Each fresh
 preview login gets a new identity so the questions can be reviewed again.
 This server must stay loopback-only. It never loads Supabase or Resend keys.

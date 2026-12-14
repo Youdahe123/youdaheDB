@@ -62,7 +62,7 @@
   <a href="home.html" class="logo"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
   <nav>
     <a href="home.html">Overview</a>
-    <a href="access.html?next=start.html">Get started</a>
+    <a href="access.html?next=console.html">Get started</a>
     <a href="docs.html">Docs</a>
     <a href="agent.html">Agents</a>
     <a href="media.html">Blog</a>
@@ -103,20 +103,27 @@
     <div class="gcard">
       <div class="gtop">
         <h1>Sign in to the sandbox</h1>
-        <p>The sandbox is a live youdaheDB you can write to from your browser. Access is invite-only
-          while we scale it up — enter your passcode below.</p>
+        <p>Enter your private beta passcode to finish onboarding and download youdaheDB for Mac.</p>
       </div>
 
       <div class="gbody">
         <form id="gform" autocomplete="off">
           <label class="glabel" for="gcode">Passcode</label>
-          <input class="ginput" id="gcode" placeholder="YDB-XXXX-0000" autocomplete="off"
+          <input class="ginput" id="gcode" placeholder="Six-digit passcode" autocomplete="one-time-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required
                  spellcheck="false" autocapitalize="characters">
           <button class="btn primary gbtn" type="submit">Continue</button>
-          <div class="gerr" id="gerr"></div>
+          <div class="gerr" role="alert" id="gerr"></div>
         </form>
       </div>
 
+      <div class="gbody" id="request-code" hidden>
+        <form id="send-code">
+          <label class="glabel" for="invite-email">Already on the waitlist?</label>
+          <input class="ginput" id="invite-email" type="email" required autocomplete="email" placeholder="Email used for the waitlist">
+          <button class="btn gbtn" type="submit">Email me a passcode</button>
+          <div class="gerr" role="status" id="send-status"></div>
+        </form>
+      </div>
       <div class="gsep"><span>or</span></div>
 
       <div class="gwait">
@@ -142,39 +149,12 @@
   </div>
 </main>
 
-<script src="gate.js?v=20260920"></script>
+<script type="module" src="/access.js"></script>
 <script src="config.js?v=20260920"></script>
 <script src="waitlist.js?v=20260920"></script>
 <script>
 (function () {
   'use strict';
-
-  var params = new URLSearchParams(location.search);
-  var next = params.get('next') || 'console.html';
-  /* only ever redirect to a page on this site */
-  if (!/^[a-zA-Z0-9._-]+\.html([?#].*)?$/.test(next)) next = 'console.html';
-
-  if (YDBGate.unlocked()) location.replace(next);
-
-  var form = document.getElementById('gform');
-  var code = document.getElementById('gcode');
-  var err  = document.getElementById('gerr');
-
-  form.addEventListener('submit', function (e) {
-    e.preventDefault();
-    var v = code.value.trim();
-    if (!v) { err.className = 'gerr'; err.textContent = 'Enter your passcode.'; return; }
-    if (YDBGate.check(v)) {
-      err.className = 'gerr gok';
-      err.textContent = 'Passcode accepted — opening the sandbox…';
-      YDBGate.unlock();
-      setTimeout(function () { location.href = next; }, 550);
-    } else {
-      err.className = 'gerr';
-      err.textContent = "That passcode isn't recognised.";
-      code.select();
-    }
-  });
 
   document.getElementById('gjoin').addEventListener('click', function () {
     this.classList.add('ghide');
@@ -224,7 +204,7 @@
 <footer class="foot"><div class="wrap in">
   <span class="mono">youdaheDB</span>
   <span class="sep">/</span><a href="home.html">Overview</a>
-  <span class="sep">/</span><a href="access.html?next=start.html">Get started</a>
+  <span class="sep">/</span><a href="access.html?next=console.html">Get started</a>
   <span class="sep">/</span><a href="access.html?next=console.html">Console</a>
   <span class="sep">/</span><a href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
   <span style="margin-left:auto;color:var(--t4)" class="mono">std-lib only · built by Youdahe Asfaw</span>

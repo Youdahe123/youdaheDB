@@ -10,4 +10,4 @@
 
 /            /home.html   302
 /index.html  /home.html   301
-/download    /download.html 200
+/download    /access.html?next=console.html 302

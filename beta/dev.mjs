@@ -12,7 +12,7 @@ const services = {
     get: (sql, ...params) => conn.prepare(sql).get(...params),
     run: (sql, ...params) => conn.prepare(sql).run(...params),
   },
-  preview: { email: "beta@example.com", inbox: new Map() },
+  preview: { email: "beta@example.com", code: "624815" },
   secret: crypto.randomUUID(),
   member: async () => crypto.randomUUID(),
   installer: async () =>
@@ -55,9 +55,11 @@ createServer(async (req, res) => {
       res.end(Buffer.from(await result.arrayBuffer()));
       return;
     }
-    const page = ["/", "/download"].includes(url.pathname)
-      ? "/download.html"
-      : url.pathname;
+    if (url.pathname === "/download") {
+      res.writeHead(302, {Location:"/access.html?next=console.html"}).end();
+      return;
+    }
+    const page = url.pathname === "/" ? "/home.html" : url.pathname;
     if (
       !/^\/[\w.-]+$|^\/beta-fonts\/[\w.-]+$/.test(page) ||
       !types[extname(page)]

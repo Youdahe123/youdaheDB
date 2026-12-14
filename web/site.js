@@ -32,10 +32,10 @@ function progress() {
 function palette() {
   var PAGES = [
     { label:'Overview',     hint:'home.html',    href:'home.html' },
-    { label:'Get started',  hint:'start.html',   href:'start.html' },
-    { label:'Download',     hint:'private Mac beta · sandbox sign-in', href:'download.html' },
+    { label:'Get started',  hint:'start.html',   href:'access.html?next=console.html' },
+    { label:'Download',     hint:'private Mac beta · sandbox sign-in', href:'access.html?next=console.html' },
     { label:'Docs',         hint:'docs.html',    href:'docs.html' },
-    { label:'Console',      hint:'console.html', href:'console.html' },
+    { label:'Console',      hint:'console.html', href:'access.html?next=console.html' },
     { label:'GitHub · repo', hint:'external',    href:'https://github.com/Youdahe123/rust-db' }
   ];
 
@@ -152,10 +152,13 @@ function palette() {
 
 /* ── download link ───────────────────────────────────────── */
 function downloadLink() {
+  document.querySelectorAll('a[href="access.html?next=start.html"],a[href="download.html"]').forEach(function (link) {
+    link.href = 'access.html?next=console.html';
+  });
   document.querySelectorAll('.topnav nav').forEach(function (nav) {
-    if (nav.querySelector('a[href="download.html"]')) return;
+    if (nav.querySelector('[data-download]')) return;
     var link = document.createElement('a');
-    link.href = 'download.html';
+    link.href = 'access.html?next=console.html';
     link.textContent = 'Download';
     if (/\/download\.html$/.test(location.pathname)) link.className = 'on';
     nav.appendChild(link);

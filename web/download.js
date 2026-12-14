@@ -9,15 +9,12 @@ const button = (label) =>
 const action = (id, label) =>
   '<button type="button" id="' + id + '">' + label + "</button>";
 const steps = [
-  "Sign in",
-  "Verification",
   "Your project",
   "Discovery",
   "Download",
 ];
 let state = {},
-  draft = {},
-  timer;
+  draft = {};
 function showError(message) {
   $("error").hidden = !message;
   $("error").textContent = message || "";
@@ -64,9 +61,7 @@ function handle(form, run) {
   };
 }
 function stage(index, title, copy, contents) {
-  clearInterval(timer);
   showError("");
-  $("preview").hidden = true;
   $("progress").innerHTML =
     steps
       .map((_, i) => '<b class="' + (i <= index ? "done" : "") + '"></b>')
@@ -75,24 +70,10 @@ function stage(index, title, copy, contents) {
     steps[index] +
     " · " +
     (index + 1) +
-    " / 5</span>";
+    " / " + steps.length + "</span>";
   view.innerHTML =
     '<div class="beta-intro"><h1 tabindex="-1">' + title + "</h1><p>" + copy + '</p></div><div class="fields">' + contents + '</div>';
   view.querySelector("h1").focus({ preventScroll: true });
-  if (state.preview && index < 2) {
-    $("preview").hidden = false;
-    $("preview").innerHTML =
-      index === 0
-        ? "Preview · Test account only. No email will be sent."
-        : 'Test inbox · <code></code> <button class="link" type="button">Fill code</button>';
-    if (index === 1) {
-      $("preview").querySelector("code").textContent = state.code;
-      $("preview").querySelector("button").onclick = () => {
-        $("code").value = state.code;
-        $("code").focus();
-      };
-    }
-  }
 }
 function reset() {
   request("logout", {})
@@ -102,67 +83,6 @@ function reset() {
       render();
     })
     .catch((e) => showError(e.message));
-}
-async function send(email) {
-  state = await request("start", { email });
-  render();
-}
-function signIn() {
-  stage(
-    0,
-    "Sign in to the sandbox",
-    "Enter the email you used to join the waitlist. We’ll send you a one-time code.",
-    '<form><label for="email">Email address</label><input type="email" required id="email" name="email" maxlength="254" autocomplete="email" placeholder="you@example.com">' +
-      button("Email me a code") +
-      '</form><p class="help">Not on the list? <a href="/access.html?next=start.html">Join the waitlist ↗</a></p>',
-  );
-  if (state.preview) {
-    $("email").value = state.testEmail;
-  }
-  handle(view.querySelector("form"), (values) => send(values.email));
-}
-function verify() {
-  stage(
-    1,
-    "Check your email",
-    'If <strong id="address"></strong> is on the beta list, your six-digit code is on its way. It expires in 10 minutes.',
-    '<form><label for="code">One-time passcode</label><input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required>' +
-      button("Verify code") +
-      '</form><div class="actions">' +
-      action("change", "Change email") +
-      action("resend", "Resend code") +
-      "</div>",
-  );
-  $("address").textContent = state.email;
-  $("code").focus({ preventScroll: true });
-  $("code").oninput = (e) => {
-    e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6);
-  };
-  $("change").onclick = reset;
-  const resend = $("resend");
-  const until = Date.now() + state.wait * 1000;
-  function cooldown() {
-    const seconds = Math.ceil((until - Date.now()) / 1000);
-    resend.disabled = seconds > 0;
-    resend.textContent =
-      seconds > 0 ? "Resend in " + seconds + "s" : "Resend code";
-    if (seconds <= 0) clearInterval(timer);
-  }
-  timer = setInterval(cooldown, 500);
-  cooldown();
-  resend.onclick = async () => {
-    resend.disabled = true;
-    try {
-      await send(state.email);
-    } catch (e) {
-      showError(e.message);
-      resend.disabled = false;
-    }
-  };
-  handle(view.querySelector("form"), async (values) => {
-    state = await request("verify", values);
-    render();
-  });
 }
 function options(name, labels) {
   return (
@@ -186,7 +106,7 @@ function options(name, labels) {
 }
 function project() {
   stage(
-    2,
+    0,
     "What will you build?",
     "Tell us about your role and your first project with youdaheDB.",
     "<form><fieldset><legend>Which best describes you?</legend>" +
@@ -208,7 +128,7 @@ function project() {
 }
 function discovery() {
   stage(
-    3,
+    1,
     "One last question",
     "Where did you first hear about youdaheDB?",
     "<form><fieldset><legend>Choose one</legend>" +
@@ -236,10 +156,10 @@ function discovery() {
 }
 function ready() {
   stage(
-    4,
+    2,
     "Welcome to the private beta.",
     "You’re one of the first people testing youdaheDB. Try a project on your Mac and let us know how it goes.",
-    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.0 · macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build is unsigned. Keep a backup of your data.</p><div class="actions"><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
+    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.0 · macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build is unsigned. Keep a backup of your data.</p><div class="actions"><a href="/console.html">Open sandbox ↗</a><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
       action("exit", "Sign out") +
       "</div>",
   );
@@ -274,7 +194,9 @@ function ready() {
   };
 }
 function render() {
-  ({ signin: signIn, verify, project, ready })[state.step]();
+  if (state.step === "project") project();
+  else if (state.step === "ready") ready();
+  else location.replace("/access.html?next=console.html");
 }
 async function init() {
   try {
