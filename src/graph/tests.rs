@@ -444,3 +444,347 @@ fn a_crash_at_any_point_leaves_no_half_edge() {
     }
     panic!("the workload never ran to completion: raise the budget");
 }
+
+// ---- neighbours (#98) ----
+
+fn all(e: &Engine, g: &str, id: &str, dir: Dir, label: Option<&str>) -> Vec<Neighbour> {
+    e.graph_neighbours(g, id, dir, label)
+        .unwrap()
+        .collect::<GraphResult<Vec<_>>>()
+        .unwrap()
+}
+
+// every row, fetched `limit` rows (or `max_bytes`) at a time through the cursor
+fn paged(
+    e: &Engine,
+    g: &str,
+    id: &str,
+    dir: Dir,
+    label: Option<&str>,
+    limit: usize,
+    max_bytes: usize,
+) -> Vec<Neighbour> {
+    let mut out: Vec<Neighbour> = Vec::new();
+    loop {
+        let after = out.last().map(|n| (n.label.clone(), n.id.clone()));
+        let page = e
+            .graph_neighbours_page(
+                g,
+                id,
+                dir,
+                label,
+                after.as_ref().map(|(l, i)| (l.as_str(), i.as_str())),
+                limit,
+                max_bytes,
+            )
+            .unwrap();
+        if page.is_empty() {
+            return out;
+        }
+        assert!(page.len() <= limit.max(1));
+        out.extend(page);
+    }
+}
+
+#[derive(Default)]
+struct Model {
+    nodes: BTreeMap<String, String>,
+    edges: BTreeMap<(String, String, String), String>,
+}
+
+impl Model {
+    fn neighbours(&self, id: &str, dir: Dir, label: Option<&str>) -> Vec<Neighbour> {
+        let mut rows: Vec<Neighbour> = self
+            .edges
+            .iter()
+            .filter(|((s, l, d), _)| {
+                (match dir {
+                    Dir::Out => s == id,
+                    Dir::In => d == id,
+                }) && label.is_none_or(|f| f == l)
+            })
+            .map(|((s, l, d), p)| Neighbour {
+                label: l.clone(),
+                id: if dir == Dir::Out {
+                    d.clone()
+                } else {
+                    s.clone()
+                },
+                props: (dir == Dir::Out).then(|| j(p)),
+            })
+            .collect();
+        rows.sort_by(|a, b| (&a.label, &a.id).cmp(&(&b.label, &b.id)));
+        rows
+    }
+}
+
+fn assert_matches(e: &Engine, m: &Model, ids: &[&str], labels: &[&str], when: &str) {
+    for id in ids {
+        assert_eq!(
+            e.graph_node("g", id).unwrap().map(|v| v.to_json()),
+            m.nodes.get(*id).cloned(),
+            "{when}: node {id}"
+        );
+        for dir in [Dir::Out, Dir::In] {
+            for label in std::iter::once(None).chain(labels.iter().map(|l| Some(*l))) {
+                let want = m.neighbours(id, dir, label);
+                assert_eq!(
+                    all(e, "g", id, dir, label),
+                    want,
+                    "{when}: {id} {dir:?} {label:?}"
+                );
+                assert_eq!(
+                    paged(e, "g", id, dir, label, 2, usize::MAX),
+                    want,
+                    "{when}: paged"
+                );
+            }
+        }
+    }
+    assert_eq!(e.graph_check("g").unwrap(), Vec::<String>::new(), "{when}");
+}
+
+#[test]
+fn model_test_across_flush_compaction_reopen_and_crash() {
+    // ids that prefix each other, and labels that do too
+    let ids = ["a", "ab", "a-", "b", "c", "é"];
+    let labels = ["L", "LL", "M"];
+    let m_env = Arc::new(MemEnv::new(21));
+    let env: EnvRef = m_env.clone();
+    let mut e = Engine::open_with_env(&env, "db").unwrap();
+    let mut m = Model::default();
+    let mut r = Rng(0x2545_f491_4f6c_dd1d);
+    let mut most_edges = 0;
+    for step in 0..400 {
+        let (a, b, l) = (r.pick(&ids), r.pick(&ids), r.pick(&labels));
+        let p = format!(r#"{{"n":{}}}"#, r.next() % 1000);
+        match r.next() % 20 {
+            0..=3 => {
+                e.graph_add_node("g", a, &j(&p)).unwrap();
+                m.nodes.insert(a.into(), p);
+            }
+            4 => {
+                let had = e.graph_remove_node("g", a).unwrap();
+                assert_eq!(had, m.nodes.remove(a).is_some());
+                m.edges.retain(|(s, _, d), _| s != a && d != a);
+            }
+            5..=6 => {
+                let had = e.graph_remove_edge("g", a, l, b).unwrap();
+                assert_eq!(
+                    had,
+                    m.edges.remove(&(a.into(), l.into(), b.into())).is_some()
+                );
+            }
+            7..=14 => match e.graph_add_edge("g", a, l, b, &j(&p)) {
+                Ok(()) => {
+                    assert!(m.nodes.contains_key(a) && m.nodes.contains_key(b));
+                    m.edges.insert((a.into(), l.into(), b.into()), p);
+                }
+                Err(GraphError::NotFound(_)) => {
+                    assert!(!m.nodes.contains_key(a) || !m.nodes.contains_key(b));
+                }
+                Err(x) => panic!("{x}"),
+            },
+            15 => e.flush().unwrap(),
+            16 => e.compact().unwrap(),
+            17 => {
+                drop(e);
+                e = Engine::open_with_env(&env, "db").unwrap();
+            }
+            // power loss: every acked write was synced, so all of it is back
+            18 => {
+                drop(e);
+                m_env.crash();
+                e = Engine::open_with_env(&env, "db").unwrap();
+            }
+            _ => {}
+        }
+        most_edges = most_edges.max(m.edges.len());
+        if step % 25 == 0 {
+            assert_matches(&e, &m, &ids, &labels, &format!("step {step}"));
+        }
+    }
+    assert_matches(&e, &m, &ids, &labels, "end");
+    // a run that never built much of a graph would prove little
+    assert!(most_edges >= 15, "the graph peaked at {most_edges} edges");
+}
+
+fn star(e: &Engine) {
+    for id in ["hub", "a", "ab", "b"] {
+        e.graph_add_node("g", id, &empty()).unwrap();
+    }
+    for (l, d) in [
+        ("A", "a"),
+        ("A", "ab"),
+        ("A", "b"),
+        ("B", "a"),
+        ("C", "hub"),
+        ("C", "b"),
+    ] {
+        e.graph_add_edge("g", "hub", l, d, &j(r#"{"w":"xxxxxxxxxx"}"#))
+            .unwrap();
+    }
+}
+
+#[test]
+fn pages_meet_at_every_cursor() {
+    let (_m, e) = db(22);
+    star(&e);
+    let want = all(&e, "g", "hub", Dir::Out, None);
+    assert_eq!(want.len(), 6);
+    for limit in 1..=7 {
+        assert_eq!(
+            paged(&e, "g", "hub", Dir::Out, None, limit, usize::MAX),
+            want
+        );
+        assert_eq!(
+            paged(&e, "g", "hub", Dir::Out, Some("A"), limit, usize::MAX),
+            all(&e, "g", "hub", Dir::Out, Some("A"))
+        );
+    }
+    // a cursor on the last row of label A: the next page starts at B
+    let page = e
+        .graph_neighbours_page("g", "hub", Dir::Out, None, Some(("A", "b")), 1, usize::MAX)
+        .unwrap();
+    assert_eq!((page[0].label.as_str(), page[0].id.as_str()), ("B", "a"));
+    // one byte of budget: every page still holds one row
+    assert_eq!(paged(&e, "g", "hub", Dir::Out, None, 100, 1), want);
+    // the self-loop shows up both ways
+    assert_eq!(all(&e, "g", "hub", Dir::In, None).len(), 1);
+}
+
+#[test]
+fn a_bad_cursor_is_refused_not_followed() {
+    let (_m, e) = db(23);
+    star(&e);
+    // a cursor in another label would start the scan before the filter's
+    // prefix and return labels in between
+    let r = e.graph_neighbours_page(
+        "g",
+        "hub",
+        Dir::Out,
+        Some("C"),
+        Some(("A", "a")),
+        10,
+        usize::MAX,
+    );
+    assert!(matches!(r, Err(GraphError::Invalid(_))), "{r:?}");
+    for after in [("A", "a\0zzz"), ("A\0", "a"), ("", "a"), ("A", "")] {
+        let r = e.graph_neighbours_page("g", "hub", Dir::Out, None, Some(after), 10, usize::MAX);
+        assert!(matches!(r, Err(GraphError::Invalid(_))), "{after:?}: {r:?}");
+    }
+}
+
+#[test]
+fn a_damaged_edge_key_is_an_error_not_a_panic() {
+    let (_m, e) = db(24);
+    e.graph_add_node("g", "a", &empty()).unwrap();
+    // under a's outgoing prefix, but with no dst part
+    let mut b = WriteBatch::new();
+    b.put(&format!("{OUT}g\0a\0L"), "{}");
+    e.write_system(b).unwrap();
+    let r: GraphResult<Vec<_>> = e
+        .graph_neighbours("g", "a", Dir::Out, None)
+        .unwrap()
+        .collect();
+    match r {
+        Err(GraphError::Io(x)) => assert_eq!(x.kind(), io::ErrorKind::InvalidData),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_writer_goes_on_while_neighbours_is_mid_way() {
+    let (_m, e) = db(25);
+    e.graph_add_node("g", "hub", &empty()).unwrap();
+    for i in 0..(PAGE_ROWS * 2 + 5) {
+        let id = format!("n{i:04}");
+        e.graph_add_node("g", &id, &empty()).unwrap();
+        e.graph_add_edge("g", "hub", "L", &id, &empty()).unwrap();
+    }
+    let mut it = e.graph_neighbours("g", "hub", Dir::Out, None).unwrap();
+    assert_eq!(it.next().unwrap().unwrap().id, "n0000");
+    // a write from another thread must not wait for the iterator
+    let (tx, rx) = std::sync::mpsc::channel();
+    let w = e.clone();
+    std::thread::spawn(move || {
+        w.graph_add_node("g", "zzz", &empty()).unwrap();
+        w.graph_add_edge("g", "hub", "L", "zzz", &empty()).unwrap();
+        tx.send(()).unwrap();
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the writer was blocked by an open iterator");
+    // ahead of the cursor, so it's seen
+    let rest: Vec<_> = it.map(|n| n.unwrap().id).collect();
+    assert_eq!(rest.len(), PAGE_ROWS * 2 + 5);
+    assert_eq!(rest.last().unwrap(), "zzz");
+}
+
+#[test]
+fn row_budget_matches_the_wire() {
+    assert_eq!(super::ROW_OVERHEAD, crate::wire::ROW_OVERHEAD);
+}
+
+#[test]
+fn graphs_and_nodes_page() {
+    let (_m, e) = db(26);
+    for g in ["a", "b", "c", "c-", "c2"] {
+        e.graph_add_node(g, "x", &empty()).unwrap();
+    }
+    assert_eq!(e.graphs_after(None, 2).unwrap(), ["a", "b"]);
+    assert_eq!(e.graphs_after(Some("b"), 10).unwrap(), ["c", "c-", "c2"]);
+    assert_eq!(
+        e.graphs_after(Some("c2"), 10).unwrap(),
+        Vec::<String>::new()
+    );
+    for id in ["n", "n\u{1}", "na", "o"] {
+        e.graph_add_node("g", id, &j(r#"{"k":1}"#)).unwrap();
+    }
+    let mut got = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = e
+            .graph_nodes_page("g", after.as_deref(), 1, usize::MAX)
+            .unwrap();
+        let Some((id, v)) = page.into_iter().next() else {
+            break;
+        };
+        assert_eq!(v.to_json(), r#"{"k":1}"#);
+        after = Some(id.clone());
+        got.push(id);
+    }
+    assert_eq!(got, ["n", "n\u{1}", "na", "o"]);
+    // another graph's nodes stay out
+    assert_eq!(
+        e.graph_nodes_page("c", None, 10, usize::MAX).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_page_stops_before_a_row_that_would_overflow_it() {
+    let (_m, e) = db(27);
+    e.graph_add_node("g", "s", &empty()).unwrap();
+    for d in ["a", "b", "c"] {
+        e.graph_add_node("g", d, &empty()).unwrap();
+        e.graph_add_edge("g", "s", "L", d, &j(r#"{"pad":"xxxxxxxxxxxxxxxxxxxx"}"#))
+            .unwrap();
+    }
+    let one = row_bytes("L", "a", r#"{"pad":"xxxxxxxxxxxxxxxxxxxx"}"#);
+    // room for two rows and most of a third: two, never three
+    let (rows, bytes, more) = e
+        .graph_neighbour_rows("g", "s", Dir::Out, None, None, 10, 3 * one - 1)
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(bytes, 2 * one);
+    assert!(more, "the third row is still there");
+    // the limit ends a page with `more` too, and the last page without it
+    let (rows, _, more) = e
+        .graph_neighbour_rows("g", "s", Dir::Out, None, None, 3, usize::MAX)
+        .unwrap();
+    assert_eq!((rows.len(), more), (3, false));
+    let (rows, _, more) = e
+        .graph_neighbour_rows("g", "s", Dir::Out, None, None, 2, usize::MAX)
+        .unwrap();
+    assert_eq!((rows.len(), more), (2, true));
+}

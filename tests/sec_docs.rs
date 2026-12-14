@@ -791,7 +791,7 @@ fn version_games_and_malformed_doc_frames() {
         assert_eq!(code(&r), ErrorCode::UNSUPPORTED_VERSION, "{min}..{max}");
     }
     let (_s, r) = raw(addr, 0, u16::MAX);
-    assert!(matches!(r, Response::Welcome { version: 2, .. }), "{r:?}");
+    assert!(matches!(r, Response::Welcome { version: 3, .. }), "{r:?}");
     // every document kind on a v1 session: BAD_REQUEST, the session lives
     let (mut s, _) = raw(addr, 1, 1);
     let reqs = [
