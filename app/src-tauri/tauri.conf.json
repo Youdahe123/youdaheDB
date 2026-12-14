@@ -34,6 +34,9 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "shortDescription": "youdaheDB: the database and its console",
     "copyright": "MIT License",
     "externalBin": [

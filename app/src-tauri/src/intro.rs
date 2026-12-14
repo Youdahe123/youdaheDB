@@ -1,15 +1,8 @@
-//! Whether the first-launch flow (black screen, intro, local welcome,
-//! walkthrough) has been seen. Kept as a marker file, `intro-seen`, in the
-//! app-data folder, so it survives a reset of the webview's storage.
-//! Removing the file shows the whole flow again.
-//!
 //! Also the welcome screen's links: the window asks for one by name and this
 //! opens its fixed address in the system browser. The webview can't open
 //! any other address this way.
 
-use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The links on the welcome screen, by the name the window uses.
@@ -55,55 +48,9 @@ pub fn open_in_browser(url: &str) -> io::Result<()> {
         .map(|_| ())
 }
 
-#[derive(Clone)]
-pub struct Intro {
-    path: PathBuf,
-}
-
-impl Intro {
-    pub fn new(app_dir: &Path) -> Intro {
-        Intro {
-            path: app_dir.join("intro-seen"),
-        }
-    }
-
-    pub fn seen(&self) -> bool {
-        self.path.exists()
-    }
-
-    pub fn set_seen(&self, seen: bool) -> io::Result<()> {
-        if seen {
-            if let Some(dir) = self.path.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            fs::write(&self.path, b"1\n")
-        } else {
-            match fs::remove_file(&self.path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                r => r,
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn marker_round_trip() {
-        let dir = std::env::temp_dir().join(format!("ydb-intro-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let intro = Intro::new(&dir);
-        assert!(!intro.seen());
-        intro.set_seen(true).unwrap();
-        assert!(intro.seen());
-        intro.set_seen(false).unwrap();
-        assert!(!intro.seen());
-        // clearing twice is fine
-        intro.set_seen(false).unwrap();
-        let _ = fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn links_are_fixed_https_addresses() {

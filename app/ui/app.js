@@ -1420,7 +1420,7 @@
 
   /* ── keys ── */
   document.addEventListener('keydown', function (e) {
-    if (YIntro.open()) return;     // the first-launch screens cover the app
+    if (YIntro.open()) return;     // the intro screens cover the app
     var mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('search-in').focus(); return; }
     if (mod && /^[1-4]$/.test(e.key)) { e.preventDefault(); setView(ORDER[+e.key - 1]); return; }
@@ -1441,7 +1441,7 @@
   setView('data');
   drawLogs(true);
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
-  // first launch: black screen, local welcome, and intro (intro.js), while the server starts
+  // Show the local welcome and intro (intro.js) on every launch, while the server starts.
   YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke });
   if (invoke) { loadProjects(); poll(); } else offline();
 })();

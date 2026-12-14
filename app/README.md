@@ -40,7 +40,7 @@ is usable.
 App-data folder: `~/Library/Application Support/dev.youdahedb.desktop` on macOS,
 `%APPDATA%\dev.youdahedb.desktop` on Windows, `~/.local/share/dev.youdahedb.desktop`
 on Linux. It holds `data/`, `users`, `credential.json`, `projects.json`, `server.pid`
-and `intro-seen`.
+and database folders.
 
 ## Screens
 
@@ -86,7 +86,7 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
 
 ⌘K jumps to a collection, a view or a project.
 
-## First launch
+## Launch intro
 
 Full-bleed black, no panels: type, hairlines and the blue do the work. The
 five levels and the graph come from one module, `ui/cine.js`, used by both
@@ -132,11 +132,11 @@ A click, Enter, Space or Esc skips straight to the welcome screen.
 | 1,990–2,440 ms | the levels close in to the stack (0.45 s), the graph fades |
 | 2,440–3,140 ms | the stack zooms through (scale 2.6) and fades (0.7 s) |
 
-**5. End.** "Thank you for choosing youdaheDB." and under it, in mono,
-"Build cool sh*i*t" with only the `i` blurred fade in, hold 1.5 s, then
+**5. End.** At 3,140 ms, "Thank you for choosing youdaheDB. Build cool shit."
+appears across two lines, with only the `i` blurred fade in, hold 1.5 s, then
 the black fades into the app on the Local project. The **Getting started**
 walkthrough opens in the bottom panel (9 steps, Next and Back, with a blue
-outline around each part of the window). About 5.1 s from the click.
+outline around each part of the window). About 5.3 s from the click.
 
 **Reduced motion** (the OS setting): no reveal, movement or fades. The
 black goes straight to the local welcome screen; the graph is one still
@@ -152,10 +152,11 @@ and so does the app's banner once inside. Links open through the `open_link`
 command (`src-tauri/src/intro.rs`), which takes a link's name, not an
 address, and opens its fixed `https://` address with the OS's opener.
 
-Every fresh launch plays the opening animation. Get Started writes
-`intro-seen` so returning users can enter the app without repeating the
-tutorial. Use **Replay intro** in ⌘K for the full walkthrough. If
-the window's scripts never run, the black lifts by itself after 4 s.
+The welcome screen and intro sequence appear on every launch. **Get Started**
+always plays the condensing and cinematic animation before showing the closing
+message and opening the in-app walkthrough. Use **Replay intro** in ⌘K to
+replay the sequence. If the window's scripts never run, the black lifts by
+itself after 4 s.
 
 ## Run in dev
 
@@ -187,11 +188,12 @@ cargo tauri build                    # this OS's installers
 cargo tauri build --bundles dmg      # or appimage
 ```
 
-Output lands in `app/src-tauri/target/release/bundle/`. Builds are unsigned:
-See the [download guide](https://youdahedb.dev/download.html) for macOS installation. Windows support is deferred to #146.
+Output lands in `app/src-tauri/target/release/bundle/`. macOS builds use an
+ad-hoc signature: they are not notarized, so macOS may still require you to
+approve the app once in Privacy & Security. Windows support is deferred to #146.
 
-CI builds `.dmg` (Apple silicon and Intel), and `.AppImage` on every
-`v*` tag for validation. During private beta only the approved Apple silicon build is distributed, through the gated download page.
+CI publishes `.dmg` installers for Apple silicon and Intel, and an `.AppImage`
+on every `v*` tag through the public GitHub Release.
 
 ## Icons
 

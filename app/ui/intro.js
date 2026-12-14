@@ -1,13 +1,12 @@
-// Each cold launch: black; the five levels of the storage engine reveal and
+// Every launch: black; the five levels of the storage engine reveal and
 // close in; the opened screen (the levels over a traversal graph on the
 // left, local welcome on the right); Get Started's surge; the end line; then
 // the app, with the in-app walkthrough in the bottom panel. The level and
 // graph animation lives in cine.js, shared by
-// the intro and Get Started. Seen-or-not lives in the app-data folder
-// (`intro_seen`, `intro_set_seen` in src-tauri/src/intro.rs), mirrored in
-// localStorage. The full state spec is in app/README.md, "First launch".
+// the intro and Get Started. The full state spec is in app/README.md,
+// "Launch intro".
 //
-// Cloud is coming soon. The first launch goes straight to the local database;
+// Cloud is coming soon. The flow goes straight to the local database;
 // no account or provider sign-in is required.
 //
 // The server starts in the background the whole time; its state shows on
@@ -16,7 +15,6 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var KEY = 'youdahedb.intro.seen';
   var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   var app = null;     // set by init(): setView, setLogTab, restart, invoke
   var stage = 0;      // 0 off, 1 closed (reveal), 2 opened, 5 Get Started, 4 in-app walkthrough
@@ -53,9 +51,7 @@
   var OPEN_MS = 800;
 
   /* ── 1: black, the five levels reveal, then close in ── */
-  var returning = false;
-  function start(hasSeenTour) {
-    returning = !!hasSeenTour;
+  function start() {
     clear();
     endTour(false);
     stage = 1;
@@ -119,18 +115,11 @@
 
   /* ── 5: Get Started: the levels centre, a surge runs through all five,
         they close in and zoom through, then the end line ── */
-  var CENTER_MS = 700, CLOSE2_MS = 450, ZOOM_MS = 700, END_AT = 500, HOLD = 1500, FADE = 300;
+  var CENTER_MS = 700, CLOSE2_MS = 450, ZOOM_MS = 700, HOLD = 1500, FADE = 300;
   $('g-start').onclick = function () { if (stage === 2) getStarted(); };
   function getStarted() {
     clear();
     stage = 5;
-    if (returning) {
-      cine.pause();
-      stage = 0;
-      skipGate();
-      return;
-    }
-    markSeen();
     if (reduce) { cv.hidden = true; end(); return; }
     cv.classList.add('out');
     cine.pose('center', CENTER_MS);
@@ -139,12 +128,12 @@
         cine.pose('closed', CLOSE2_MS);
         later(CLOSE2_MS, function () {
           cine.pose('zoom', ZOOM_MS);
-          later(END_AT, end);
+          later(ZOOM_MS, end);
         });
       });
     });
   }
-  // "Thank you for choosing youdaheDB." / "Build cool sh(i)t", held, then the app
+  // The closing message is held, then the app appears.
   function end() {
     var e = $('g-end');
     e.hidden = false;
@@ -181,7 +170,7 @@
     { h: 'Status', view: 'status', at: '#v-status .charts', tag: 'status',
       p: 'The Status screen (`⌘4`) shows the local server: its state, version, port, uptime, data folder and size on disk, ping, and recent warnings and errors. Its logs stream in this panel too.' },
     { h: 'Go anywhere with ⌘K', view: null, at: '#search', tag: '⌘K',
-      p: '`⌘K` jumps to a collection, a screen or a project. Type **Replay intro** there to see this again.' },
+      p: '`⌘K` jumps to a collection, a screen or a project. Type **Replay intro** there to replay this sequence.' },
     { h: 'Coming soon', view: null, at: '#tree-soon', tag: 'coming soon',
       p: '**Graph visualization** (use Query for nodes, edges and traversals) and the **Agent** (questions about your server, in plain words) are on the way. They’ll show up here and in the activity bar when they ship.' }
   ];
@@ -236,7 +225,6 @@
     if (app && !$('tour').hidden) app.setLogTab('logs');
     stage = 0;
     if (!done) return;
-    markSeen();
     if (was && app) app.setView('data');
   }
 
@@ -264,24 +252,6 @@
   setInterval(function () { if (stage === 4) spot(); }, 300);
   window.addEventListener('resize', spot);
 
-  /* ── seen or not ── */
-  function markSeen() {
-    try { localStorage.setItem(KEY, '1'); } catch (e) { /* private mode */ }
-    if (app && app.invoke) app.invoke('intro_set_seen', { seen: true }).catch(function () { /* the localStorage copy stands */ });
-  }
-  function seen() {
-    var local = false;
-    try { local = localStorage.getItem(KEY) === '1'; } catch (e) { /* none */ }
-    if (!app || !app.invoke) return Promise.resolve(local);
-    // the app-data marker is the truth; localStorage only if it can't be read
-    return app.invoke('intro_seen').catch(function () { return local; });
-  }
-  function skipGate() {
-    gate.classList.remove('boot');
-    gate.hidden = true;
-    appInert(false);
-  }
-
   var PILL = { starting: ['info', 'starting'], running: ['good', 'running'], stopping: ['info', 'stopping'],
     stopped: ['crit', 'stopped'], failed: ['crit', 'stopped'], offline: ['crit', 'not connected'] };
 
@@ -290,10 +260,10 @@
     init: function (api) {
       app = api;
       gate.classList.remove('boot');      // the failsafe isn't needed now
-      seen().then(start, function () { start(false); });
+      start();
     },
-    replay: function () { start(false); },
-    // true while the first-launch screens cover the app
+    replay: start,
+    // true while the intro screens cover the app
     open: function () { return stage === 1 || stage === 2 || stage === 5; },
     // the local server's state, on the opened screen:
     // { phase, addr, error }; phase 'offline' when not inside the app

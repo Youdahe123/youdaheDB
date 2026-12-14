@@ -8,11 +8,10 @@
 <link rel="stylesheet" href="intro.css">
 </head>
 <body>
-<!-- ── first launch (intro.js, cine.js): black, the five levels reveal and
-     close in, then the opened screen (levels over a traversal graph | sign-in).
-     Shown from the first paint so no app chrome flashes; intro.js hides it
-     at once on later launches, and if the scripts never run the "boot"
-     failsafe in intro.css hides it after 4 s. -->
+<!-- ── every launch (intro.js, cine.js): black, the five levels reveal and
+     close in, then the opened screen (levels over a traversal graph | welcome).
+     Shown from the first paint so no app chrome flashes; if the scripts never
+     run, the "boot" failsafe in intro.css hides it after 4 s. -->
 <div class="gate boot" id="gate" role="dialog" aria-modal="true" aria-labelledby="g-h">
   <div class="gate-drag" data-tauri-drag-region></div>
   <div class="cv" id="cv" hidden>
@@ -51,7 +50,7 @@
   <!-- after Get Started -->
   <div class="g-end" id="g-end" hidden>
     <p class="e1">Thank you for choosing youdaheDB.</p>
-    <p class="e2" aria-label="Build cool shit">Build cool sh<span class="wink" aria-hidden="true">i</span>t</p>
+    <p class="e2" aria-label="Build cool shit.">Build cool sh<span class="wink" aria-hidden="true">i</span>t.</p>
   </div>
 </div>
 <div class="app">

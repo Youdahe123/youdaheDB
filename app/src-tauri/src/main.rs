@@ -18,7 +18,6 @@ mod sidecar;
 use tauri::{Manager, RunEvent, State};
 
 use db::{Cond, Db, DbError, DbResult, Index, One, Rows};
-use intro::Intro;
 use projects::{ProjectView, Projects};
 use sidecar::{Connected, LogLine, Sidecar, Snapshot};
 
@@ -119,19 +118,6 @@ async fn data_dir_bytes(s: State<'_, Sidecar>) -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(move || s.data_dir_bytes())
         .await
         .map_err(|e| e.to_string())?
-}
-
-/* ── first launch: the local intro and welcome screen ── */
-
-#[tauri::command]
-fn intro_seen(i: State<'_, Intro>) -> bool {
-    i.seen()
-}
-
-/// `seen: false` shows the intro again on the next launch.
-#[tauri::command]
-fn intro_set_seen(i: State<'_, Intro>, seen: bool) -> Result<(), String> {
-    i.set_seen(seen).map_err(|e| e.to_string())
 }
 
 /// Opens one of the welcome screen's links, by name, in the system browser.
@@ -334,7 +320,6 @@ fn main() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let projects = Projects::new(&dir);
-            app.manage(Intro::new(&dir));
             let sidecar = Sidecar::new(dir);
             sidecar.launch();
             app.manage(Db::new(sidecar.clone()));
@@ -357,8 +342,6 @@ fn main() {
             project_open,
             project_remove,
             data_dir_bytes,
-            intro_seen,
-            intro_set_seen,
             open_link,
             graph_save,
             db_sql,
