@@ -156,6 +156,14 @@ impl Gate {
     }
 }
 
+struct OpenGateOnDrop(Arc<Gate>);
+
+impl Drop for OpenGateOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
 // opens the gate and lets every hold go on drop, so a failing test fails
 // instead of hanging in the engine's drop
 struct Release(Arc<Gate>, Arc<common::Hooks>);
@@ -626,7 +634,8 @@ fn write_amplification_limits_are_invalid_document_never_engine() {
 
 #[test]
 fn a_document_failing_a_building_index_leaves_ready_ones_working() {
-    let e = mem_engine(8);
+    let mem: EnvRef = Arc::new(MemEnv::new(8));
+    let e = Engine::open_with_env(&mem, "db").unwrap();
     e.create_index("c", "r").unwrap();
     settle(&e, "c");
     for i in 0..300 {
@@ -637,6 +646,15 @@ fn a_document_failing_a_building_index_leaves_ready_ones_working() {
         )
         .unwrap();
     }
+    drop(e);
+
+    let gate = Arc::new(Gate::default());
+    let env: EnvRef = Arc::new(GateEnv {
+        inner: mem,
+        gate: gate.clone(),
+    });
+    let e = Engine::open_with_env(&env, "db").unwrap();
+    let _release_gate = OpenGateOnDrop(gate.clone());
     e.create_index("c", "b").unwrap();
     // over the cap for b only once r's entry counts: r is ready, so b fails
     let vs: Vec<String> = (0..2000).map(|i| i.to_string()).collect();
@@ -646,6 +664,7 @@ fn a_document_failing_a_building_index_leaves_ready_ones_working() {
         &j(&format!("{{\"r\":1,\"b\":[{}]}}", vs.join(","))),
     )
     .unwrap();
+    gate.open();
     settle(&e, "c");
     assert!(matches!(state(&e, "c", "b"), IndexState::Failed(_)));
     assert!(matches!(
