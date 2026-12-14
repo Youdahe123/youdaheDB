@@ -14,11 +14,9 @@ SQLite store is in memory and resets when the process exits. Each fresh
 preview login gets a new identity so the questions can be reviewed again.
 This server must stay loopback-only. It never loads Supabase or Resend keys.
 
-## Hosted mode, after approval
+## Hosted mode
 
-The static site alone cannot authorize downloads. Use the separate Worker
-configuration in this directory with the same web assets. The existing root
-deployment is unchanged. Only use the hosted handler in worker.mjs for a
+The static site alone cannot authorize downloads. Production uses the root wrangler.jsonc. Use the example in this directory for staging with separate bindings. Only use the hosted handler in worker.mjs for a
 shared environment. It contains no development mail sink.
 
 - Create a private D1 database with schema.sql. Profiles use the Supabase
@@ -32,7 +30,7 @@ shared environment. It contains no development mail sink.
   Only an eligible sign-in triggers a transactional message. Codes expire after
   ten minutes and five unsuccessful attempts. Delivery errors are logged by
   status without the recipient or passcode.
-- Keep R2 private with no public URL or domain. Put the approved Apple silicon
+- Keep the MAC_BUILDS KV namespace private. Put the approved Apple silicon
   DMG at youdaheDB-0.1.0-arm64.dmg. Never attach the installer to a public release.
 - Validate with a dedicated test address before switching site traffic. Test
   sign-in, an uninvited address, expiration, sign-out and direct installer

@@ -1,17 +1,31 @@
 {
-  // Static site deploy. There is no Worker script — `assets.directory` is the
-  // whole thing, so Cloudflare just serves web/ straight from its edge.
   "name": "youdahedb",
+  "main": "beta/worker.mjs",
   "compatibility_date": "2026-09-17",
   "assets": {
     "directory": "./web",
-    // Serve files at their real paths. Every internal link in the site is
-    // written as "docs.html", so the alternative (auto-trailing-slash) made
-    // each one a 307 redirect to the extensionless URL — an extra round trip
-    // on every click. "none" makes them all direct 200s. The cost is that "/"
-    // matches no file either, so web/_redirects routes the bare domain to
-    // home.html — otherwise the root falls through to not_found_handling.
+    "binding": "ASSETS",
     "html_handling": "none",
-    "not_found_handling": "404-page"
-  }
+    "not_found_handling": "404-page",
+    "run_worker_first": [
+      "/api/beta/*"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "BETA_DB",
+      "database_name": "youdahedb-beta",
+      "database_id": "b5e87359-0e76-4f17-8a2b-c57158411731"
+    }
+  ],
+  "vars": {
+    "SUPABASE_URL": "https://bhsshtrjkemrdxfwimyr.supabase.co",
+    "BETA_CUTOFF": "2026-12-14T19:23:59Z"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "MAC_BUILDS",
+      "id": "94b525be212b43dba706ce8ef92bb7f6"
+    }
+  ]
 }
