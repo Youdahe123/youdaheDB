@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use youdaheDB::config::Config;
 use youdaheDB::env::std_env;
+use youdaheDB::log::Level;
 use youdaheDB::Engine;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -197,6 +198,7 @@ fn bad_settings_exit_2_naming_where_they_came_from() {
         (vec!["--listen", "0.0.0.0:7878"], "allow_plaintext_remote"),
         (vec!["--listen", "example.com:1"], "must be IP:PORT"),
         (vec!["--memtable-size", "4MB"], "ambiguous"),
+        (vec!["--log-level", "loud"], "--log-level: log.level"),
         (
             vec!["--config", "/nonexistent/ydb.toml"],
             "can't read config /nonexistent/ydb.toml",
@@ -222,6 +224,28 @@ fn bad_settings_exit_2_naming_where_they_came_from() {
         assert!(out.stdout.is_empty(), "{args:?}");
     }
     assert!(!data.exists(), "a bad config created the data dir");
+}
+
+// #47: the flag beats the file, which beats the default (info)
+#[test]
+fn log_level_flag_beats_the_file() {
+    let home = Dir::new("log");
+    let file = write(&home.0, "db.toml", "[log]\nlevel = \"warn\"\n");
+    for (args, want) in [
+        (vec![], Level::Info),
+        (vec!["--config", file.as_str()], Level::Warn),
+        (
+            vec!["--log-level", "debug", "--config", file.as_str()],
+            Level::Debug,
+        ),
+    ] {
+        let mut a = vec!["--print-config"];
+        a.extend(&args);
+        let out = server(&a);
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        let printed = Config::parse(&text(&out.stdout), "stdout").unwrap();
+        assert_eq!(printed.log.level, want, "{args:?}");
+    }
 }
 
 #[test]
