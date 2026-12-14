@@ -54,7 +54,12 @@ export default {
             },
           });
           if (!result.ok) throw Error("Waitlist lookup unavailable");
-          return (await result.json())[0]?.id || null;
+          const member = (await result.json())[0]?.id;
+          if (member) return member;
+          const invite = await BETA_DB.prepare(
+            "SELECT member FROM beta_invites WHERE email = ?",
+          ).bind(email).first();
+          return invite?.member || null;
         },
         deliver(email, code) {
           // Keep the response identical whether or not this address was invited.

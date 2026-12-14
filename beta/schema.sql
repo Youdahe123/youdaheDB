@@ -22,3 +22,9 @@ CREATE TABLE IF NOT EXISTS beta_profiles (
   source TEXT NOT NULL,
   completed INTEGER NOT NULL
 );
+
+-- Individual invitations outside the original cohort still require email verification.
+CREATE TABLE IF NOT EXISTS beta_invites (
+  email TEXT PRIMARY KEY,
+  member TEXT UNIQUE NOT NULL
+);
