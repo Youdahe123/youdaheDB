@@ -152,9 +152,9 @@ and so does the app's banner once inside. Links open through the `open_link`
 command (`src-tauri/src/intro.rs`), which takes a link's name, not an
 address, and opens its fixed `https://` address with the OS's opener.
 
-Get Started writes `intro-seen` to the app-data folder; later launches go
-straight to the app. Type **Replay intro** in ⌘K to replay the intro and
-local tutorial, or delete that file to see them again on next launch. If
+Every fresh launch plays the opening animation. Get Started writes
+`intro-seen` so returning users can enter the app without repeating the
+tutorial. Use **Replay intro** in ⌘K for the full walkthrough. If
 the window's scripts never run, the black lifts by itself after 4 s.
 
 ## Run in dev

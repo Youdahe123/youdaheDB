@@ -1,4 +1,4 @@
-// First launch: black; the five levels of the storage engine reveal and
+// Each cold launch: black; the five levels of the storage engine reveal and
 // close in; the opened screen (the levels over a traversal graph on the
 // left, local welcome on the right); Get Started's surge; the end line; then
 // the app, with the in-app walkthrough in the bottom panel. The level and
@@ -53,7 +53,9 @@
   var OPEN_MS = 800;
 
   /* ── 1: black, the five levels reveal, then close in ── */
-  function start() {
+  var returning = false;
+  function start(hasSeenTour) {
+    returning = !!hasSeenTour;
     clear();
     endTour(false);
     stage = 1;
@@ -122,6 +124,12 @@
   function getStarted() {
     clear();
     stage = 5;
+    if (returning) {
+      cine.pause();
+      stage = 0;
+      skipGate();
+      return;
+    }
     markSeen();
     if (reduce) { cv.hidden = true; end(); return; }
     cv.classList.add('out');
@@ -282,9 +290,9 @@
     init: function (api) {
       app = api;
       gate.classList.remove('boot');      // the failsafe isn't needed now
-      seen().then(function (s) { if (s) skipGate(); else start(); }, skipGate);
+      seen().then(start, function () { start(false); });
     },
-    replay: start,
+    replay: function () { start(false); },
     // true while the first-launch screens cover the app
     open: function () { return stage === 1 || stage === 2 || stage === 5; },
     // the local server's state, on the opened screen:

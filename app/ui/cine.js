@@ -158,7 +158,7 @@
       stage.style.transform = m === 'open' ? '' : m === 'zoom' ? 'translateX(' + dx + 'px) scale(2.6)' : 'translateX(' + dx + 'px)';
       layers.forEach(function (li, i) {
         var stack = m === 'closed' || m === 'zoom';
-        li.style.transform = stack && bands[i] ? 'translateY(' + Math.round(mid - bands[i].y + (i - 2) * 5) + 'px) scaleY(.5)' : '';
+        li.style.transform = stack && bands[i] ? 'translateY(' + Math.round(mid - bands[i].y + (i - 2) * Math.round(bands[i].h * .75)) + 'px) scaleY(.65)' : '';
       });
       if (!ms) void stage.offsetWidth;
     }
