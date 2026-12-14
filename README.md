@@ -88,7 +88,7 @@ Five layers, each owning one concern in the data lifecycle. The storage layer is
 
 Use the [Python SDK](sdk/python/README.md), [Node.js and TypeScript SDK](sdk/node/README.md) or [SQL queries](docs/sql.md) with your desktop project or a standalone local server. See [building the SDKs](sdk/README.md).
 
-For the desktop app, use the [downloads page](https://youdahedb.dev/download.html) for unsigned macOS and Linux installers. Open **Projects**, enter a name and choose **Create local project**. In **Data**, choose **New document** to create your first collection. The [desktop guide](app/README.md) includes a two-node traversal example and instructions for building from source.
+For the desktop app, use the [downloads page](https://youdahedb.dev/download.html) to sign in for the private Apple silicon Mac beta. Open **Projects**, enter a name and choose **Create local project**. In **Data**, choose **New document** to create your first collection. The [desktop guide](app/README.md) includes a two-node traversal example and instructions for building from source.
 
 ### Standalone server and CLI
 

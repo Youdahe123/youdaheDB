@@ -191,8 +191,7 @@ Output lands in `app/src-tauri/target/release/bundle/`. Builds are unsigned:
 See the [download guide](https://youdahedb.dev/download.html) for macOS installation. Windows support is deferred to #146.
 
 CI builds `.dmg` (Apple silicon and Intel), and `.AppImage` on every
-`v*` tag and attaches them to the release, next to the server binaries (the
-`app` job in `.github/workflows/release.yml`).
+`v*` tag for validation. During private beta only the approved Apple silicon build is distributed, through the gated download page.
 
 ## Icons
 

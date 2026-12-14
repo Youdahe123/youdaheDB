@@ -1,179 +1,289 @@
-(function () {
-'use strict';
+import { roles, sources } from "./beta-options.mjs";
 
-var REPO = 'Youdahe123/youdaheDB';
-var RELEASES = 'https://api.github.com/repos/' + REPO + '/releases/latest';
-var APP_TARGETS = [
-  { suffix: '-aarch64-apple-darwin.dmg', label: 'macOS · Apple silicon', os: 'mac' },
-  { suffix: '-x86_64-apple-darwin.dmg', label: 'macOS · Intel', os: 'mac' },
-  { suffix: '-x86_64-unknown-linux-gnu.AppImage', label: 'Linux · x86_64', os: 'linux' },
-  { suffix: '-x86_64-pc-windows-msvc.msi', label: 'Windows · x86_64', os: 'windows' }
+const $ = (id) => document.getElementById(id);
+const view = $("screen");
+const arrow =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>';
+const button = (label) =>
+  '<button class="primary" type="submit">' + label + arrow + "</button>";
+const action = (id, label) =>
+  '<button type="button" id="' + id + '">' + label + "</button>";
+const steps = [
+  "Sign in",
+  "Verification",
+  "Your project",
+  "Discovery",
+  "Download",
 ];
-var SERVER_TARGETS = [
-  { suffix: '-aarch64-apple-darwin.tar.gz', label: 'macOS · Apple silicon' },
-  { suffix: '-x86_64-apple-darwin.tar.gz', label: 'macOS · Intel' },
-  { suffix: '-x86_64-unknown-linux-musl.tar.gz', label: 'Linux · x86_64' },
-  { suffix: '-aarch64-unknown-linux-musl.tar.gz', label: 'Linux · ARM64' },
-  { suffix: '-x86_64-pc-windows-msvc.zip', label: 'Windows · x86_64' }
-];
-
-function platform() {
-  var name = navigator.userAgentData && navigator.userAgentData.platform
-    ? navigator.userAgentData.platform
-    : navigator.platform || navigator.userAgent;
-  name = name.toLowerCase();
-  if (/win/.test(name)) return 'windows';
-  if (/mac|iphone|ipad/.test(name)) return 'mac';
-  if (/linux|x11/.test(name)) return 'linux';
-  return 'other';
+let state = {},
+  draft = {},
+  timer;
+function showError(message) {
+  $("error").hidden = !message;
+  $("error").textContent = message || "";
 }
-
-function architecture() {
-  if (!navigator.userAgentData || !navigator.userAgentData.getHighEntropyValues) {
-    return Promise.resolve(null);
-  }
-  return navigator.userAgentData.getHighEntropyValues(['architecture'])
-    .then(function (values) {
-      return values.architecture === 'arm' ? 'aarch64' : 'x86_64';
-    })
-    .catch(function () { return null; });
-}
-
-function assetEnding(assets, suffix) {
-  return assets.find(function (asset) { return asset.name.endsWith(suffix); });
-}
-
-function checksums(assets) {
-  var hashes = new Map();
-  assets.forEach(function (asset) {
-    if (asset.digest && asset.digest.indexOf('sha256:') === 0) {
-      hashes.set(asset.name, asset.digest.slice('sha256:'.length));
+async function request(route, body) {
+  const response = await fetch(
+    "/api/beta/" + route,
+    body === undefined
+      ? { cache: "no-store" }
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+  );
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 401) {
+      draft = {};
+      state = await request("session");
+      render();
     }
-  });
-  var sums = assetEnding(assets, 'SHA256SUMS');
-  var missing = assets.some(function (asset) {
-    return asset !== sums && !hashes.has(asset.name);
-  });
-  if (!missing || !sums) {
-    return Promise.resolve(hashes);
+    throw new Error(
+      result.error || "The sandbox is unavailable. Please try again.",
+    );
   }
-  return fetch(sums.browser_download_url)
-    .then(function (response) {
-      if (!response.ok) throw new Error('checksums unavailable');
-      return response.text();
-    })
-    .then(function (body) {
-      body.split(/\r?\n/).forEach(function (line) {
-        var match = line.match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
-        if (match && !hashes.has(match[2])) hashes.set(match[2], match[1]);
-      });
-      return hashes;
-    })
-    .catch(function () { return hashes; });
+  return result;
 }
-
-function element(tag, className, text) {
-  var node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text) node.textContent = text;
-  return node;
+function handle(form, run) {
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const submit = form.querySelector("[type=submit]");
+    if (submit.disabled) return;
+    showError("");
+    const values = Object.fromEntries(new FormData(form));
+    submit.disabled = true;
+    try {
+      await run(values);
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      submit.disabled = false;
+    }
+  };
 }
-
-function card(container, asset, label, hashes) {
-  var item = element('article', 'download-item');
-  item.appendChild(element('div', 'label', asset.name));
-  item.appendChild(element('h3', '', label));
-  var link = element('a', 'btn primary', 'Download');
-  link.href = asset.browser_download_url;
-  link.setAttribute('rel', 'noopener');
-  item.appendChild(link);
-
-  var hash = hashes.get(asset.name);
-  if (hash) {
-    item.appendChild(element('span', 'checksum', 'SHA-256  ' + hash));
-  } else {
-    var sums = element('a', 'checksum', 'View SHA256SUMS');
-    sums.href = 'https://github.com/' + REPO + '/releases/latest/download/SHA256SUMS';
-    sums.target = '_blank';
-    sums.rel = 'noopener';
-    item.appendChild(sums);
+function stage(index, title, copy, contents) {
+  clearInterval(timer);
+  showError("");
+  $("preview").hidden = true;
+  $("progress").innerHTML =
+    steps
+      .map((_, i) => '<b class="' + (i <= index ? "done" : "") + '"></b>')
+      .join("") +
+    "<span>" +
+    steps[index] +
+    " · " +
+    (index + 1) +
+    " / 5</span>";
+  view.innerHTML =
+    '<h1 tabindex="-1">' + title + "</h1><p>" + copy + "</p>" + contents;
+  view.querySelector("h1").focus({ preventScroll: true });
+  if (state.preview && index < 2) {
+    $("preview").hidden = false;
+    $("preview").innerHTML =
+      index === 0
+        ? "Dev preview · Use the prefilled test account. No email will be sent."
+        : 'Test inbox · <code></code> <button class="link" type="button">Fill code</button>';
+    if (index === 1) {
+      $("preview").querySelector("code").textContent = state.code;
+      $("preview").querySelector("button").onclick = () => {
+        $("code").value = state.code;
+        $("code").focus();
+      };
+    }
   }
-  container.appendChild(item);
 }
-
-function empty(container, message) {
-  container.appendChild(element('p', 'lede', message));
-}
-
-function load() {
-  var status = document.getElementById('release-status');
-  var appDownloads = document.getElementById('app-downloads');
-  var serverDownloads = document.getElementById('server-downloads');
-  var windowsNote = document.getElementById('windows-note');
-  var os = platform();
-
-  fetch(RELEASES, { headers: { Accept: 'application/vnd.github+json' } })
-    .then(function (response) {
-      if (response.status === 404) throw new Error('No stable release has been published yet.');
-      if (!response.ok) throw new Error('Could not load the latest release.');
-      return response.json();
+function reset() {
+  request("logout", {})
+    .then((result) => {
+      state = result;
+      draft = {};
+      render();
     })
-    .then(function (release) {
-      return checksums(release.assets || []).then(function (hashes) {
-        status.replaceChildren();
-        status.appendChild(document.createTextNode('Latest release: '));
-        var version = element('a', '', release.tag_name);
-        version.href = release.html_url;
-        version.target = '_blank';
-        version.rel = 'noopener';
-        status.appendChild(version);
-
-        var appEntries = APP_TARGETS.map(function (target) {
-          return { target: target, asset: assetEnding(release.assets, target.suffix) };
-        }).filter(function (entry) { return entry.asset; });
-        if (os === 'mac') {
-          architecture().then(function (arch) {
-            appEntries.sort(function (a, b) {
-              return Number(b.target.suffix.indexOf(arch || 'aarch64') > -1) -
-                Number(a.target.suffix.indexOf(arch || 'aarch64') > -1);
-            });
-            renderApps(appEntries, os, hashes, appDownloads, windowsNote);
-          });
-        } else {
-          renderApps(appEntries, os, hashes, appDownloads, windowsNote);
-        }
-
-        var serverEntries = SERVER_TARGETS.map(function (target) {
-          return { target: target, asset: assetEnding(release.assets, target.suffix) };
-        }).filter(function (entry) { return entry.asset; });
-        serverEntries.forEach(function (entry) {
-          card(serverDownloads, entry.asset, entry.target.label, hashes);
-        });
-        if (!serverEntries.length) empty(serverDownloads, 'Server archives are not attached to this release.');
-      });
-    })
-    .catch(function (error) {
-      status.textContent = error.message + ' Check the release page for updates.';
-      var releases = element('a', '', 'View GitHub Releases');
-      releases.href = 'https://github.com/' + REPO + '/releases';
-      releases.target = '_blank';
-      releases.rel = 'noopener';
-      status.appendChild(document.createTextNode(' '));
-      status.appendChild(releases);
-      empty(appDownloads, 'Installers will appear here when the first release is published.');
-      empty(serverDownloads, 'Server archives will appear here when the first release is published.');
-    });
+    .catch((e) => showError(e.message));
 }
-
-function renderApps(entries, os, hashes, container, windowsNote) {
-  var matching = entries.filter(function (entry) { return entry.target.os === os; });
-  var shown = matching.length ? matching : entries;
-  shown.forEach(function (entry) {
-    card(container, entry.asset, entry.target.label, hashes);
+async function send(email) {
+  state = await request("start", { email });
+  render();
+}
+function signIn() {
+  stage(
+    0,
+    "Sign in to the sandbox",
+    "Use the email you joined the waitlist with to access the youdaheDB desktop beta.",
+    '<form><label for="email">Email address</label><input type="email" required id="email" name="email" maxlength="254" autocomplete="email" placeholder="you@example.com">' +
+      button("Email me a code") +
+      '</form><p class="help">Not on the list? <a href="/access.html?next=start.html">Join the waitlist ↗</a></p>',
+  );
+  if (state.preview) {
+    $("email").value = state.testEmail;
+  }
+  handle(view.querySelector("form"), (values) => send(values.email));
+}
+function verify() {
+  stage(
+    1,
+    "Check your email",
+    'If <strong id="address"></strong> is on the beta list, your six-digit code is on its way. It expires in 10 minutes.',
+    '<form><label for="code">One-time passcode</label><input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required>' +
+      button("Verify code") +
+      '</form><div class="actions">' +
+      action("change", "Change email") +
+      action("resend", "Resend code") +
+      "</div>",
+  );
+  $("address").textContent = state.email;
+  $("code").focus({ preventScroll: true });
+  $("code").oninput = (e) => {
+    e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6);
+  };
+  $("change").onclick = reset;
+  const resend = $("resend");
+  const until = Date.now() + state.wait * 1000;
+  function cooldown() {
+    const seconds = Math.ceil((until - Date.now()) / 1000);
+    resend.disabled = seconds > 0;
+    resend.textContent =
+      seconds > 0 ? "Resend in " + seconds + "s" : "Resend code";
+    if (seconds <= 0) clearInterval(timer);
+  }
+  timer = setInterval(cooldown, 500);
+  cooldown();
+  resend.onclick = async () => {
+    resend.disabled = true;
+    try {
+      await send(state.email);
+    } catch (e) {
+      showError(e.message);
+      resend.disabled = false;
+    }
+  };
+  handle(view.querySelector("form"), async (values) => {
+    state = await request("verify", values);
+    render();
   });
-  if (!shown.length) empty(container, 'No desktop installer is attached to the latest release.');
-  windowsNote.classList.toggle('hidden', os !== 'windows' || matching.length > 0);
 }
-
-load();
-})();
+function options(name, labels) {
+  return (
+    '<div class="options">' +
+    labels
+      .map(
+        (label) =>
+          '<label><input type="radio" name="' +
+          name +
+          '" value="' +
+          label +
+          '" required ' +
+          (draft[name] === label ? "checked" : "") +
+          "><span>" +
+          label +
+          "</span></label>",
+      )
+      .join("") +
+    "</div>"
+  );
+}
+function project() {
+  stage(
+    2,
+    "What will you build?",
+    "Tell us a little about yourself and the project you’d like to try with youdaheDB.",
+    "<form><fieldset><legend>Which best describes you?</legend>" +
+      options("role", roles) +
+      '</fieldset><label for="project">What are you looking to build?</label><textarea id="project" name="project" maxlength="500" rows="3" required placeholder="A local knowledge graph for my notes…"></textarea>' +
+      button("Continue") +
+      '</form><div class="actions">' +
+      action("exit", "Sign out") +
+      "</div>",
+  );
+  $("project").value = draft.project || "";
+  $("exit").onclick = reset;
+  handle(view.querySelector("form"), (values) => {
+    if (!values.project.trim())
+      throw new Error("Tell us what you plan to build.");
+    Object.assign(draft, values);
+    discovery();
+  });
+}
+function discovery() {
+  stage(
+    3,
+    "How did you find us?",
+    "Where did you first hear about youdaheDB?",
+    "<form><fieldset><legend>Choose one</legend>" +
+      options("source", sources) +
+      "</fieldset>" +
+      button("Finish onboarding") +
+      '</form><div class="actions">' +
+      action("back", "← Back") +
+      action("exit", "Sign out") +
+      "</div>",
+  );
+  $("back").onclick = () => {
+    Object.assign(
+      draft,
+      Object.fromEntries(new FormData(view.querySelector("form"))),
+    );
+    project();
+  };
+  $("exit").onclick = reset;
+  handle(view.querySelector("form"), async (values) => {
+    state = await request("complete", { ...draft, ...values });
+    draft = {};
+    render();
+  });
+}
+function ready() {
+  stage(
+    4,
+    "Welcome to the private beta.",
+    "You’re part of the first group testing youdaheDB. Try it with a test project and tell us what works and what gets in the way.",
+    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.0 · macOS only · Apple silicon</span></div></div><a class="primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build is unsigned. Keep a backup of your data.</p><div class="actions"><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
+      action("exit", "Sign out") +
+      "</div>",
+  );
+  $("exit").onclick = reset;
+  $("download").onclick = async (e) => {
+    e.preventDefault();
+    const link = e.currentTarget;
+    if (link.ariaBusy === "true") return;
+    link.ariaBusy = "true";
+    showError("");
+    try {
+      const response = await fetch(link.href, { cache: "no-store" });
+      if (response.status === 401) {
+        state = await request("session");
+        render();
+        throw new Error("Please sign in again to download.");
+      }
+      if (!response.ok)
+        throw new Error(
+          "The installer is unavailable. Please try again later.",
+        );
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(await response.blob());
+      a.download = "youdaheDB-0.1.0-arm64.dmg";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      link.ariaBusy = "false";
+    }
+  };
+}
+function render() {
+  ({ signin: signIn, verify, project, ready })[state.step]();
+}
+async function init() {
+  try {
+    state = await request("session");
+    render();
+  } catch (e) {
+    view.innerHTML =
+      '<h1>Sandbox unavailable</h1><p>We couldn’t open your beta session.</p><button class="primary" id="retry">Try again</button>';
+    $("retry").onclick = init;
+  }
+}
+init();

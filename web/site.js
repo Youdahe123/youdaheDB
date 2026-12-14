@@ -33,7 +33,7 @@ function palette() {
   var PAGES = [
     { label:'Overview',     hint:'home.html',    href:'home.html' },
     { label:'Get started',  hint:'start.html',   href:'start.html' },
-    { label:'Download',     hint:'desktop app and server binaries', href:'download.html' },
+    { label:'Download',     hint:'private Mac beta · sandbox sign-in', href:'download.html' },
     { label:'Docs',         hint:'docs.html',    href:'docs.html' },
     { label:'Console',      hint:'console.html', href:'console.html' },
     { label:'GitHub · repo', hint:'external',    href:'https://github.com/Youdahe123/rust-db' }

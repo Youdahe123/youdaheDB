@@ -1,0 +1,24 @@
+-- Private Cloudflare D1 binding BETA_DB. No database credentials in the browser.
+CREATE TABLE IF NOT EXISTS beta_sessions (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  member TEXT,
+  proof TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  stage TEXT NOT NULL,
+  sent INTEGER NOT NULL,
+  expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS beta_expiry ON beta_sessions(expires);
+CREATE TABLE IF NOT EXISTS beta_limits (
+  id TEXT PRIMARY KEY,
+  requests INTEGER NOT NULL,
+  expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS beta_profiles (
+  member TEXT PRIMARY KEY,
+  role TEXT NOT NULL,
+  project TEXT NOT NULL,
+  source TEXT NOT NULL,
+  completed INTEGER NOT NULL
+);

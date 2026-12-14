@@ -1,7 +1,7 @@
 # Release binaries (#124). On a v* tag: build the server and CLI for every
 # platform, smoke-test each build, build the desktop app's unsigned Mac/Linux
 # installers (#132: .dmg, .AppImage; Windows waits for #146), then publish one
-# GitHub Release with every archive, installer and SHA256SUMS. A pull request
+# GitHub Release with CLI/server archives and SHA256SUMS only. A pull request
 # that changes this file builds and smoke-tests without publishing.
 name: Release
 
@@ -176,26 +176,13 @@ jobs:
           cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
           --config '{"build":{"beforeBuildCommand":null}}' -- --locked
 
-      - name: Collect
-        id: collect
+      # Private beta installers stay off GitHub Releases and public CI artifacts.
+      # The beta Worker reads only the approved build from private storage.
+      - name: Verify desktop bundle
+        working-directory: app/src-tauri
         run: |
-          dir="app/src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}"
-          case "${{ matrix.bundle }}" in
-            dmg) ext=dmg ;; msi) ext=msi ;; appimage) ext=AppImage ;;
-          esac
-          src="$(ls "$dir"/*."$ext" | head -1)"
-          [ -n "$src" ] || { echo "::error::no .$ext in $dir"; ls -R "$dir"; exit 1; }
-          mkdir -p dist
-          file="youdahedb-app-${{ steps.version.outputs.version }}-${{ matrix.target }}.$ext"
-          cp "$src" "dist/$file"
-          echo "file=$file" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-${{ matrix.target }}
-          path: dist/${{ steps.collect.outputs.file }}
-          if-no-files-found: error
-          retention-days: 7
+          dir="target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}"
+          test -n "$(find "$dir" -type f \( -name '*.dmg' -o -name '*.AppImage' \) -size +0 -print -quit)"
 
   release:
     name: publish

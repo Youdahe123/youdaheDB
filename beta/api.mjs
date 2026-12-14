@@ -1,0 +1,231 @@
+import { roles, sources } from "../web/beta-options.mjs";
+
+const encoder = new TextEncoder();
+const token = () => crypto.randomUUID().replaceAll("-", "");
+const digest = async (value) =>
+  Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", encoder.encode(value)),
+    ),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+function passcode() {
+  let n;
+  do {
+    n = crypto.getRandomValues(new Uint32Array(1))[0];
+  } while (n >= 4294000000);
+  return String(n % 1000000).padStart(6, "0");
+}
+const headers = {
+  "Cache-Control": "private, no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+};
+const error = (status, message) =>
+  Response.json({ error: message }, { status, headers });
+const invalid = () =>
+  error(
+    400,
+    "That code is invalid or expired. Check your latest code or request a new one.",
+  );
+const login = () => error(401, "Please sign in again.");
+
+// Preview supplies an isolated mail sink and mock membership. The deployed
+// Worker never imports the development server or enables the test inbox.
+export async function beta(request, services) {
+  const { db, preview, secret } = services;
+  const url = new URL(request.url);
+  const path = url.pathname.slice("/api/beta/".length);
+  const now = Math.floor(Date.now() / 1000);
+  const cookie = preview ? "ydb_preview" : "__Host-ydb_beta";
+  const raw = request.headers
+    .get("cookie")
+    ?.split(/;\s*/)
+    .find((v) => v.startsWith(cookie + "="))
+    ?.slice(cookie.length + 1);
+  const id = raw && /^[0-9a-f]{32}$/.test(raw) ? await digest(raw) : "";
+  const row = id
+    ? await db.get(
+        "SELECT * FROM beta_sessions WHERE id=? AND expires>?",
+        id,
+        now,
+      )
+    : null;
+  function reply(data, session, seconds = 86400) {
+    const h = new Headers(headers);
+    if (session !== undefined)
+      h.set(
+        "Set-Cookie",
+        cookie +
+          "=" +
+          session +
+          "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
+          seconds +
+          (preview ? "" : "; Secure"),
+      );
+    return Response.json(
+      {
+        ...data,
+        ...(preview ? { preview: true, testEmail: preview.email } : {}),
+      },
+      { headers: h },
+    );
+  }
+  function challenge(email, wait, code, session) {
+    return reply(
+      { step: "verify", email, wait, ...(preview ? { code } : {}) },
+      session,
+      600,
+    );
+  }
+  if (request.method === "GET" && path === "session") {
+    if (!row) return reply({ step: "signin" });
+    if (row.stage === "verify")
+      return challenge(
+        row.email,
+        Math.max(0, row.sent + 60 - now),
+        preview?.inbox.get(id),
+      );
+    return reply({ step: row.stage });
+  }
+  if (request.method === "GET" && path === "installer") {
+    if (row?.stage !== "ready" || !row.member) return login();
+    if (
+      !(await db.get("SELECT 1 FROM beta_profiles WHERE member=?", row.member))
+    )
+      return login();
+    const file = await services.installer();
+    if (!file) return error(503, "Installer unavailable.");
+    return new Response(file, {
+      headers: {
+        ...headers,
+        "Content-Type": "application/x-apple-diskimage",
+        "Content-Disposition":
+          'attachment; filename="youdaheDB-0.1.0-arm64.dmg"',
+        "Cross-Origin-Resource-Policy": "same-origin",
+      },
+    });
+  }
+  if (
+    request.method !== "POST" ||
+    request.headers.get("origin") !== url.origin ||
+    !request.headers.get("content-type")?.startsWith("application/json")
+  )
+    return error(403, "Invalid request.");
+  if (Number(request.headers.get("content-length")) > 4096)
+    return error(413, "Request too large.");
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") return error(400, "Invalid form.");
+  if (path === "logout") {
+    if (id) await db.run("DELETE FROM beta_sessions WHERE id=?", id);
+    preview?.inbox.delete(id);
+    return reply({ step: "signin" }, "", 0);
+  }
+  if (path === "start") {
+    const email =
+      typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
+      return error(400, "Enter a valid email address.");
+    if (preview && email !== preview.email)
+      return error(
+        400,
+        "Use " + preview.email + " in this preview. No real email is sent.",
+      );
+    await db.run("DELETE FROM beta_sessions WHERE expires<=?", now);
+    await db.run("DELETE FROM beta_limits WHERE expires<=?", now);
+    if (!preview) {
+      for (const [key, cap, duration] of [
+        ["ip:" + services.ip, 20, 600],
+        ["email:" + email, 1, 60],
+        ["hour:" + email, 5, 3600],
+      ]) {
+        const hit = await db.get(
+          "INSERT INTO beta_limits VALUES (?,1,?) ON CONFLICT(id) DO UPDATE SET requests=requests+1 RETURNING requests",
+          await digest(key + duration),
+          now + duration,
+        );
+        if (hit.requests > cap)
+          return error(429, "Too many requests. Please wait and try again.");
+      }
+    }
+    const session = token(),
+      key = await digest(session),
+      code = passcode();
+    const member = await services.member(email);
+    const proof = await digest(secret + key + code);
+    if (id) await db.run("DELETE FROM beta_sessions WHERE id=?", id);
+    await db.run(
+      "INSERT INTO beta_sessions(id,email,member,proof,stage,sent,expires) VALUES(?,?,?,?,'verify',?,?)",
+      key,
+      email,
+      member,
+      proof,
+      now,
+      now + 600,
+    );
+    if (preview) preview.inbox.set(key, code);
+    else if (member) services.deliver(email, code);
+    return challenge(email, 60, code, session);
+  }
+  if (!row) return login();
+  if (path === "verify") {
+    if (
+      row.stage !== "verify" ||
+      typeof body.code !== "string" ||
+      !/^\d{6}$/.test(body.code)
+    )
+      return invalid();
+    // A single conditional update consumes the challenge, even on concurrent requests.
+    const session = token(),
+      key = await digest(session);
+    const proof = await digest(secret + id + body.code);
+    const used = await db.get(
+      `UPDATE beta_sessions SET id=?,proof=NULL,expires=?,
+     stage=CASE WHEN EXISTS(SELECT 1 FROM beta_profiles WHERE member=beta_sessions.member) THEN 'ready' ELSE 'project' END
+     WHERE id=? AND proof=? AND stage='verify' AND member IS NOT NULL AND attempts<5 AND expires>? RETURNING stage`,
+      key,
+      now + 86400,
+      id,
+      proof,
+      now,
+    );
+    if (!used) {
+      await db.run(
+        "UPDATE beta_sessions SET attempts=attempts+1 WHERE id=? AND stage='verify' AND attempts<5",
+        id,
+      );
+      return invalid();
+    }
+    preview?.inbox.delete(id);
+    return reply({ step: used.stage }, session);
+  }
+  if (path === "complete") {
+    if (row.stage !== "project" || !row.member) return login();
+    const { role, project, source } = body;
+    if (
+      !roles.includes(role) ||
+      !sources.includes(source) ||
+      typeof project !== "string" ||
+      !project.trim() ||
+      project.length > 500
+    )
+      return error(
+        400,
+        "Choose a role, describe your project and select a source.",
+      );
+    await db.run(
+      "INSERT INTO beta_profiles VALUES(?,?,?,?,?) ON CONFLICT(member) DO NOTHING",
+      row.member,
+      role,
+      project.trim(),
+      source,
+      now,
+    );
+    await db.run(
+      "UPDATE beta_sessions SET stage='ready' WHERE id=? AND stage='project'",
+      id,
+    );
+    return reply({ step: "ready" });
+  }
+  return error(404, "Unknown route.");
+}
