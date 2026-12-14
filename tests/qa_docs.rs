@@ -606,7 +606,7 @@ fn qa_doc_scan_over_the_wire_pages_tricky_ids() {
     let srv = start();
     let addr = srv.server.local_addr();
     let mut c = Client::connect(addr).unwrap();
-    assert_eq!(c.protocol_version(), 2);
+    assert_eq!(c.protocol_version(), 3);
     for coll in ["a", "a-"] {
         for id in tricky_ids() {
             c.insert(coll, &id, r#"{"x":1}"#).unwrap();

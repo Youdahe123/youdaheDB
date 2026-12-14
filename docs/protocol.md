@@ -1,6 +1,6 @@
-# youdaheDB wire protocol, versions 1 and 2
+# youdaheDB wire protocol, versions 1 to 3
 
-The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)); everything else is the same in both. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
+The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)) and version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)); everything else is the same in all three. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
 
 ## Frames
 
@@ -35,7 +35,7 @@ A body with a field cut short, a string length past the end, invalid UTF-8, a pr
    - `capabilities: u32`, reserved, send 0
    - `mechanism: str`, how the client will authenticate
 2. If the mechanism is `SCRAM-SHA-256`, the client logs in with AUTH frames (see [Logging in](#logging-in)).
-3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak: `min(max_version, 2)`, if that is at least `min_version` and at least 1. The connection speaks that version until it closes. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
+3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak: `min(max_version, 3)`, if that is at least `min_version` and at least 1. The connection speaks that version until it closes. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
 4. Any request other than AUTH before a Welcome is answered `HANDSHAKE_REQUIRED`, and the server closes. Every error during the handshake closes the connection, `BAD_REQUEST` included (a bad magic, a truncated Hello, flags set).
 
 A server offers exactly one mechanism:
@@ -104,9 +104,18 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x19` | DROP_INDEX | `collection: str`, `path: str` | OK |
 | `0x1A` | INDEXES | `collection: str` | ROWS |
 | `0x1B` | FIND | `collection: str`, `path: str`, `op: u8`, condition, `after: opt str`, `limit: u32` | ROWS |
+| `0x20` | GRAPH_ADD_NODE | `graph: str`, `id: str`, `props: str` | OK |
+| `0x21` | GRAPH_NODE | `graph: str`, `id: str` | VALUE |
+| `0x22` | GRAPH_REMOVE_NODE | `graph: str`, `id: str` | OK |
+| `0x23` | GRAPH_ADD_EDGE | `graph: str`, `src: str`, `label: str`, `dst: str`, `props: str` | OK |
+| `0x24` | GRAPH_EDGE | `graph: str`, `src: str`, `label: str`, `dst: str` | VALUE |
+| `0x25` | GRAPH_REMOVE_EDGE | `graph: str`, `src: str`, `label: str`, `dst: str` | OK |
+| `0x26` | GRAPH_NEIGHBOURS | `graph: str`, `id: str`, `dir: u8` (0 out, 1 in), `label: opt str`, `after: opt str`, `limit: u32` | ROWS |
+| `0x27` | GRAPHS | `after: opt str`, `limit: u32` | ROWS |
+| `0x28` | GRAPH_NODES | `graph: str`, `after: opt str`, `limit: u32` | ROWS |
 | `0x7F` | STARTTLS | reserved | – |
 
-Kinds `0x10`–`0x1B` need version 2; on a version 1 connection they are answered `BAD_REQUEST`, and the connection stays open.
+Kinds `0x10`–`0x1B` need version 2 and kinds `0x20`–`0x28` version 3. On an older connection they are answered `BAD_REQUEST`, or `TOO_LARGE` if a field is over the decode limits, and the connection stays open.
 
 Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. Upgrading: a database written before #127 that holds such keys keeps them on disk, but they can no longer be read through the key-value API. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
 
@@ -155,6 +164,32 @@ Each write is atomic and acknowledged once durable, like PUT. Writes to one docu
 
 Retrying after a dropped connection: replace, upsert and patch give the same result twice. A retried insert may answer `CONFLICT` for its own first attempt, and a retried delete `NOT_FOUND`; read the document to tell. The Rust client never resends an insert.
 
+## Graphs
+
+Version 3 stores graphs of nodes and labelled edges. The storage format is in [graph.md](graph.md).
+
+- **Names:**
+  - Graph names and labels are `[A-Za-z0-9_-]`, 1–64 characters.
+  - Node ids are 1–512 bytes of UTF-8 without NUL.
+  - Properties are a JSON object, with the same limits as a document.
+  - Anything else is answered `INVALID_DOCUMENT`. A field over the decode limits (a name, id or cursor over 512 bytes, a label over 64, properties over 4 MiB) is answered `TOO_LARGE` before it gets that far.
+- **GRAPH_ADD_NODE** adds a node or replaces its properties. A graph exists once a node is added to it, and stays listed after its nodes are removed.
+- **GRAPH_ADD_EDGE** adds an edge or replaces its properties. Both nodes must exist; if one doesn't, the answer is `NOT_FOUND`, naming it.
+- **GRAPH_REMOVE_NODE** removes the node and every edge into or out of it, in one atomic write. If the node doesn't exist: `NOT_FOUND`. If its edges don't fit in one write (16 MiB, about 100,000 edges with short ids): `TOO_LARGE`, and nothing changes. Remove some edges first.
+- **GRAPH_REMOVE_EDGE** removes an edge. If there is none: `NOT_FOUND`.
+- **Retrying removes:** a retried remove may answer `NOT_FOUND` for its own first attempt. Adds give the same result twice.
+- **GRAPH_NODE** and **GRAPH_EDGE** answer the properties, or no value.
+- **GRAPH_NEIGHBOURS** answers a node's edges in one direction, only those labelled `label` if given.
+  - Order: by label, then by the other node's id.
+  - Each row is (`<label>`, NUL, `<id>`; properties JSON). Incoming rows have an empty value, because an edge's properties live on its outgoing side; GRAPH_EDGE reads them.
+  - `next` is the last row's key. Send it as `after` for the following page.
+  - With a label filter, `after` must name that label.
+  - A cursor that isn't `<label>` NUL `<id>` is answered `INVALID_DOCUMENT`.
+  - A missing node has no edges.
+- **GRAPHS** answers graph names, and **GRAPH_NODES** a graph's nodes in id order as (id, properties). Both page like COLLECTIONS and DOC_SCAN.
+
+Pages follow [SCAN's limits](#scanning), counting a neighbour row as its key and value plus 8 bytes: at most 1000 rows and 4 MiB, and always at least one row. Like SCAN, they are not a snapshot.
+
 ## Indexes
 
 Version 2 indexes fields of documents ([#128](https://github.com/Youdahe123/youdaheDB/issues/128)), so FIND can answer without reading the whole collection.
@@ -192,8 +227,8 @@ Every write keeps index entries in the same atomic batch as its document, so aft
 | 8 | BUSY | on connect, or a request body over the memory budget | too many connections, or out of memory budget |
 | 9 | SHUTTING_DOWN | yes | the server is stopping; sent to connections waiting between requests |
 | 10 | CONFLICT | no | version 2: DOC_INSERT of an id that exists |
-| 11 | NOT_FOUND | no | version 2: DOC_REPLACE, DOC_PATCH or DOC_DELETE of a document that doesn't exist; DROP_INDEX or FIND with no such index |
-| 12 | INVALID_DOCUMENT | no | version 2: a bad collection name, id, document, patch, index path or find condition |
+| 11 | NOT_FOUND | no | version 2: DOC_REPLACE, DOC_PATCH or DOC_DELETE of a document that doesn't exist; DROP_INDEX or FIND with no such index. Version 3: removing a node or edge that doesn't exist, or an edge to a missing node |
+| 12 | INVALID_DOCUMENT | no | version 2: a bad collection name, id, document, patch, index path or find condition. Version 3: a bad graph name, node id, label, properties or neighbours cursor |
 | 13 | INDEX_BUILDING | no | version 2: FIND on an index still being built; retry later |
 
 A client must treat a code it doesn't know as a generic failure: new codes can arrive without a new version.
