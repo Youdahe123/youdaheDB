@@ -200,7 +200,7 @@ function announce() {
   var page = (location.pathname.split('/').pop() || 'home').replace(/\.html$/, '');
   /* console locks the viewport (body overflow:hidden over a 100vh shell), so an
      extra row of chrome pushes its bottom edge off screen. access IS the waitlist. */
-  if (page === 'console' || page === 'access') return;
+  if (page === 'console' || page === 'access' || document.querySelector('.beta-flow')) return;
   if (document.querySelector('.shell')) return;
   try { if (localStorage.getItem('ydb-ann') === 'off') return; } catch (e) {}
 

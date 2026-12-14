@@ -2,76 +2,81 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private beta — youdaheDB</title>
+<script>
+/* theme: applied before paint so the page never flashes the wrong mode */
+(function(){
+  try{
+    var saved = localStorage.getItem('ydb-theme');
+    var light = saved ? saved === 'light'
+      : window.matchMedia('(prefers-color-scheme: light)').matches;
+    document.documentElement.className = light ? 'light' : '';
+  }catch(e){}
+})();
+</script>
+<link rel="stylesheet" href="app.css?v=20261205">
 <meta name="robots" content="noindex,nofollow">
-<meta name="color-scheme" content="dark">
-<title>Private beta · youdaheDB Sandbox</title>
-<link rel="icon" href="/favicon.svg">
-<link rel="stylesheet" href="/beta.css">
-<script type="module" src="/download.js"></script>
+<link rel="stylesheet" href="beta.css">
+<script type="module" src="download.js"></script>
 </head>
 <body>
-<header>
-  <a href="/home.html" class="brand"><svg viewBox="0 0 24 24" width="29" height="29" fill="currentColor" aria-hidden="true"><path d="M12 2 23 5.5 12 9 1 5.5Z"/><path d="M1 10 12 13.5 23 10 23 13 12 16.5 1 13Z" opacity=".7"/><path d="M1 16 12 19.5 23 16 23 19 12 22.5 1 19Z" opacity=".4"/></svg>youdaheDB</a>
-  <span class="crumb">/</span><span class="sandbox">Sandbox</span>
-  <span class="beta"><i></i>Private beta</span>
-</header>
-<main>
-  <aside>
-    <div class="blueprint" aria-hidden="true">
-      <svg viewBox="0 0 520 440" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="face" x2="1" y2="1"><stop stop-color="#538efe" stop-opacity=".48"/><stop offset=".48" stop-color="#173c82" stop-opacity=".9"/><stop offset="1" stop-color="#428bff" stop-opacity=".62"/></linearGradient>
-          <linearGradient id="edge"><stop stop-color="#5b9aff"/><stop offset=".25" stop-color="#174387"/><stop offset=".48" stop-color="#306dc6"/><stop offset=".5" stop-color="#98cdff"/><stop offset=".52" stop-color="#1f4fa7"/><stop offset=".9" stop-color="#0c204f"/><stop offset="1" stop-color="#539bff"/></linearGradient>
-          <linearGradient id="shine"><stop stop-color="#418dff"/><stop offset=".5" stop-color="#c3e4ff"/><stop offset="1" stop-color="#3078ea"/></linearGradient>
-          <pattern id="tiles" width="48" height="22" patternUnits="userSpaceOnUse"><path d="M0 0 48 22 M48 0 0 22" stroke="#9bcaff" stroke-opacity=".3" stroke-width=".65" fill="none"/></pattern>
-          <pattern id="dots" width="24" height="11" patternUnits="userSpaceOnUse"><circle r="1" cx="12" cy="5.5" fill="#c3e5ff"/></pattern>
-          <filter id="glow" x="-50%" y="-100%" width="200%" height="300%"><feGaussianBlur stdDeviation="8"/></filter>
-          <path id="plane" d="M94 0 Q86 4 94 8 L252 80 Q260 84 268 80 L426 8 Q434 4 426 0 L268 -72 Q260 -76 252 -72Z"/>
-          <g id="plate">
-            <path d="M90 4V24Q90 27 94 29L252 101Q260 105 268 101L426 29Q430 27 430 24V4L260 78Z" fill="url(#edge)" stroke="#6194fa" stroke-width=".7"/>
-            <path d="M90 16 260 94 430 16" stroke="#9bc5ff" opacity=".5" fill="none"/>
-            <use href="#plane" fill="#0a1733"/><use href="#plane" fill="url(#face)" stroke="url(#shine)" stroke-width="1.4"/>
-            <use href="#plane" fill="url(#tiles)"/>
-            <path d="M93 8 260 84 427 8" stroke="#459fff" stroke-width="6" filter="url(#glow)" fill="none"/>
-            <path d="M94 8 252 80 Q260 84 268 80 L426 8" stroke="url(#shine)" stroke-width="1.8" fill="none"/>
-            <g fill="#bce5ff"><circle cx="110" cy="25" r="2"/><circle cx="119" cy="29" r="2"/><circle cx="128" cy="33" r="2"/></g>
-          </g>
-        </defs>
-        <g stroke="#5786cc" opacity=".32" fill="none" stroke-width=".9">
-          <path d="M-20 7 540 263 M-20 263 540 7 M-20 171 540 427 M-20 427 540 171"/>
-          <path d="M90 35V375M430 35V375M260 8V427" stroke-dasharray="3 6"/>
-          <path d="M90 110H32V72 M430 283H488V335"/>
-        </g>
-        <g fill="#87bdff"><circle cx="32" cy="72" r="2.5"/><circle cx="488" cy="335" r="2.5"/></g>
-        <use href="#plate" y="288" opacity=".78"/>
-        <use href="#plate" y="205" opacity=".92"/>
-        <use href="#plate" y="122"/>
-        <use href="#plane" y="122" fill="url(#dots)" opacity=".38"/>
-        <g transform="translate(260 126) scale(1 .46) rotate(45)" fill="#94c8ff" stroke="#e4f5ff">
-          <rect x="-19" y="-19" width="38" height="38" rx="4"/>
-          <rect x="-31" y="-31" width="62" height="62" rx="6" fill="none"/>
-          <rect x="-44" y="-44" width="88" height="88" rx="8" fill="none" opacity=".45"/>
-        </g>
-      </svg>
-    </div>
-    <div class="caption">
-      <div class="eyebrow">YOUDAHEDB DESKTOP <span>/</span> 0.1</div>
-      <h2>Build on your Mac.</h2>
-      <p>Explore documents, graphs and SQL in one local database. Help shape the first release.</p>
-    </div>
-  </aside>
-  <section aria-label="Beta access">
-    <div class="flow">
-      <div id="progress" aria-label="Progress"></div>
+
+<header class="topnav"><div class="in">
+  <a href="home.html" class="logo" aria-label="youdaheDB home"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
+  <nav>
+    <a href="home.html">Overview</a>
+    <a href="access.html?next=start.html">Get started</a>
+    <a href="docs.html">Docs</a>
+    <a href="agent.html">Agents</a>
+    <a href="media.html">Blog</a>
+    <a href="access.html?next=console.html">Console</a>
+    <a href="download.html" class="on" aria-current="page">Download</a>
+  </nav>
+  <div class="right">
+    <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
+    <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
+    <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
+    <a class="btn primary" href="access.html?next=console.html">Open console</a>
+  </div>
+</div></header>
+
+<script>
+(function(){
+  var btn = document.getElementById('theme-toggle');
+  if(!btn) return;
+  var isLight = document.documentElement.classList.contains('light');
+  function apply(light){
+    isLight = light;
+    document.documentElement.classList.toggle('light', light);
+    document.body.classList.toggle('light', light);
+    btn.textContent = light ? 'Dark' : 'Light';
+    btn.setAttribute('aria-pressed', String(light));
+    window.dispatchEvent(new CustomEvent('themechange'));
+  }
+  apply(isLight);
+  btn.addEventListener('click', function(){
+    apply(!isLight);
+    try{ localStorage.setItem('ydb-theme', isLight ? 'light' : 'dark'); }catch(e){}
+  });
+})();
+</script>
+
+<main class="wrap">
+  <div class="beta-flow">
+    <section aria-label="Private beta access">
+      <div class="meta"><span>Private beta</span><div id="progress" aria-label="Progress"></div></div>
       <div id="screen" aria-live="polite"><p>Opening the sandbox…</p></div>
       <p role="alert" id="error" hidden></p>
-      <div id="preview" hidden></div>
-    </div>
-  </section>
+    </section>
+    <div class="note"><span>Mac only · Apple silicon</span><a href="mailto:hello@youdahedb.dev">Need help? ↗</a></div>
+    <div id="preview" hidden></div>
+  </div>
 </main>
-<footer>
-  <span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M1 20h22"/></svg>Mac only · Apple silicon</span>
-  <a href="mailto:hello@youdahedb.dev">Need help? <span>↗</span></a>
-</footer>
-</body></html>
+<script src="site.js?v=beta1"></script>
+</body>
+</html>

@@ -5,7 +5,7 @@ const view = $("screen");
 const arrow =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>';
 const button = (label) =>
-  '<button class="primary" type="submit">' + label + arrow + "</button>";
+  '<button class="btn primary" type="submit">' + label + arrow + "</button>";
 const action = (id, label) =>
   '<button type="button" id="' + id + '">' + label + "</button>";
 const steps = [
@@ -77,13 +77,13 @@ function stage(index, title, copy, contents) {
     (index + 1) +
     " / 5</span>";
   view.innerHTML =
-    '<h1 tabindex="-1">' + title + "</h1><p>" + copy + "</p>" + contents;
+    '<div class="beta-intro"><h1 tabindex="-1">' + title + "</h1><p>" + copy + '</p></div><div class="fields">' + contents + '</div>';
   view.querySelector("h1").focus({ preventScroll: true });
   if (state.preview && index < 2) {
     $("preview").hidden = false;
     $("preview").innerHTML =
       index === 0
-        ? "Dev preview · Use the prefilled test account. No email will be sent."
+        ? "Preview · Test account only. No email will be sent."
         : 'Test inbox · <code></code> <button class="link" type="button">Fill code</button>';
     if (index === 1) {
       $("preview").querySelector("code").textContent = state.code;
@@ -111,7 +111,7 @@ function signIn() {
   stage(
     0,
     "Sign in to the sandbox",
-    "Use the email you joined the waitlist with to access the youdaheDB desktop beta.",
+    "Enter the email you used to join the waitlist. We’ll send you a one-time code.",
     '<form><label for="email">Email address</label><input type="email" required id="email" name="email" maxlength="254" autocomplete="email" placeholder="you@example.com">' +
       button("Email me a code") +
       '</form><p class="help">Not on the list? <a href="/access.html?next=start.html">Join the waitlist ↗</a></p>',
@@ -188,7 +188,7 @@ function project() {
   stage(
     2,
     "What will you build?",
-    "Tell us a little about yourself and the project you’d like to try with youdaheDB.",
+    "Tell us about your role and your first project with youdaheDB.",
     "<form><fieldset><legend>Which best describes you?</legend>" +
       options("role", roles) +
       '</fieldset><label for="project">What are you looking to build?</label><textarea id="project" name="project" maxlength="500" rows="3" required placeholder="A local knowledge graph for my notes…"></textarea>' +
@@ -209,7 +209,7 @@ function project() {
 function discovery() {
   stage(
     3,
-    "How did you find us?",
+    "One last question",
     "Where did you first hear about youdaheDB?",
     "<form><fieldset><legend>Choose one</legend>" +
       options("source", sources) +
@@ -238,8 +238,8 @@ function ready() {
   stage(
     4,
     "Welcome to the private beta.",
-    "You’re part of the first group testing youdaheDB. Try it with a test project and tell us what works and what gets in the way.",
-    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.0 · macOS only · Apple silicon</span></div></div><a class="primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build is unsigned. Keep a backup of your data.</p><div class="actions"><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
+    "You’re one of the first people testing youdaheDB. Try a project on your Mac and let us know how it goes.",
+    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.0 · macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build is unsigned. Keep a backup of your data.</p><div class="actions"><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
       action("exit", "Sign out") +
       "</div>",
   );
@@ -282,7 +282,7 @@ async function init() {
     render();
   } catch (e) {
     view.innerHTML =
-      '<h1>Sandbox unavailable</h1><p>We couldn’t open your beta session.</p><button class="primary" id="retry">Try again</button>';
+      '<h1>Sandbox unavailable</h1><p>We couldn’t open your beta session.</p><button class="btn primary" id="retry">Try again</button>';
     $("retry").onclick = init;
   }
 }
