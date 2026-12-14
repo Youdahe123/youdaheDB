@@ -442,13 +442,17 @@ mod acceptance {
         fs::create_dir(&root).unwrap();
         let mut s = Sidecar::new(root.clone());
         s.test_binary(
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("youdahedb-server"),
+            std::env::var_os("YOUDAHEDB_TEST_SERVER")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::env::current_exe()
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .join("youdahedb-server")
+                }),
         );
         struct Stop(Sidecar);
         impl Drop for Stop {

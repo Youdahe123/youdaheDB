@@ -166,10 +166,9 @@ jobs:
       - name: Test fresh desktop profile and project isolation
         if: matrix.target != 'x86_64-apple-darwin'
         working-directory: app/src-tauri
+        env:
+          YOUDAHEDB_TEST_SERVER: ${{ github.workspace }}/app/src-tauri/binaries/youdahedb-server-${{ matrix.target }}
         run: |
-          mkdir -p "target/${{ matrix.target }}/release"
-          cp "binaries/youdahedb-server-${{ matrix.target }}" \
-            "target/${{ matrix.target }}/release/youdahedb-server"
           cargo test --release --locked --target ${{ matrix.target }} -- --include-ignored
 
       # the sidecar is built above, in this job's bash (on Windows a bare
