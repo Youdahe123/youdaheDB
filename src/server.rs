@@ -24,6 +24,7 @@ use std::time::Duration;
 use crate::crypto::base64_encode;
 use crate::engine::Engine;
 use crate::env::{EnvListener, EnvRef, EnvStream, EnvThread};
+use crate::log::{log_error, panic_message};
 use crate::scram::{ServerSession, MECHANISM};
 use crate::users::UsersFile;
 use crate::wire::{
@@ -394,8 +395,12 @@ fn serve(shared: &Arc<Shared>, id: u64, stream: Box<dyn EnvStream>, slot: Option
     // engine call that held the engine's lock poisons it, and every later
     // request then gets an engine error.
     let outcome = catch_unwind(AssertUnwindSafe(|| conn.run(shared)));
-    if outcome.is_err() {
-        eprintln!("youdaheDB server: a connection panicked and was closed");
+    if let Err(panic) = outcome {
+        let msg = panic_message(&*panic);
+        log_error!(
+            shared.env,
+            "youdaheDB server: a connection panicked and was closed: {msg}"
+        );
     }
     let _ = conn.stream.shutdown();
     // a panic mid-login gives its slot back here

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use youdaheDB::env::{
     std_env, Env, EnvFile, EnvLock, EnvRef, EnvStream, EnvThread, MemEnv, ThreadBody,
 };
+use youdaheDB::log::Logger;
 use youdaheDB::server::{Server, ServerConfig};
 use youdaheDB::wire::{
     self, kind, ErrorCode, Request, Response, HEADER_LEN, MAX_HELLO_FRAME, MAX_KEY_LEN,
@@ -1013,6 +1014,10 @@ impl Env for FailEnv {
     }
     fn now(&self) -> Duration {
         self.inner.now()
+    }
+
+    fn logger(&self) -> &Logger {
+        self.inner.logger()
     }
     fn next_u64(&self) -> u64 {
         self.inner.next_u64()

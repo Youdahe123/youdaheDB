@@ -28,6 +28,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use crate::log::{Format, Level};
 use crate::server::{is_loopback_addr, ServerConfig};
 use crate::wire::MAX_RESPONSE_FRAME;
 
@@ -46,6 +47,7 @@ pub struct Config {
     pub storage: StorageConfig,
     pub compaction: CompactionConfig,
     pub server: ServerSettings,
+    pub log: LogConfig,
     // where each key was last set, for error messages; not compared
     origins: Origins,
 }
@@ -55,6 +57,7 @@ impl PartialEq for Config {
         self.storage == other.storage
             && self.compaction == other.compaction
             && self.server == other.server
+            && self.log == other.log
     }
 }
 
@@ -137,6 +140,13 @@ impl Default for ServerSettings {
             write_timeout: s.write_timeout,
         }
     }
+}
+
+/// `[log]` (#47)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogConfig {
+    pub level: Level,
+    pub format: Format,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -289,9 +299,21 @@ const KEYS: &[Key] = &[
         Kind::Duration,
         "time to write a whole response (1s..=24h)",
     ),
+    key(
+        "log",
+        "level",
+        Kind::Str,
+        "lowest level written: \"error\", \"warn\", \"info\" or \"debug\"",
+    ),
+    key(
+        "log",
+        "format",
+        Kind::Str,
+        "\"text\" (key=value) or \"json\" (one object per line)",
+    ),
 ];
 
-const SECTIONS: &[&str] = &["storage", "compaction", "server"];
+const SECTIONS: &[&str] = &["storage", "compaction", "server", "log"];
 
 fn find_key(section: &str, name: &str) -> Option<&'static Key> {
     KEYS.iter().find(|k| k.section == section && k.name == name)
@@ -523,6 +545,8 @@ impl Config {
             ("server", "idle_timeout") => self.server.idle_timeout = duration(v)?,
             ("server", "frame_timeout") => self.server.frame_timeout = duration(v)?,
             ("server", "write_timeout") => self.server.write_timeout = duration(v)?,
+            ("log", "level") => self.log.level = level(v)?,
+            ("log", "format") => self.log.format = format(v)?,
             _ => unreachable!("KEYS and Config::set disagree on {}.{}", k.section, k.name),
         }
         Ok(())
@@ -555,6 +579,8 @@ impl Config {
             ("server", "idle_timeout") => render_duration(self.server.idle_timeout),
             ("server", "frame_timeout") => render_duration(self.server.frame_timeout),
             ("server", "write_timeout") => render_duration(self.server.write_timeout),
+            ("log", "level") => quote(self.log.level.as_str()),
+            ("log", "format") => quote(self.log.format.as_str()),
             _ => unreachable!("KEYS and Config::get disagree on {}.{}", k.section, k.name),
         }
     }
@@ -987,6 +1013,17 @@ fn string(v: Value) -> Result<String, String> {
         Value::Str(s) => Ok(s),
         v => Err(format!("expected a \"string\", found {}", describe(&v))),
     }
+}
+
+fn level(v: Value) -> Result<Level, String> {
+    let s = string(v)?;
+    Level::parse(&s)
+        .ok_or_else(|| format!("expected \"error\", \"warn\", \"info\" or \"debug\", found {s:?}"))
+}
+
+fn format(v: Value) -> Result<Format, String> {
+    let s = string(v)?;
+    Format::parse(&s).ok_or_else(|| format!("expected \"text\" or \"json\", found {s:?}"))
 }
 
 fn count(v: Value) -> Result<u64, String> {

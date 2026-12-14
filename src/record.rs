@@ -3,6 +3,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::env::Env;
+use crate::log::log_warn;
 
 // One key/value record, shared by the WAL and the SSTable data section:
 // [head_crc][key_len: u32][val_len: u32 or TOMBSTONE][body_crc][key][value]
@@ -292,13 +293,14 @@ pub fn read(
 /// acked data behind it, and is an error. Accepted risk: bit rot in the last
 /// acked record looks exactly like a torn tail. Postgres makes the same call.
 pub fn read_log(
+    env: &dyn Env,
     file: &mut (impl Read + io::Seek),
     path: &Path,
     salt: u32,
     start: u64,
     len: u64,
 ) -> io::Result<(Vec<Entry>, Option<u64>)> {
-    read_log_with(file, path, salt, start, len, read_one)
+    read_log_with(env, file, path, salt, start, len, read_one)
 }
 
 /// Reads one unit of a log (a record or a batch frame) starting at `offset`
@@ -320,6 +322,7 @@ pub fn read_one(
 /// `read_log` for a log whose units are read by `unit`; the torn-tail rule is
 /// the same, applied to whole units.
 pub fn read_log_with(
+    env: &dyn Env,
     file: &mut (impl Read + io::Seek),
     path: &Path,
     salt: u32,
@@ -347,7 +350,7 @@ pub fn read_log_with(
                 if intact_unit_after(&rest, salt, unit).is_some() {
                     return Err(e);
                 }
-                eprintln!("{e}, discarding the torn last {} bytes", len - pos);
+                log_warn!(env, "{e}, discarding the torn last {} bytes", len - pos);
                 return Ok((entries, Some(pos)));
             }
             Err(e) => return Err(e),

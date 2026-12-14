@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, EnvThread, MemEnv, ThreadBody};
+use youdaheDB::log::Logger;
 use youdaheDB::{Engine, Scan};
 
 const DIR: &str = "/db";
@@ -124,6 +125,10 @@ impl Env for CountingEnv {
     }
     fn now(&self) -> Duration {
         self.mem.now()
+    }
+
+    fn logger(&self) -> &Logger {
+        self.mem.logger()
     }
     fn next_u64(&self) -> u64 {
         self.mem.next_u64()

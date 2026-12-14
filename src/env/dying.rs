@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::log::Logger;
+
 use super::mem::{lock, MemEnv};
 use super::{Env, EnvFile, EnvLock};
 
@@ -152,6 +154,10 @@ impl Env for DyingEnv {
     }
     fn now(&self) -> Duration {
         self.0.mem.now()
+    }
+
+    fn logger(&self) -> &Logger {
+        self.0.mem.logger()
     }
     fn next_u64(&self) -> u64 {
         self.0.mem.next_u64()
