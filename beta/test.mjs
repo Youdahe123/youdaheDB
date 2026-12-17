@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { traffic, country } from "./traffic.mjs";
+import { fakeReleases } from "./demo.mjs";
+import { FALLBACK } from "./releases.mjs";
 import { canonicalCode, hashCode } from "./codes.mjs";
 
 // `trip`: wait a macrotask before each query, like a D1 round trip, so
@@ -19,6 +21,17 @@ function fixture({ trip = false } = {}) {
       get: async (s, ...p) => (await wait(), sql.prepare(s).get(...p)),
       run: async (s, ...p) => (await wait(), sql.prepare(s).run(...p)),
       all: async (s, ...p) => (await wait(), sql.prepare(s).all(...p)),
+      batch: async (list) => {
+        await wait();
+        sql.exec("BEGIN");
+        try {
+          for (const [s, ...p] of list) sql.prepare(s).run(...p);
+          sql.exec("COMMIT");
+        } catch (e) {
+          sql.exec("ROLLBACK");
+          throw e;
+        }
+      },
     },
     secret: crypto.randomUUID(),
     ip: "local",
@@ -643,4 +656,142 @@ test("traffic: results are cached for five minutes", async () => {
   await traffic(bad.cf, 7, NOW);
   await traffic(bad.cf, 7, NOW);
   assert.equal(bad.calls.length, 2);
+});
+
+// ── releases ──
+// GitHub and KV fakes from demo.mjs: the real tags and notes, installers as
+// sized buffers whose hashes SHA256SUMS lists.
+async function releaseRig() {
+  const base = fixture();
+  const rel = await fakeReleases({ latency: 0 });
+  let puts = 0;
+  const kv = { ...rel.kv, put: async (k, b) => (puts++, rel.kv.put(k, b)) };
+  base.services.github = rel.github;
+  base.services.kv = kv;
+  base.services.installer = async (key) => rel.kv.store.get(key) ?? null;
+  const a = console_(base.services);
+  await a.login();
+  const stream = async (r) => (await r.text()).trim().split("\n").map((l) => JSON.parse(l));
+  const publish = async (data) => {
+    const r = await a.call("releases/publish", data);
+    return { status: r.status, lines: r.ok ? await stream(r) : [await r.json()] };
+  };
+  // A signed-in, surveyed beta user who can download.
+  await grant(base.sql);
+  await base.call("code", { code: accessCode });
+  await base.call("complete", profile);
+  return { ...base, rel, a, publish, puts: () => puts };
+}
+const current = (sql) => sql.prepare("SELECT value FROM beta_settings WHERE key='current_version'").get()?.value;
+
+test("releases: the empty table falls back to the 0.1.4 build", async () => {
+  const { call, rel } = await releaseRig();
+  rel.kv.store.set(FALLBACK.kv_key, new Uint8Array([1, 4]));
+  const info = await call("release");
+  assert.equal(info.headers.get("cache-control"), "public, max-age=60");
+  assert.deepEqual(await info.json(), { version: "0.1.4", size: 4455859 });
+  const dl = await call("installer");
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get("content-disposition"), /filename="youdaheDB-0\.1\.4-arm64\.dmg"/);
+  assert.deepEqual(new Uint8Array(await dl.arrayBuffer()), new Uint8Array([1, 4]));
+});
+
+test("releases: publish needs an admin session and the same origin", async () => {
+  const { services } = fixture();
+  const a = console_(services);
+  assert.equal((await a.call("releases/publish", { tag: "v0.1.3" })).status, 401);
+  assert.equal((await a.call("releases")).status, 401);
+  await a.login();
+  assert.equal((await a.call("releases/publish", { tag: "v0.1.3" }, "https://evil.invalid")).status, 403);
+});
+
+test("releases: publish, installer switch, rollback and no re-upload", async () => {
+  const { sql, call, a, publish, puts, rel } = await releaseRig();
+  const list = await (await a.call("releases")).json();
+  assert.deepEqual(list.releases.map((r) => r.tag), ["v0.1.4", "v0.1.3", "v0.1.2", "desktop-0.1.0-beta.1"]);
+  assert.equal(list.current.version, "0.1.4");
+  assert.equal(list.current.fallback, true);
+  assert.equal(list.releases[1].dmg.size, 4005183);
+  assert.equal(list.releases[3].prerelease, true);
+  assert.equal(list.releases[3].dmg, null);
+  assert.match(list.releases[0].notes, /pull\/171/);
+
+  const up = await publish({ tag: "v0.1.3" });
+  assert.equal(up.status, 200);
+  assert.deepEqual(up.lines.map((l) => l.step ?? (l.done ? "done" : "error")), ["downloading", "verifying", "uploading", "live", "done"]);
+  assert.equal(up.lines.at(-1).current.version, "0.1.3");
+  assert.equal(up.lines.at(-1).from, "0.1.4");
+  assert.equal(current(sql), "0.1.3");
+  assert.equal(puts(), 1);
+  assert.deepEqual(await (await call("release")).json(), { version: "0.1.3", size: 4005183 });
+  const dl = await call("installer");
+  assert.match(dl.headers.get("content-disposition"), /filename="youdaheDB-0\.1\.3-arm64\.dmg"/);
+  assert.equal((await dl.arrayBuffer()).byteLength, 4005183);
+  assert.ok(rel.kv.store.has("youdaheDB-0.1.3-arm64.dmg"));
+
+  // Again: same sha already stored, so nothing is uploaded.
+  const again = await publish({ tag: "v0.1.3" });
+  assert.equal(again.lines.at(-1).uploaded, false);
+  assert.ok(again.lines.some((l) => l.step === "uploading" && l.skipped));
+  assert.equal(puts(), 1);
+
+  // Roll forward then back.
+  await publish({ tag: "v0.1.4" });
+  assert.equal(current(sql), "0.1.4");
+  await publish({ tag: "v0.1.2" });
+  assert.equal(current(sql), "0.1.2");
+  assert.match((await call("installer")).headers.get("content-disposition"), /0\.1\.2/);
+  const events = sql.prepare("SELECT detail FROM beta_events WHERE type='admin_release' ORDER BY id").all();
+  assert.deepEqual(events.map((e) => e.detail), ["0.1.4 → 0.1.3", "0.1.3 → 0.1.3", "0.1.3 → 0.1.4", "0.1.4 → 0.1.2"]);
+  const after = await (await a.call("releases")).json();
+  assert.equal(after.releases.find((r) => r.isCurrent).tag, "v0.1.2");
+  assert.equal(after.releases.filter((r) => r.wasReleasedToBeta).length, 3);
+});
+
+test("releases: mismatches, missing assets and pre-releases are refused", async () => {
+  const { sql, publish, puts, rel } = await releaseRig();
+  // Corrupt the 0.1.3 installer after SHA256SUMS was made.
+  const url = [...rel.files.keys()].find((u) => u.includes("0.1.3-aarch64-apple-darwin.dmg"));
+  rel.files.get(url)[100] = 7;
+  const bad = await publish({ tag: "v0.1.3" });
+  assert.equal(bad.status, 200);
+  assert.match(bad.lines.at(-1).error, /Checksum mismatch/);
+  assert.equal(current(sql), undefined);
+  assert.equal(puts(), 0);
+  assert.equal(sql.prepare("SELECT count(*) n FROM beta_releases").get().n, 0);
+  assert.equal(sql.prepare("SELECT count(*) n FROM beta_events WHERE type='admin_release'").get().n, 0);
+
+  const pre = await publish({ tag: "desktop-0.1.0-beta.1" });
+  assert.equal(pre.status, 409);
+  assert.match(pre.lines[0].error, /pre-release/);
+  const noDmg = await publish({ tag: "desktop-0.1.0-beta.1", allowPrerelease: true });
+  assert.equal(noDmg.status, 422);
+  assert.match(noDmg.lines[0].error, /no Mac/);
+  assert.equal((await publish({ tag: "v9.9.9" })).status, 404);
+  assert.equal((await publish({ tag: 5 })).status, 400);
+
+  // A pre-release that does have an installer goes through once allowed.
+  const list = await rel.github.list();
+  rel.github.list = async () => [
+    ...list,
+    { ...list[0], tag_name: "v0.2.0-beta.1", prerelease: true, assets: list[0].assets },
+  ];
+  const { publish: pub2, sql: sql2 } = await (async () => {
+    const r = await releaseRig();
+    r.services.github.list = rel.github.list;
+    return r;
+  })();
+  assert.equal((await pub2({ tag: "v0.2.0-beta.1" })).status, 409);
+  const ok = await pub2({ tag: "v0.2.0-beta.1", allowPrerelease: true });
+  assert.equal(ok.lines.at(-1).current.version, "0.2.0-beta.1");
+  assert.equal(current(sql2), "0.2.0-beta.1");
+  assert.equal(current(sql), undefined);
+});
+
+test("releases: the GitHub list is cached", async () => {
+  const { a, rel } = await releaseRig();
+  await a.call("releases");
+  await a.call("releases");
+  await a.call("releases/publish", { tag: "desktop-0.1.0-beta.1" });
+  assert.equal(rel.github.calls, 1);
 });
