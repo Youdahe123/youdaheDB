@@ -127,7 +127,7 @@ export async function beta(request, services) {
         ...headers,
         "Content-Type": "application/x-apple-diskimage",
         "Content-Disposition":
-          'attachment; filename="youdaheDB-0.1.0-arm64.dmg"',
+          'attachment; filename="youdaheDB-0.1.3-arm64.dmg"',
         "Cross-Origin-Resource-Policy": "same-origin",
       },
     });

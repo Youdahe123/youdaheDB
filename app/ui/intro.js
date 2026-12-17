@@ -55,7 +55,7 @@
     clear();
     endTour(false);
     stage = 1;
-    gate.classList.remove('boot', 'gone');
+    gate.classList.remove('boot', 'gone', 'vanish');
     gate.hidden = false;
     appInert(true);
     $('g-end').hidden = true;
@@ -113,9 +113,11 @@
     if (stage === 2) { cine.measure(); cine.pose('open', 0); if (reduce) cine.still(); }
   });
 
-  /* ── 5: Get Started: the levels centre, a surge runs through all five,
-        they close in and zoom through, then the end line ── */
-  var CENTER_MS = 700, CLOSE2_MS = 450, ZOOM_MS = 700, HOLD = 1500, FADE = 300;
+  /* ── 5: Get Started: the levels centre, a surge runs through all five and
+        they compress; the stack vanishes; only then the welcome line shows
+        (never over the stack), holds, and the app opens. It runs on every
+        launch (every login) and on Replay intro, not only the first. ── */
+  var CENTER_MS = 700, CLOSE2_MS = 450, VANISH_MS = 400, HOLD = 2000, FADE = 300;
   $('g-start').onclick = function () { if (stage === 2) getStarted(); };
   function getStarted() {
     clear();
@@ -127,22 +129,27 @@
       later(cine.surge(), function () {
         cine.pose('closed', CLOSE2_MS);
         later(CLOSE2_MS, function () {
-          cine.pose('zoom', ZOOM_MS);
-          later(ZOOM_MS, end);
+          gate.classList.add('vanish');
+          later(VANISH_MS, end);
         });
       });
     });
   }
-  // The closing message is held, then the app appears.
+  // After the stack has vanished: the welcome line shows on black, holds,
+  // then the app opens.
   function end() {
+    gate.classList.add('vanish');      // already gone, unless reduced motion
     var e = $('g-end');
     e.hidden = false;
     void e.offsetWidth;
     e.classList.add('on');
-    later((reduce ? 0 : 400) + HOLD, enter);
+    later(HOLD, enter);
   }
   function enter() {
     clear();
+    var e = $('g-end');
+    e.classList.remove('on');
+    e.hidden = true;
     cine.pause();
     appInert(false);
     stage = 4;
