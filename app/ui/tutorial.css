@@ -1,0 +1,69 @@
+/* app: the Tutorial screen (tutorial.js). A header, chapter cards, a screen
+   recording with captions, the steps to copy and the live connection check.
+   Built from the tokens and components in app.css: .crumbs, .note, .pill,
+   .btn and the .editor syntax colours. */
+
+.tu{max-width:920px;padding:22px 28px 40px}
+.tu h2{margin:0;font-size:14px;font-weight:500;color:var(--t0)}
+.tu h3{margin:0 0 10px;font-size:12.5px;font-weight:500;color:var(--t1);display:flex;align-items:baseline;gap:10px}
+.tu h3 span{font-family:var(--mono);font-size:11px;font-weight:400;color:var(--t3)}
+.tu-hd p{margin:6px 0 0;font-size:12px;line-height:1.55;color:var(--t2);max-width:60ch}
+
+/* chapter cards: a thumbnail, title, one line; the open one has the active
+   tab's blue top line on --bg3 */
+.tu-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:20px 0 18px}
+.tu-card{position:relative;display:flex;flex-direction:column;text-align:left;border:1px solid var(--line);background:var(--bg1);padding:0;min-width:0}
+.tu-card:hover{background:var(--hl)}
+.tu-card.sel{background:var(--bg3)}
+.tu-card.sel::after{content:"";position:absolute;left:-1px;right:-1px;top:-1px;height:2px;background:var(--blue)}
+.tu-card:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.tu-thumb{position:relative;display:block;aspect-ratio:16/10;overflow:hidden;background:var(--bg0);border-bottom:1px solid var(--line2)}
+.tu-thumb img{display:block;width:100%;height:100%;object-fit:cover;opacity:.85}
+.tu-card.sel .tu-thumb img,.tu-card:hover .tu-thumb img{opacity:1}
+.tu-thumb.txt{padding:10px;font-family:var(--mono);font-size:10.5px;line-height:1.6;color:var(--t3);overflow-wrap:anywhere}
+.tu-dur{position:absolute;right:0;bottom:0;padding:1px 5px;background:var(--bg0);font-family:var(--mono);font-size:10.5px;color:var(--t1)}
+.tu-cd{display:flex;flex-direction:column;gap:3px;padding:8px 10px 10px}
+.tu-ct{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:12px;font-weight:500;color:var(--t0)}
+.tu-ct .pill{font-weight:400;color:var(--t2)}
+.tu-cl{font-size:11px;line-height:1.45;color:var(--t2)}
+
+/* the player: a native video, captions on, or the chapter's explanation */
+.tu-player video{display:block;width:100%;aspect-ratio:16/10;background:var(--bg1);border:1px solid var(--line)}
+.tu-player video:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.tu-player video::cue{font-family:"Geist",ui-sans-serif,-apple-system,sans-serif;font-size:17px;line-height:1.45;color:#fff;background-color:rgba(10,10,11,.82)}
+.tu-vnote{margin:8px 0 0;font-size:11px;color:var(--t3)}
+.tu-verr{margin:8px 0 0}
+.tu-about{border:1px solid var(--line);background:var(--bg1);padding:16px 18px}
+.tu-about h3{align-items:center;margin-bottom:6px}
+.tu-about h3 .pill{font-size:10.5px;color:var(--t2)}
+.tu-about p{margin:0;font-size:12px;line-height:1.6;color:var(--t1);max-width:70ch}
+
+/* your turn: numbered steps to copy */
+.tu-turn{margin-top:28px}
+.tu-turn>.note{margin:0 0 10px}
+.tu-blocks{display:flex;flex-direction:column;gap:12px}
+.tu-blk{border:1px solid var(--line);background:var(--bg0)}
+.tu-blk-h{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 10px;background:var(--bg1);border-bottom:1px solid var(--line2)}
+.tu-blk-h .n{width:16px;height:16px;display:grid;place-items:center;background:var(--bg3);font-family:var(--mono);font-size:10.5px;color:var(--t1)}
+.tu-blk-h .nm{font-size:12px;color:var(--t1)}
+.tu-blk-note{font-size:11px;color:var(--t3)}
+.tu-blk-h .sp{flex:1}
+
+/* code, as numbered lines so wrapped lines keep their number */
+.tu-code{font-family:var(--mono);font-size:11.5px;line-height:1.7;padding:8px 0;color:var(--t1);overflow:auto;user-select:text;-webkit-user-select:text}
+.tu-code .ln{display:grid;grid-template-columns:34px minmax(0,1fr)}
+.tu-code .g{color:var(--t4);text-align:right;padding-right:12px;user-select:none;-webkit-user-select:none}
+.tu-code .tx{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:10px;min-height:1.7em}
+.tu-code .k{color:#c586c0}.tu-code .l{color:#4ec9b0}.tu-code .s{color:#ce9178}.tu-code .n{color:#b5cea8}.tu-code .p{color:#9cdcfe}.tu-code .c{color:var(--t3)}
+
+/* the live check */
+.tu-check{margin-top:28px;padding-top:18px;border-top:1px solid var(--line2)}
+.tu-chk-b{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tu-chk-b .sp{flex:1}
+.tu-chk-b .note{font-size:12px;margin:0}
+.tu-chk-b .note b{display:block;color:var(--t0)}
+.tu-chk-b .note .sub{display:block;font-family:var(--mono);font-size:11px;color:var(--t2);overflow-wrap:anywhere}
+.tu-chk-b .note::before{margin-top:5px}
+
+@media(max-width:1100px){.tu{padding:18px 20px 32px}}
+@media(max-width:860px){.tu-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}

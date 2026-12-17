@@ -6,6 +6,7 @@
 <title>youdaheDB</title>
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="intro.css">
+<link rel="stylesheet" href="tutorial.css">
 </head>
 <body>
 <!-- ── every launch (intro.js, cine.js): black, the five levels reveal and
@@ -75,6 +76,7 @@
     <button data-view="status" title="Status  ⌘4"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="badge" id="prob-badge" hidden></span></button>
     <button disabled title="Agent: coming soon"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg></button>
     <span class="sp"></span>
+    <button data-view="tutorial" title="Tutorial  ⌘5"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM10 9v6l5-3z"/></svg></button>
   </nav>
 
   <aside class="side" aria-label="Explorer">
@@ -311,6 +313,34 @@
         <div class="logs inline" id="st-probs"></div>
       </div>
 
+      <!-- ── tutorial (tutorial.js): short recordings, the steps to copy with
+           this computer's port, and a live check of tutorial / hello ── -->
+      <div class="view" id="v-tutorial" role="tabpanel">
+        <div class="crumbs"><span class="c-proj">local</span> <span>›</span> tutorial <span>›</span> <b id="tu-crumb"></b></div>
+        <div class="tu">
+          <header class="tu-hd">
+            <h2>Connect your project to youdaheDB</h2>
+            <p>Pick your language, watch a half-minute video, then do the same in your own project. Your port is already filled in below.</p>
+          </header>
+          <nav class="tu-cards" id="tu-chapters" aria-label="Chapters"></nav>
+          <div class="tu-player" id="tu-player" role="region" aria-label="Chapter video"></div>
+          <section class="tu-turn" id="tu-turn" aria-labelledby="tu-turn-h">
+            <h3 id="tu-turn-h">Your turn</h3>
+            <p class="note warn" id="tu-port-note" hidden><span>The local server isn’t running, so its port isn’t known yet. The code says <code>PORT</code>: use the number from Status once it runs.</span></p>
+            <div class="tu-blocks" id="tu-blocks"></div>
+          </section>
+          <section class="tu-check" id="tu-check" aria-labelledby="h-check">
+            <h3 id="h-check">Check my connection <span>tutorial / hello</span></h3>
+            <div class="tu-chk-b">
+              <p class="note" id="tu-chk" role="status"><span><b id="tu-chk-msg">Waiting for your code…</b><span class="sub" id="tu-chk-sub"></span></span></p>
+              <span class="sp"></span>
+              <button class="btn" id="tu-chk-status" type="button" hidden>Open Status</button>
+              <button class="btn" id="tu-chk-open" type="button" hidden>Open in Data</button>
+            </div>
+          </section>
+        </div>
+      </div>
+
     </div>
 
     <div class="panel">
@@ -352,6 +382,7 @@
 <script src="query.js"></script>
 <script src="cine.js"></script>
 <script src="intro.js"></script>
+<script src="tutorial.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

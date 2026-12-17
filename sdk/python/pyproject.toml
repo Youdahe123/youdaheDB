@@ -5,6 +5,6 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "youdahedb"
 description = "Synchronous and asyncio clients for youdaheDB"
-version = "0.1.0"
+version = "0.1.4"
 requires-python = ">=3.9"
 readme = "README.md"

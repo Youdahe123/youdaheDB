@@ -1,0 +1,26 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:02.444
+Open a file in your project. Here it's hello.ts.
+
+2
+00:00:02.444 --> 00:00:11.754
+Connect with Client.desktop and the port shown in youdaheDB's Status.
+
+3
+00:00:11.754 --> 00:00:23.264
+Save a document called hello in a collection called tutorial, then read it back.
+
+4
+00:00:24.253 --> 00:00:29.275
+Install the Node SDK from the file you downloaded.
+
+5
+00:00:29.677 --> 00:00:32.383
+Run it with npx tsx hello.ts.
+
+6
+00:00:32.383 --> 00:00:35.684
+It printed the document: your code is talking to youdaheDB. The Tutorial tab's light turns green.
+

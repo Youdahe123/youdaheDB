@@ -82,6 +82,18 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   errors. A remote server only reports reachability, ping and protocol: the
   protocol has no stats request yet, so memtable, compaction and slow
   queries aren't shown.
+- **Tutorial** (⌘5, or **Open tutorial** in ⌘K). "Connect your project to
+  youdaheDB": four chapter cards. **Python** (0:29) and **TypeScript / Node**
+  (0:36) are real screen recordings (`ui/tutorial/*.mp4`, H.264, no audio)
+  played in the native `<video>` player with English captions on by default
+  (`*.vtt`) and a poster (`*.jpg`); the CSP allows `media-src 'self'`. The
+  recordings show port 49299; the captions say to use the one in Status.
+  **Let Claude Code write it** has a prompt to copy; **Claude via MCP** is
+  marked next release. Under the video, **Your turn**: install, the code and
+  the run command, with the local port and app version filled in. Then
+  **Check my connection**: every 1.5 s while the screen is open it reads
+  `tutorial` / `hello` with `db_get` and turns green when your code has
+  written it.
 - **Graph** and **Agent** are listed as coming soon.
 
 ⌘K jumps to a collection, a view or a project.
@@ -134,7 +146,8 @@ A click, Enter, Space or Esc skips straight to the welcome screen.
 | 2,840–4,840 ms | on black, in white: "Thanks for choosing youdaheDB." / "Build cool shit." (the `i` blurred); held 2 s. It never shows over the stack |
 
 **5. End.** The black fades into the app on the Local project. The **Getting
-started** walkthrough opens in the bottom panel (9 steps, Next and Back, with
+started** walkthrough opens in the bottom panel (10 steps, the last one opening
+the Tutorial screen, Next and Back, with
 a blue outline around each part of the window). About 5.1 s from the click.
 
 **Reduced motion** (the OS setting): no reveal, movement or fades. The
