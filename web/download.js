@@ -159,7 +159,7 @@ function ready() {
     2,
     "Welcome to the private beta.",
     "You’re one of the first people testing youdaheDB. Try a project on your Mac and let us know how it goes.",
-    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.3 · macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build isn’t notarized, so macOS blocks the first open. <button type="button" class="link" id="open-steps">How to open it</button>. Keep a backup of your data.</p><div class="actions"><a href="/console.html">Open sandbox ↗</a><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
+    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.4 · macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build isn’t notarized, so macOS blocks the first open. <button type="button" class="link" id="open-steps">How to open it</button>. Keep a backup of your data.</p><div class="actions"><a href="/console.html">Open sandbox ↗</a><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
       action("exit", "Sign out") +
       "</div>",
   );
@@ -184,7 +184,7 @@ function ready() {
         );
       const a = document.createElement("a");
       a.href = URL.createObjectURL(await response.blob());
-      a.download = "youdaheDB-0.1.3-arm64.dmg";
+      a.download = "youdaheDB-0.1.4-arm64.dmg";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
       openSteps();

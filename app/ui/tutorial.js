@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION_FALLBACK = '0.1.3';   // tauri.conf.json; used if app.getVersion isn't allowed
+  var VERSION_FALLBACK = '0.1.4';   // tauri.conf.json; used if app.getVersion isn't allowed
   var DL = 'https://github.com/Youdahe123/youdaheDB/releases/download/v{VERSION}/';
 
   var HELLO_PY = 'from youdahedb import Client\n\n' +

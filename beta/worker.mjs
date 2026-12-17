@@ -85,7 +85,7 @@ export default {
           );
         },
         async installer() {
-          return MAC_BUILDS.get("youdaheDB-0.1.3-arm64.dmg", "stream");
+          return MAC_BUILDS.get("youdaheDB-0.1.4-arm64.dmg", "stream");
         },
       });
     } catch {
