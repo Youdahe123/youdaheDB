@@ -261,6 +261,9 @@
 
   // ── session ──
   function signedOut(message = "") {
+    // There is no login form here: the admin secret goes in the access-code
+    // box on /access.html, which signs in and comes back.
+    if (!message || message === "Signed out.") return location.replace("/access.html");
     document.body.classList.add("out");
     clearInterval(st.timer);
     st.data = {};
