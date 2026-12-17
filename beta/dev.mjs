@@ -6,7 +6,7 @@ import { extname } from "node:path";
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { hashCode } from "./codes.mjs";
-import { seedDemo, fakeCloudflare } from "./demo.mjs";
+import { seedDemo, fakeCloudflare, fakeReleases } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
 conn.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
 // ADMIN_DEMO=1 fills the store with a fake cohort and waitlist. Otherwise the
@@ -17,11 +17,24 @@ if (!demo)
   conn
     .prepare("INSERT INTO beta_codes(hash,member,email,created) VALUES(?,?,?,?)")
     .run(await hashCode("YDB-TEST-TEST-TEST-TEST"), "preview-code", "beta@example.com", 0);
+// GitHub releases and the installer store are always offline fakes here.
+const releases = await fakeReleases();
+if (demo) await releases.seedCurrent(conn);
 const port = Number(process.env.PORT || 4173);
 const db = {
   get: (sql, ...params) => conn.prepare(sql).get(...params),
   run: (sql, ...params) => conn.prepare(sql).run(...params),
   all: (sql, ...params) => conn.prepare(sql).all(...params),
+  batch(list) {
+    conn.exec("BEGIN");
+    try {
+      for (const [sql, ...params] of list) conn.prepare(sql).run(...params);
+      conn.exec("COMMIT");
+    } catch (e) {
+      conn.exec("ROLLBACK");
+      throw e;
+    }
+  },
 };
 const adminServices = {
   db,
@@ -32,6 +45,8 @@ const adminServices = {
   waitlist: async () => demo?.waitlist ?? [],
   // DEMO only. Without it the Traffic tab shows its setup card.
   cfAnalytics: demo ? fakeCloudflare() : null,
+  github: releases.github,
+  kv: releases.kv,
 };
 // The production response headers for static files, from web/_headers.
 const rules = new Map();
@@ -52,8 +67,8 @@ const services = {
   secret: crypto.randomUUID(),
   ip: "loopback",
   member: async () => crypto.randomUUID(),
-  installer: async () =>
-    process.env.BETA_DMG ? readFileSync(process.env.BETA_DMG) : null,
+  installer: async (key) =>
+    process.env.BETA_DMG ? readFileSync(process.env.BETA_DMG) : releases.kv.store.get(key) ?? null,
 };
 const types = {
   ".html": "text/html",
@@ -98,7 +113,9 @@ createServer(async (req, res) => {
         api === admin ? adminServices : services,
       );
       res.writeHead(result.status, Object.fromEntries(result.headers));
-      res.end(Buffer.from(await result.arrayBuffer()));
+      // Stream, so publish progress lines arrive as they happen.
+      if (result.body) for await (const chunk of result.body) res.write(chunk);
+      res.end();
       return;
     }
     if (url.pathname === "/download") {

@@ -242,3 +242,71 @@ export function fakeCloudflare(now = Math.floor(Date.now() / 1000)) {
     },
   };
 }
+
+// Offline stand-ins for GitHub and the MAC_BUILDS KV namespace. Releases are
+// the real tags and notes (fixtures/github-releases.json, from `gh release
+// view`); each installer is a zero-filled buffer of the real size with a
+// label, and SHA256SUMS lists its true hash, so publishing verifies for real.
+export async function fakeReleases({ latency = 350 } = {}) {
+  const { readFileSync } = await import("node:fs");
+  const list = JSON.parse(readFileSync(new URL("fixtures/github-releases.json", import.meta.url), "utf8"));
+  const files = new Map();
+  const hex = async (b) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", b)), (x) => x.toString(16).padStart(2, "0")).join("");
+  for (const r of list) {
+    const lines = [];
+    for (const a of r.assets) {
+      if (!a.name.endsWith(".dmg")) continue;
+      const bytes = new Uint8Array(a.size);
+      bytes.set(new TextEncoder().encode("youdaheDB demo installer " + r.tagName + " " + a.name + "\n"));
+      files.set(a.url, bytes);
+      lines.push((await hex(bytes)) + "  " + a.name);
+    }
+    const sums = r.assets.find((a) => a.name === "SHA256SUMS");
+    if (sums) files.set(sums.url, new TextEncoder().encode(lines.join("\n") + "\n"));
+  }
+  const github = {
+    calls: 0,
+    async list() {
+      this.calls++;
+      return list.map((r) => ({
+        tag_name: r.tagName,
+        name: r.name,
+        published_at: r.publishedAt,
+        prerelease: r.isPrerelease,
+        draft: false,
+        body: r.body,
+        html_url: "https://github.com/Youdahe123/youdaheDB/releases/tag/" + r.tagName,
+        assets: r.assets.map((a) => ({ name: a.name, size: a.size, browser_download_url: a.url })),
+      }));
+    },
+    async download(url) {
+      // A little latency so the progress steps are visible in the preview.
+      if (latency) await new Promise((r) => setTimeout(r, latency));
+      const f = files.get(url);
+      if (!f) throw Error("GitHub answered HTTP 404 for an asset");
+      return f;
+    },
+  };
+  const store = new Map();
+  const kv = {
+    store,
+    exists: async (key) => store.has(key),
+    put: async (key, bytes) => {
+      if (latency) await new Promise((r) => setTimeout(r, latency));
+      store.set(key, bytes);
+    },
+  };
+  // The installer that's live today, as migration 0004 seeds it.
+  async function seedCurrent(conn) {
+    const v14 = list.find((r) => r.tagName === "v0.1.4");
+    const asset = v14.assets.find((a) => /aarch64-apple-darwin\.dmg$/.test(a.name));
+    const bytes = files.get(asset.url);
+    store.set("youdaheDB-0.1.4-arm64.dmg", bytes);
+    conn
+      .prepare("INSERT INTO beta_releases VALUES(?,?,?,?,?,?,?,?)")
+      .run("0.1.4", "v0.1.4", "youdaheDB-0.1.4-arm64.dmg", await hex(bytes), bytes.byteLength, v14.body, Math.floor(Date.parse(v14.publishedAt) / 1000) + 600, "migration");
+    conn.prepare("INSERT INTO beta_settings VALUES('current_version','0.1.4')").run();
+  }
+  return { github, kv, seedCurrent, files };
+}
