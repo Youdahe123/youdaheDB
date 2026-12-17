@@ -71,3 +71,20 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   created INTEGER NOT NULL,
   expires INTEGER NOT NULL
 );
+
+-- The build beta users download. Seeded by migration 0004; empty here so
+-- tests and the preview exercise the built-in 0.1.4 fallback.
+CREATE TABLE IF NOT EXISTS beta_releases (
+  version TEXT PRIMARY KEY,
+  tag TEXT NOT NULL,
+  kv_key TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  notes TEXT,
+  released_at INTEGER,
+  released_by TEXT
+);
+CREATE TABLE IF NOT EXISTS beta_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
