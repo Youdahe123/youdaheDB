@@ -115,3 +115,42 @@ from the adaptive dataset. On the free plan that dataset can cover less than
 24 h or be refused; the tab then labels the window or falls back to daily
 totals (no top paths). The map is web/admin-world.json, built once by
 beta/tools/world.mjs from world-atlas (Natural Earth 1:110m, public domain).
+
+### Releasing to beta
+
+New versions still start as a tag: push `vX.Y.Z` and the Release workflow
+builds and publishes the GitHub release with its assets and SHA256SUMS. That
+doesn't change what beta users get. The admin then promotes a release:
+
+- The Release card (top of the admin overview) lists the GitHub releases of
+  Youdahe123/youdaheDB with their notes. Pick one and press Release (or Roll
+  back for an older one).
+- The Worker downloads `youdahedb-app-<ver>-aarch64-apple-darwin.dmg` and
+  SHA256SUMS from the release, refuses a missing asset, a size over 25 MiB or
+  a checksum mismatch, stores the file in KV MAC_BUILDS as
+  `youdaheDB-<ver>-arm64.dmg` (skipped when that exact sha is already
+  stored), and only then switches `beta_settings.current_version` and
+  `beta_releases` in one D1 batch. An `admin_release` event records from → to.
+- Pre-releases need "Allow pre-release". Rolling back is the same action.
+- `/api/beta/installer` serves the current version's KV key and filename;
+  `/api/beta/release` (public, cached 60 s) gives the download page its label.
+  Until migration 0004 runs, both fall back to the 0.1.4 build.
+- GitHub is read anonymously (60 requests an hour, cached 5 minutes). Set
+  `npx wrangler secret put GITHUB_TOKEN` (a fine-grained, read-only token) if
+  that ever runs short.
+
+Production order for the whole admin:
+
+```sh
+npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0003_events_admin.sql
+npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0004_releases.sql
+npx wrangler secret put ADMIN_TOKEN       # openssl rand -hex 32
+npx wrangler secret put CF_API_TOKEN      # optional, for Traffic; CF_ZONE_ID in vars
+npx wrangler secret put GITHUB_TOKEN      # optional
+npx wrangler deploy
+```
+
+0004 assumes the KV object `youdaheDB-0.1.4-arm64.dmg` is the v0.1.4 GitHub
+dmg. If it's a different build, its sha differs from the seeded one, and
+re-releasing v0.1.4 from the admin re-uploads the GitHub file instead of
+skipping it.
