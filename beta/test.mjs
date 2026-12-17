@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
+import { traffic, country } from "./traffic.mjs";
 import { canonicalCode, hashCode } from "./codes.mjs";
 
 // `trip`: wait a macrotask before each query, like a D1 round trip, so
@@ -265,7 +266,7 @@ test("admin is closed without a token and without a session", async () => {
   }
   const { call } = console_(services);
   assert.deepEqual(Object.keys(await (await call("session")).json()), ["signedIn", "now"]);
-  for (const path of ["overview", "people", "waitlist", "feedback", "events", "timeseries"]) {
+  for (const path of ["overview", "people", "waitlist", "feedback", "events", "timeseries", "traffic"]) {
     const r = await call(path);
     assert.equal(r.status, 401, path);
     assert.equal(r.headers.get("cache-control"), "no-store");
@@ -497,4 +498,149 @@ test("feedback can be filtered and triaged", async () => {
   assert.deepEqual(ideas.rows.map((r) => r.message), ["two"]);
   assert.equal((await a.call("feedback?kind=rant")).status, 400);
   assert.equal(sql.prepare("SELECT count(*) n FROM beta_events WHERE type='admin_feedback'").get().n, 1);
+});
+
+// ── traffic ──
+// Shaped like real Cloudflare GraphQL answers (httpRequests1dGroups,
+// httpRequestsAdaptiveGroups, workersInvocationsAdaptive).
+const NOW = Date.parse("2026-12-17T12:02:00Z");
+function cfFixture({ zone, failDaily, failAdaptive, account = "acct" } = {}) {
+  const calls = [];
+  const day = (date, requests, uniques, countries) => ({
+    dimensions: { date },
+    sum: {
+      requests,
+      pageViews: Math.round(requests / 4),
+      cachedRequests: Math.round(requests / 2),
+      bytes: requests * 1000,
+      threats: 1,
+      countryMap: countries.map(([c, n]) => ({ clientCountryName: c, requests: n, threats: c === "XX" ? 1 : 0 })),
+      responseStatusMap: [
+        { edgeResponseStatus: 200, requests: requests - 10 },
+        { edgeResponseStatus: 404, requests: 8 },
+        { edgeResponseStatus: 502, requests: 2 },
+      ],
+    },
+    uniq: { uniques },
+  });
+  const daily = [];
+  for (let i = 13; i >= 0; i--) {
+    const date = new Date(NOW - i * 86400000).toISOString().slice(0, 10);
+    // Previous week 100/day, this week 200/day.
+    daily.push(i >= 7 ? day(date, 100, 10, [["US", 100]]) : day(date, 200, 20, [["US", 120], ["ET", 50], ["XX", 30]]));
+  }
+  const hour = (h) => new Date(NOW - h * 3600000).toISOString().slice(0, 13) + ":00:00Z";
+  const adaptive = [
+    { count: 40, dimensions: { clientCountryName: "US", clientRequestPath: "/", edgeResponseStatus: 200, datetimeHour: hour(20) }, sum: { visits: 30, edgeResponseBytes: 1 } },
+    { count: 25, dimensions: { clientCountryName: "ET", clientRequestPath: "/api/beta/code", edgeResponseStatus: 200, datetimeHour: hour(3) }, sum: { visits: 0, edgeResponseBytes: 1 } },
+    { count: 5, dimensions: { clientCountryName: "ET", clientRequestPath: "/api/beta/session", edgeResponseStatus: 401, datetimeHour: hour(2) }, sum: { visits: 0, edgeResponseBytes: 1 } },
+    { count: 3, dimensions: { clientCountryName: "NG", clientRequestPath: "/download.html", edgeResponseStatus: 500, datetimeHour: hour(1) }, sum: { visits: 3, edgeResponseBytes: 1 } },
+  ];
+  const workers = [
+    { dimensions: { date: "2026-12-16" }, sum: { requests: 100, errors: 1, subrequests: 30 }, quantiles: { cpuTimeP50: 2, cpuTimeP99: 9 } },
+    { dimensions: { date: "2026-12-17" }, sum: { requests: 300, errors: 3, subrequests: 90 }, quantiles: { cpuTimeP50: 4, cpuTimeP99: 7 } },
+  ];
+  return {
+    calls,
+    cf: {
+      zone: zone || "zone-" + Math.random(),
+      account,
+      script: "youdahedb",
+      async graphql(query, variables) {
+        calls.push(query.match(/query (\w+)/)[1]);
+        if (query.includes("httpRequests1dGroups")) {
+          if (failDaily) return { data: null, errors: [{ message: "zone not authorized" }] };
+          return { data: { viewer: { zones: [{ httpRequests1dGroups: daily.filter((d) => d.dimensions.date >= variables.since) }] } }, errors: null };
+        }
+        if (query.includes("httpRequestsAdaptiveGroups")) {
+          if (failAdaptive) return { data: null, errors: [{ message: "cannot request data older than 259200s" }] };
+          return { data: { viewer: { zones: [{ httpRequestsAdaptiveGroups: adaptive }] } }, errors: null };
+        }
+        return { data: { viewer: { accounts: [{ workersInvocationsAdaptive: workers }] } }, errors: null };
+      },
+    },
+  };
+}
+
+test("traffic: missing config is a setup state, not an error", async () => {
+  assert.deepEqual(await traffic(null), { configured: false });
+  assert.deepEqual(await traffic({ zone: "", graphql() {} }), { configured: false });
+  const { services } = fixture();
+  const a = console_(services);
+  await a.login();
+  const r = await a.call("traffic?days=7");
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { configured: false });
+});
+
+test("traffic: daily and 24 h answers are normalized", async () => {
+  const { cf } = cfFixture();
+  const t = await traffic(cf, 7, NOW);
+  assert.equal(t.configured, true);
+  assert.equal(t.source, "adaptive");
+  assert.equal(t.daily.length, 7);
+  assert.equal(t.daily.at(-1).date, "2026-12-17");
+  assert.equal(t.totals.requests, 1400);
+  assert.equal(t.totals.visitors, 140);
+  assert.equal(t.totals.pageViews, 350);
+  assert.equal(t.totals.cacheRatio, 0.5);
+  assert.equal(t.totals.s4xx, 56);
+  assert.equal(t.totals.errorRate, 70 / 1400);
+  assert.equal(t.prev.requests, 700);
+  assert.deepEqual(
+    t.countries.map((c) => [c.code, c.name, c.requests]),
+    [["US", "United States", 840], ["ET", "Ethiopia", 350], ["XX", "Unknown", 210]],
+  );
+  assert.equal(t.countries.find((c) => c.code === "ET").visits24h, 0);
+  assert.deepEqual(t.topPaths, [
+    { path: "/", requests: 40 },
+    { path: "/api/beta/*", requests: 30 },
+    { path: "/download.html", requests: 3 },
+  ]);
+  assert.deepEqual(t.statusClasses, { "2xx": 65, "4xx": 5, "5xx": 3 });
+  assert.equal(t.statusWindow, "24h");
+  assert.equal(t.coverageHours, 20);
+  assert.equal(t.notes.length, 1);
+  assert.equal(t.workers.requests, 400);
+  assert.equal(t.workers.errors, 4);
+  assert.equal(t.workers.cpuP50, 3.5);
+  assert.equal(t.workers.cpuP99, 9);
+  assert.deepEqual(country("ng"), { code: "NG", name: "Nigeria" });
+  assert.deepEqual(country("T1"), { code: "T1", name: "Tor network" });
+  assert.equal(country("Germany").code, "DE");
+  // 30 days with only 14 recorded: no previous period to compare.
+  assert.equal((await traffic(cfFixture().cf, 30, NOW)).prev, null);
+});
+
+test("traffic: GraphQL errors become readable messages", async () => {
+  const daily = await traffic(cfFixture({ failDaily: true }).cf, 7, NOW);
+  assert.deepEqual(daily, { configured: true, days: 7, error: "Cloudflare: zone not authorized" });
+  const thrown = await traffic({ zone: "z-throw", graphql: async () => { throw Error("socket hang up"); } }, 7, NOW);
+  assert.equal(thrown.error, "Couldn't reach the Cloudflare analytics API.");
+  const partial = await traffic(cfFixture({ failAdaptive: true, account: null }).cf, 7, NOW);
+  assert.equal(partial.source, "daily");
+  assert.equal(partial.topPaths, null);
+  assert.equal(partial.statusWindow, "7d");
+  assert.equal(partial.workers, null);
+  assert.match(partial.notes[0], /older than 259200s/);
+  const { services } = fixture();
+  const a = console_(services, { cfAnalytics: cfFixture({ failDaily: true }).cf });
+  await a.login();
+  const r = await a.call("traffic");
+  assert.equal(r.status, 200);
+  assert.match((await r.json()).error, /^Cloudflare: zone not authorized$/);
+});
+
+test("traffic: results are cached for five minutes", async () => {
+  const { cf, calls } = cfFixture();
+  await traffic(cf, 7, NOW);
+  await traffic(cf, 7, NOW + 60000);
+  assert.deepEqual(calls, ["Daily", "Recent", "Workers"]);
+  await Promise.all([traffic(cf, 30, NOW), traffic(cf, 30, NOW)]);
+  assert.equal(calls.filter((c) => c === "Daily").length, 2);
+  // A failure isn't cached.
+  const bad = cfFixture({ failDaily: true });
+  await traffic(bad.cf, 7, NOW);
+  await traffic(bad.cf, 7, NOW);
+  assert.equal(bad.calls.length, 2);
 });
