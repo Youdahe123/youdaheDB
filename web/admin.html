@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>Admin · youdaheDB beta</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="admin.css">
+<script src="admin.js" defer></script>
+</head>
+<body class="out">
+<a class="skip" href="#views">Skip to content</a>
+<div class="app">
+  <header class="title">
+    <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+    <span class="name">youdahedb</span>
+    <span class="crumb" id="crumb">— beta · admin</span>
+    <label class="search" id="searchbox" hidden>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+      <input id="search" type="search" placeholder="Filter this view" aria-label="Filter the current view" autocomplete="off" spellcheck="false" maxlength="100">
+      <kbd>⌘K</kbd>
+    </label>
+    <span class="who" id="who">admin</span>
+  </header>
+
+  <nav class="act" id="act" aria-label="Sections" hidden>
+    <a href="#overview" data-view="overview" aria-label="Overview" title="Overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></a>
+    <a href="#people" data-view="people" aria-label="People" title="People"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></a>
+    <a href="#waitlist" data-view="waitlist" aria-label="Waitlist" title="Waitlist"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M4 6h1M4 12h1M4 18h1"/></svg></a>
+    <a href="#feedback" data-view="feedback" aria-label="Feedback" title="Feedback"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="badge" id="fb-badge" hidden></span></a>
+    <a href="#activity" data-view="activity" aria-label="Activity" title="Activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 6 16 3-8h4"/></svg></a>
+    <span class="sp"></span>
+    <button type="button" id="logout" aria-label="Sign out" title="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4v16h6M14 8l4 4-4 4M18 12H9"/></svg></button>
+  </nav>
+
+  <aside class="side" id="side" aria-label="Explorer" hidden>
+    <div class="side-h">Explorer</div>
+    <div class="tree">
+      <button type="button" class="grp" aria-expanded="true"><span class="car" aria-hidden="true">▾</span>Beta</button>
+      <div class="items" id="tree-views"></div>
+      <button type="button" class="grp" aria-expanded="true"><span class="car" aria-hidden="true">▾</span>Funnel</button>
+      <div class="items" id="tree-funnel"></div>
+      <button type="button" class="grp" aria-expanded="true"><span class="car" aria-hidden="true">▾</span>Health</button>
+      <div class="items" id="tree-health"></div>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <section class="login" id="login" aria-labelledby="login-h" hidden>
+      <div class="pane-h"><span class="lbl" id="login-h">Admin sign in</span><span>private beta</span></div>
+      <form id="login-form" class="login-f" novalidate>
+        <p>Paste the admin token, the <code>ADMIN_TOKEN</code> secret on the Worker. The session lasts 8 hours.</p>
+        <label for="token">Admin token</label>
+        <input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" maxlength="512" required>
+        <p class="err" id="login-err" role="alert"></p>
+        <button class="btn pri" type="submit" id="login-btn">Sign in</button>
+      </form>
+    </section>
+
+    <div class="dash" id="dash" hidden>
+      <div class="tabs" role="tablist" aria-label="Views" id="tabs">
+        <button type="button" role="tab" id="t-overview" aria-controls="v-overview" data-view="overview"><span class="ic" aria-hidden="true">◰</span>Overview</button>
+        <button type="button" role="tab" id="t-people" aria-controls="v-people" data-view="people"><span class="ic" aria-hidden="true">@</span>People</button>
+        <button type="button" role="tab" id="t-waitlist" aria-controls="v-waitlist" data-view="waitlist"><span class="ic" aria-hidden="true">≡</span>Waitlist</button>
+        <button type="button" role="tab" id="t-feedback" aria-controls="v-feedback" data-view="feedback"><span class="ic" aria-hidden="true">✉</span>Feedback</button>
+        <button type="button" role="tab" id="t-activity" aria-controls="v-activity" data-view="activity"><span class="ic" aria-hidden="true">~</span>Activity</button>
+      </div>
+      <div class="crumbs">
+        <span>beta</span><span aria-hidden="true">›</span><b id="crumb-view">overview</b>
+        <span class="sp"></span>
+        <span class="upd" id="updated" aria-live="polite"></span>
+        <button type="button" class="btn sm" id="refresh" title="Refresh (R)">Refresh</button>
+      </div>
+      <div class="views" id="views" tabindex="-1">
+
+        <section class="view" id="v-overview" role="tabpanel" aria-labelledby="t-overview">
+          <h1 class="vh">Overview</h1>
+          <div class="kpis" id="kpis"></div>
+          <div class="grid2">
+            <section class="pane" aria-labelledby="h-funnel">
+              <div class="pane-h"><span class="lbl" id="h-funnel">Funnel</span><span id="funnel-meta"></span></div>
+              <div id="funnel"></div>
+            </section>
+            <section class="pane" aria-labelledby="h-health">
+              <div class="pane-h"><span class="lbl" id="h-health">People and health</span><span>distinct members</span></div>
+              <div id="health"></div>
+            </section>
+          </div>
+          <div class="grid2">
+            <section class="pane" aria-labelledby="h-ev">
+              <div class="pane-h"><span class="lbl" id="h-ev">Events per day</span><span id="ev-meta">30 d · UTC</span></div>
+              <div id="ev-chart"></div>
+            </section>
+            <section class="pane" aria-labelledby="h-wl">
+              <div class="pane-h"><span class="lbl" id="h-wl">Waitlist growth</span><span id="wl-meta">by source · 30 d</span></div>
+              <div id="wl-chart"></div>
+            </section>
+          </div>
+          <section class="panel" aria-labelledby="h-latest">
+            <div class="ptabs"><b id="h-latest">Latest activity</b><span class="sp"></span><a href="#activity">Open activity</a></div>
+            <div class="logs" id="latest"></div>
+          </section>
+        </section>
+
+        <section class="view" id="v-people" role="tabpanel" aria-labelledby="t-people">
+          <h1 class="vh">People</h1>
+          <div class="toolbar">
+            <div class="chips" id="people-chips" role="group" aria-label="Filter by status"></div>
+            <span class="sp"></span><span class="meta" id="people-meta"></span>
+          </div>
+          <div class="body" id="people-body"></div>
+        </section>
+
+        <section class="view" id="v-waitlist" role="tabpanel" aria-labelledby="t-waitlist">
+          <h1 class="vh">Waitlist</h1>
+          <div class="toolbar">
+            <div class="chips" id="wl-chips" role="group" aria-label="Filter the waitlist"></div>
+            <span class="sp"></span><span class="meta" id="wl-count"></span>
+          </div>
+          <div class="split">
+            <div class="body" id="wl-body"></div>
+            <section class="pane side-r" aria-labelledby="h-src">
+              <div class="pane-h"><span class="lbl" id="h-src">Sources</span><span id="src-meta"></span></div>
+              <div id="wl-sources"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="view" id="v-feedback" role="tabpanel" aria-labelledby="t-feedback">
+          <h1 class="vh">Feedback</h1>
+          <div class="toolbar">
+            <div class="chips" id="fb-kind" role="group" aria-label="Filter by kind"></div>
+            <span class="div" aria-hidden="true"></span>
+            <div class="chips" id="fb-status" role="group" aria-label="Filter by status"></div>
+            <span class="sp"></span><span class="meta" id="fb-meta"></span>
+          </div>
+          <div class="body" id="fb-body"></div>
+        </section>
+
+        <section class="view" id="v-activity" role="tabpanel" aria-labelledby="t-activity">
+          <h1 class="vh">Activity</h1>
+          <div class="toolbar">
+            <div class="chips" id="ev-chips" role="group" aria-label="Filter by event type"></div>
+            <span class="sp"></span><span class="meta"><i class="live" aria-hidden="true"></i>live · every 30 s</span>
+          </div>
+          <div class="body" id="ev-body"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <aside class="drawer" id="drawer" aria-labelledby="d-title" hidden tabindex="-1">
+    <div class="drawer-h"><span id="d-title">Person</span><span class="m" id="d-state"></span><button type="button" class="x" id="d-close" aria-label="Close person details">×</button></div>
+    <div class="dbody" id="d-body"></div>
+  </aside>
+
+  <footer class="status" id="status">
+    <span id="st-conn">admin · youdahedb.dev</span>
+    <span id="st-session"></span>
+    <span class="sp"></span>
+    <span id="st-auto"></span>
+    <span id="st-upd"></span>
+  </footer>
+</div>
+<div class="tip" id="tip" aria-hidden="true"></div>
+</body>
+</html>
