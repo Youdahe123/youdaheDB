@@ -113,9 +113,12 @@
     if (stage === 2) { cine.measure(); cine.pose('open', 0); if (reduce) cine.still(); }
   });
 
-  /* ── 5: Get Started: the levels centre, a surge runs through all five,
-        they close in and zoom through, then the end line ── */
-  var CENTER_MS = 700, CLOSE2_MS = 450, ZOOM_MS = 700, HOLD = 1500, FADE = 300;
+  /* ── 5: Get Started: the levels centre, a surge runs through all five and
+        they compress; then the welcome line shows and is spoken, holds, and
+        the stack zooms through into the app. It runs on every launch (every
+        login) and on Replay intro, not only the first. ── */
+  var CENTER_MS = 700, CLOSE2_MS = 450, ZOOM_MS = 700, SAY_HOLD = 3200, FADE = 300;
+  var SPOKEN = 'Build cool shit. Thanks for choosing youdahe D B.';
   $('g-start').onclick = function () { if (stage === 2) getStarted(); };
   function getStarted() {
     clear();
@@ -126,23 +129,43 @@
     later(CENTER_MS, function () {
       later(cine.surge(), function () {
         cine.pose('closed', CLOSE2_MS);
-        later(CLOSE2_MS, function () {
-          cine.pose('zoom', ZOOM_MS);
-          later(ZOOM_MS, end);
-        });
+        later(CLOSE2_MS, end);
       });
     });
   }
-  // The closing message is held, then the app appears.
+  // After the compress: the welcome line shows and is spoken, holds, then
+  // the stack zooms through into the app.
   function end() {
     var e = $('g-end');
     e.hidden = false;
     void e.offsetWidth;
     e.classList.add('on');
-    later((reduce ? 0 : 400) + HOLD, enter);
+    say();
+    later(SAY_HOLD, function () {
+      if (reduce) { enter(); return; }
+      e.classList.remove('on');
+      cine.pose('zoom', ZOOM_MS);
+      later(ZOOM_MS, enter);
+    });
+  }
+  // The Mac app speaks with the system voice; elsewhere (or if that fails)
+  // the web speech API. Get Started is a click, so autoplay rules allow it.
+  function say() {
+    var web = function () {
+      try {
+        if (!window.speechSynthesis) return;
+        speechSynthesis.cancel();
+        speechSynthesis.speak(new SpeechSynthesisUtterance(SPOKEN));
+      } catch (err) { /* no voice: the line is still on screen */ }
+    };
+    if (app && app.invoke) app.invoke('speak_welcome').catch(web);
+    else web();
   }
   function enter() {
     clear();
+    var e = $('g-end');
+    e.classList.remove('on');
+    e.hidden = true;
     cine.pause();
     appInert(false);
     stage = 4;

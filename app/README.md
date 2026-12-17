@@ -129,19 +129,25 @@ A click, Enter, Space or Esc skips straight to the welcome screen.
 |----|------|
 | 0–700 ms | the right side fades; the levels and graph slide to the window's centre |
 | 700–1,990 ms | surge: every memtable node fires three pulses, 70 ms apart, 170 ms an edge, so the wave lights memtable, L0, L1, L2, L3 in turn |
-| 1,990–2,440 ms | the levels close in to the stack (0.45 s), the graph fades |
-| 2,440–3,140 ms | the stack zooms through (scale 2.6) and fades (0.7 s) |
+| 1,990–2,440 ms | compress: the levels close in to the stack (0.45 s), the graph fades |
+| 2,440–5,640 ms | "Build cool shit." / "Thanks for choosing youdaheDB." shows (the `i` blurred) and is spoken; held 3.2 s |
+| 5,640–6,340 ms | the line fades; the stack zooms through (scale 2.6) and fades (0.7 s) |
 
-**5. End.** At 3,140 ms, "Thank you for choosing youdaheDB. Build cool shit."
-appears across two lines, with only the `i` blurred fade in, hold 1.5 s, then
-the black fades into the app on the Local project. The **Getting started**
-walkthrough opens in the bottom panel (9 steps, Next and Back, with a blue
-outline around each part of the window). About 5.3 s from the click.
+**5. End.** The black fades into the app on the Local project. The **Getting
+started** walkthrough opens in the bottom panel (9 steps, Next and Back, with
+a blue outline around each part of the window). About 6.6 s from the click.
+
+**The voice.** The line is spoken as "Build cool shit. Thanks for choosing
+youdahe D B." (the name split so speech engines say it). On macOS the
+`speak_welcome` command (`src-tauri/src/intro.rs`) runs the system `say` with
+that fixed text, and stops a previous one still speaking; elsewhere, or if
+it fails, the window uses the web speech API. Get Started is a click, so no
+autoplay rule blocks it. With no voice available the line still shows.
 
 **Reduced motion** (the OS setting): no reveal, movement or fades. The
 black goes straight to the local welcome screen; the graph is one still
-frame with a lookup drawn through all five levels. Get Started shows the
-end line at once, holds 1.5 s, then opens the app and its in-app walkthrough.
+frame with a lookup drawn through all five levels. Get Started shows and speaks the
+line at once, holds 3.2 s, then opens the app and its in-app walkthrough.
 
 The local path needs no account: **Get Started** runs the bundled database,
 and data stays on this computer. Cloud sign-in and hosted projects are not
@@ -153,8 +159,9 @@ command (`src-tauri/src/intro.rs`), which takes a link's name, not an
 address, and opens its fixed `https://` address with the OS's opener.
 
 The welcome screen and intro sequence appear on every launch. **Get Started**
-always plays the condensing and cinematic animation before showing the closing
-message and opening the in-app walkthrough. Use **Replay intro** in ⌘K to
+always plays the compress animation, then shows and speaks the welcome line,
+on the first launch and on every one after (there's no first-run flag), before
+opening the in-app walkthrough. Use **Replay intro** in ⌘K to
 replay the sequence. If the window's scripts never run, the black lifts by
 itself after 4 s.
 
