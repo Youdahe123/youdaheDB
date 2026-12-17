@@ -9,6 +9,33 @@ const digest = async (value) =>
     ),
     (b) => b.toString(16).padStart(2, "0"),
   ).join("");
+// The body as text, or null past `max` bytes. Chunked bodies carry no
+// Content-Length, so count what actually arrives.
+async function capped(request, max) {
+  if (Number(request.headers.get("content-length")) > max) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader(),
+    parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
 function passcode() {
   let n;
   do {
@@ -111,9 +138,12 @@ export async function beta(request, services) {
     !request.headers.get("content-type")?.startsWith("application/json")
   )
     return error(403, "Invalid request.");
-  if (Number(request.headers.get("content-length")) > 4096)
-    return error(413, "Request too large.");
-  const body = await request.json().catch(() => null);
+  const text = await capped(request, 4096);
+  if (text === null) return error(413, "Request too large.");
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch {}
   if (!body || typeof body !== "object") return error(400, "Invalid form.");
   if (path === "logout") {
     if (id) await db.run("DELETE FROM beta_sessions WHERE id=?", id);
@@ -172,27 +202,30 @@ export async function beta(request, services) {
       !/^\d{6}$/.test(body.code)
     )
       return invalid();
+    // Every guess first takes one of the 5 attempts in a single statement, so
+    // parallel guesses can't all pass the cap before any of them counts.
+    const guess = await db.get(
+      "UPDATE beta_sessions SET attempts=attempts+1 WHERE id=? AND stage='verify' AND member IS NOT NULL AND attempts<5 AND expires>? RETURNING proof",
+      id,
+      now,
+    );
+    if (!guess) return invalid();
+    const proof = await digest(secret + id + body.code);
+    if (guess.proof !== proof) return invalid();
     // A single conditional update consumes the challenge, even on concurrent requests.
     const session = token(),
       key = await digest(session);
-    const proof = await digest(secret + id + body.code);
     const used = await db.get(
       `UPDATE beta_sessions SET id=?,proof=NULL,expires=?,
      stage=CASE WHEN EXISTS(SELECT 1 FROM beta_profiles WHERE member=beta_sessions.member) THEN 'ready' ELSE 'project' END
-     WHERE id=? AND proof=? AND stage='verify' AND member IS NOT NULL AND attempts<5 AND expires>? RETURNING stage`,
+     WHERE id=? AND proof=? AND stage='verify' AND expires>? RETURNING stage`,
       key,
       now + 86400,
       id,
       proof,
       now,
     );
-    if (!used) {
-      await db.run(
-        "UPDATE beta_sessions SET attempts=attempts+1 WHERE id=? AND stage='verify' AND attempts<5",
-        id,
-      );
-      return invalid();
-    }
+    if (!used) return invalid();
     return reply({ step: used.stage }, session);
   }
   if (path === "complete") {
