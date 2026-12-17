@@ -89,3 +89,29 @@ Preview with fake data: `ADMIN_DEMO=1 node beta/dev.mjs`, then open
 http://127.0.0.1:4173/admin.html and use the token `admin-dev`. The demo
 gives the preview code `YDB-TEST-TEST-TEST-TEST` to riley.park, so signing in
 with it shows up live.
+
+### Traffic (Cloudflare analytics)
+
+The Traffic tab reads the Cloudflare GraphQL Analytics API from the Worker
+(traffic.mjs): daily zone totals and countries (`httpRequests1dGroups`), the
+last 24 h by path, status and country (`httpRequestsAdaptiveGroups`), and
+Worker invocations (`workersInvocationsAdaptive`). Each answer is cached in
+memory for 5 minutes; the token never reaches the browser. Until it's set up
+the tab shows these steps.
+
+Connect Cloudflare:
+
+1. dash.cloudflare.com → My Profile → API Tokens → Create Token → Custom.
+   Permissions: Zone · Analytics · Read (add Account · Account Analytics · Read
+   for Worker stats). Zone resources: youdahedb.dev.
+2. `npx wrangler secret put CF_API_TOKEN`
+3. Copy the Zone ID from the youdahedb.dev overview page into `CF_ZONE_ID` in
+   wrangler.jsonc `vars` (it isn't secret). Optionally add `CF_ACCOUNT_ID`
+   (same page) for Worker stats. Deploy.
+
+Limits: "unique visitors" is the sum of Cloudflare's daily uniques, not
+distinct people across days. Per-country visitors exist only as 24 h visits
+from the adaptive dataset. On the free plan that dataset can cover less than
+24 h or be refused; the tab then labels the window or falls back to daily
+totals (no top paths). The map is web/admin-world.json, built once by
+beta/tools/world.mjs from world-atlas (Natural Earth 1:110m, public domain).
