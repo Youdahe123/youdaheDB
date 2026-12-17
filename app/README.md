@@ -82,6 +82,15 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   errors. A remote server only reports reachability, ping and protocol: the
   protocol has no stats request yet, so memtable, compaction and slow
   queries aren't shown.
+- **Tutorial** (⌘5, or **Open tutorial** in ⌘K). A walkthrough you can
+  play, pause, scrub and step (Space, ← →, 1x/1.5x/2x, captions always on):
+  an editor, a terminal and this app, connecting Python, TypeScript, Claude
+  Code and (next release) MCP with `Client.desktop(PORT)`. It's drawn in
+  HTML from a script (`ui/tutorial.js`), not a video file. With reduced
+  motion each step shows its final frame. Under it, the code to copy with
+  the local port and app version filled in, and **Check my connection**:
+  every 1.5 s while the screen is open it reads `tutorial` / `hello` with
+  `db_get` and turns green when your code has written it.
 - **Graph** and **Agent** are listed as coming soon.
 
 ⌘K jumps to a collection, a view or a project.
@@ -134,7 +143,8 @@ A click, Enter, Space or Esc skips straight to the welcome screen.
 | 2,840–4,840 ms | on black, in white: "Thanks for choosing youdaheDB." / "Build cool shit." (the `i` blurred); held 2 s. It never shows over the stack |
 
 **5. End.** The black fades into the app on the Local project. The **Getting
-started** walkthrough opens in the bottom panel (9 steps, Next and Back, with
+started** walkthrough opens in the bottom panel (10 steps, the last one opening
+the Tutorial screen, Next and Back, with
 a blue outline around each part of the window). About 5.1 s from the click.
 
 **Reduced motion** (the OS setting): no reveal, movement or fades. The
