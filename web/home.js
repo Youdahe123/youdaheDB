@@ -360,4 +360,12 @@ function boot() {
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', boot);
 else boot();
 
+// a link to a FAQ entry (#mac-damaged from the download page) opens it
+const faq = /^#[\w-]+$/.test(location.hash) && document.querySelector('details' + location.hash);
+if (faq) {
+  faq.open = true;
+  // after load, once the sections above have their final height
+  addEventListener('load', () => faq.scrollIntoView({ block: 'center' }));
+}
+
 })();
