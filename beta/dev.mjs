@@ -4,20 +4,48 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { beta } from "./api.mjs";
+import { admin } from "./admin.mjs";
 import { hashCode } from "./codes.mjs";
+import { seedDemo } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
 conn.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
-// One permanent access code for the preview. Its member is fixed, so the
-// survey is asked once per process, then skipped like a returning user.
-conn
-  .prepare("INSERT INTO beta_codes(hash,member,email,created) VALUES(?,?,?,?)")
-  .run(await hashCode("YDB-TEST-TEST-TEST-TEST"), "preview-code", "beta@example.com", 0);
+// ADMIN_DEMO=1 fills the store with a fake cohort and waitlist. Otherwise the
+// preview has one permanent access code. Its member is fixed, so the survey
+// is asked once per process, then skipped like a returning user.
+const demo = process.env.ADMIN_DEMO === "1" ? await seedDemo(conn) : null;
+if (!demo)
+  conn
+    .prepare("INSERT INTO beta_codes(hash,member,email,created) VALUES(?,?,?,?)")
+    .run(await hashCode("YDB-TEST-TEST-TEST-TEST"), "preview-code", "beta@example.com", 0);
 const port = Number(process.env.PORT || 4173);
+const db = {
+  get: (sql, ...params) => conn.prepare(sql).get(...params),
+  run: (sql, ...params) => conn.prepare(sql).run(...params),
+  all: (sql, ...params) => conn.prepare(sql).all(...params),
+};
+const adminServices = {
+  db,
+  preview: true,
+  token: "admin-dev",
+  ip: "loopback",
+  cutoff: demo?.cutoff ?? Date.now(),
+  waitlist: async () => demo?.waitlist ?? [],
+};
+// The production response headers for static files, from web/_headers.
+const rules = new Map();
+{
+  let at = null;
+  for (const line of readFileSync(new URL("../web/_headers", import.meta.url), "utf8").split("\n")) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    if (!/^\s/.test(line)) rules.set((at = line.trim()), {});
+    else if (at) {
+      const i = line.indexOf(":");
+      rules.get(at)[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+  }
+}
 const services = {
-  db: {
-    get: (sql, ...params) => conn.prepare(sql).get(...params),
-    run: (sql, ...params) => conn.prepare(sql).run(...params),
-  },
+  db,
   preview: { email: "beta@example.com", code: "624815" },
   secret: crypto.randomUUID(),
   ip: "loopback",
@@ -43,7 +71,12 @@ createServer(async (req, res) => {
       return;
     }
     const url = new URL("http://" + req.headers.host + req.url);
-    if (url.pathname.startsWith("/api/beta/")) {
+    const api = url.pathname.startsWith("/api/admin/")
+      ? admin
+      : url.pathname.startsWith("/api/beta/")
+        ? beta
+        : null;
+    if (api) {
       let body = "";
       for await (const part of req) {
         body += part;
@@ -57,7 +90,10 @@ createServer(async (req, res) => {
         headers: req.headers,
         body: body || undefined,
       });
-      const result = await beta(request, services);
+      const result = await api(
+        request,
+        api === admin ? adminServices : services,
+      );
       res.writeHead(result.status, Object.fromEntries(result.headers));
       res.end(Buffer.from(await result.arrayBuffer()));
       return;
@@ -80,12 +116,17 @@ createServer(async (req, res) => {
       "Cache-Control": "no-store",
       "Content-Security-Policy":
         "default-src 'self'; connect-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      ...rules.get(page),
     });
     res.end(file);
   } catch (e) {
     if (e.code !== "ENOENT") console.error(e.message);
     res.writeHead(e.code === "ENOENT" ? 404 : 500).end();
   }
-}).listen(port, "127.0.0.1", () =>
-  console.log("http://127.0.0.1:" + port + "/download"),
-);
+}).listen(port, "127.0.0.1", () => {
+  console.log("beta:  http://127.0.0.1:" + port + "/download");
+  console.log(
+    "admin: http://127.0.0.1:" + port + "/admin.html  (token admin-dev" +
+      (demo ? ", DEMO data" : "") + ")",
+  );
+});
