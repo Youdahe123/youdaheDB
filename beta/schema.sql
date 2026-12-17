@@ -44,5 +44,30 @@ CREATE TABLE IF NOT EXISTS beta_feedback (
   email TEXT,
   kind TEXT NOT NULL,
   message TEXT NOT NULL,
-  page TEXT
+  page TEXT,
+  status TEXT NOT NULL DEFAULT 'new'
+);
+
+-- Append-only history for the admin dashboard. Sessions are deleted on expiry
+-- and logout, so they can't answer "who signed in". Never holds IPs, codes or
+-- passcodes; code_fail keeps at most a keyed, truncated hash of the IP.
+CREATE TABLE IF NOT EXISTS beta_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  member TEXT,
+  email TEXT,
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS beta_events_at ON beta_events(at);
+CREATE INDEX IF NOT EXISTS beta_events_type ON beta_events(type, at);
+CREATE INDEX IF NOT EXISTS beta_events_member ON beta_events(member, at);
+
+-- Admin sessions: the SHA-256 of the cookie value, and a fingerprint of the
+-- ADMIN_TOKEN that created it, so rotating the secret ends every session.
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  id TEXT PRIMARY KEY,
+  token TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  expires INTEGER NOT NULL
 );
