@@ -82,15 +82,18 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   errors. A remote server only reports reachability, ping and protocol: the
   protocol has no stats request yet, so memtable, compaction and slow
   queries aren't shown.
-- **Tutorial** (⌘5, or **Open tutorial** in ⌘K). A walkthrough you can
-  play, pause, scrub and step (Space, ← →, 1x/1.5x/2x, captions always on):
-  an editor, a terminal and this app, connecting Python, TypeScript, Claude
-  Code and (next release) MCP with `Client.desktop(PORT)`. It's drawn in
-  HTML from a script (`ui/tutorial.js`), not a video file. With reduced
-  motion each step shows its final frame. Under it, the code to copy with
-  the local port and app version filled in, and **Check my connection**:
-  every 1.5 s while the screen is open it reads `tutorial` / `hello` with
-  `db_get` and turns green when your code has written it.
+- **Tutorial** (⌘5, or **Open tutorial** in ⌘K). "Connect your project to
+  youdaheDB": four chapter cards. **Python** (0:29) and **TypeScript / Node**
+  (0:36) are real screen recordings (`ui/tutorial/*.mp4`, H.264, no audio)
+  played in the native `<video>` player with English captions on by default
+  (`*.vtt`) and a poster (`*.jpg`); the CSP allows `media-src 'self'`. The
+  recordings show port 49299; the captions say to use the one in Status.
+  **Let Claude Code write it** has a prompt to copy; **Claude via MCP** is
+  marked next release. Under the video, **Your turn**: install, the code and
+  the run command, with the local port and app version filled in. Then
+  **Check my connection**: every 1.5 s while the screen is open it reads
+  `tutorial` / `hello` with `db_get` and turns green when your code has
+  written it.
 - **Graph** and **Agent** are listed as coming soon.
 
 ⌘K jumps to a collection, a view or a project.

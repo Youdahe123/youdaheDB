@@ -1,70 +1,95 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
+const { readFileSync, existsSync, statSync } = require('node:fs');
 const { join } = require('node:path');
 global.window = {};
 require('../ui/tutorial.js');
 const T = window.YTut;
 const ui = name => readFileSync(join(__dirname, '../ui', name), 'utf8');
+const conf = JSON.parse(readFileSync(join(__dirname, '../src-tauri/tauri.conf.json'), 'utf8'));
 const vars = { port: '54321', version: '0.1.3' };
 const chapter = id => T.CHAPTERS.find(c => c.id === id);
 const code = (id, label) => T.fill(chapter(id).blocks.find(b => b.label === label).text, vars);
 
-test('the chapter list, in order; MCP is marked next release', () => {
+test('the chapters, in order; only Python and TypeScript have videos; MCP is next release', () => {
   assert.deepEqual(T.CHAPTERS.map(c => c.title), [
-    'How it fits together', 'Python', 'TypeScript / Node', 'Let Claude Code write it', 'Claude via MCP'
+    'Python', 'TypeScript / Node', 'Let Claude Code write it', 'Claude via MCP'
   ]);
-  assert.deepEqual(T.CHAPTERS.map(c => c.badge || null), [null, null, null, null, 'Next release']);
-  assert.match(T.fill(chapter('mcp').steps[0].cap, vars), /isn’t in this version yet/);
-  T.CHAPTERS.forEach(c => assert.ok(c.steps.length && c.blocks.length, c.id));
+  assert.deepEqual(T.CHAPTERS.map(c => c.dur || null), ['0:29', '0:36', null, null]);
+  assert.deepEqual(T.CHAPTERS.map(c => c.badge || null), [null, null, null, 'Next release']);
+  assert.match(chapter('mcp').about, /isn’t in this version/);
+  assert.ok(chapter('claude').about && !chapter('claude').video);
+  T.CHAPTERS.forEach(c => assert.ok(c.title && c.line, c.id));
+});
+
+test('each video, caption track and poster is bundled with the app', () => {
+  const dist = join(__dirname, '../src-tauri', conf.build.frontendDist);
+  T.CHAPTERS.filter(c => c.video).forEach(c => {
+    ['.mp4', '.vtt', '.jpg'].forEach(ext => {
+      const f = join(dist, c.video + ext);
+      assert.ok(existsSync(f) && statSync(f).size > 0, f);
+    });
+    assert.match(readFileSync(join(dist, c.video + '.vtt'), 'utf8'), /^WEBVTT/);
+  });
+});
+
+test('the CSP lets the window play its own media and nothing else', () => {
+  const csp = conf.app.security.csp;
+  assert.match(csp, /(^|; )media-src 'self'(;|$)/);
+  assert.match(csp, /default-src 'self'/);
 });
 
 test('the code samples use the real SDK APIs', () => {
-  const py = code('python', 'hello.py');
+  const py = code('python', 'Save this as hello.py');
   assert.match(py, /^from youdahedb import Client$/m);
   assert.match(py, /db = Client\.desktop\(54321\)/);
   assert.match(py, /db\.upsert\("tutorial", "hello", \{"from": "python", "ok": True\}\)/);
   assert.match(py, /print\(db\.get_doc\("tutorial", "hello"\)\)/);
-  assert.equal(code('python', 'Run'), 'python3 hello.py');
+  assert.equal(code('python', 'Run it'), 'python3 hello.py');
 
-  const ts = code('node', 'hello.ts');
+  const ts = code('node', 'Save this as hello.ts');
   assert.match(ts, /^import \{ Client \} from "youdahedb";$/m);
   assert.match(ts, /const db = Client\.desktop\(54321\);/);
   assert.match(ts, /await db\.upsert\("tutorial", "hello", \{ from: "typescript", ok: true \}\);/);
   assert.match(ts, /console\.log\(await db\.getDoc\("tutorial", "hello"\)\);/);
-  assert.match(ts, /^db\.close\(\);$/m);
-  assert.equal(code('node', 'Run'), 'npx tsx hello.ts');
+  assert.match(ts, /db\.close\(\);/);
+  assert.equal(code('node', 'Run it'), 'npx tsx hello.ts');
 
   assert.match(code('claude', 'Prompt for Claude Code'),
     /^Use the youdaheDB Python SDK \(from youdahedb import Client\) to save each signup to a 'signups' collection\. Connect with Client\.desktop\(54321\)\.$/);
-  assert.equal(code('mcp', 'Add to Claude Code'), 'claude mcp add youdahedb -- youdahedb-mcp --addr 127.0.0.1:54321');
-  assert.equal(code('mcp', 'Ask Claude'), 'what collections are in my youdaheDB?');
-  const mcp = chapter('mcp').steps.map(s => [s.cap, ...(s.reply || [])].join(' ')).join(' ');
-  assert.match(mcp, /list_collections/);
-  assert.match(mcp, /read-only/);
-  assert.match(mcp, /--allow-writes/);
-  const fit = chapter('fit').steps.map(s => s.cap).join(' ');
-  assert.match(fit, /Client\.desktop\(\{PORT\}\)/);
-  assert.match(fit, /loopback only/);
-  assert.match(fit, /Reconnect after you switch projects or restart the app/);
+});
+
+test('the TypeScript sample has no top-level await (tsx runs a default project as CommonJS)', () => {
+  const ts = code('node', 'Save this as hello.ts');
+  assert.match(ts, /^async function main\(\) \{$/m);
+  assert.match(ts, /^main\(\);$/m);
+  // every await is inside main(): indented, between its braces
+  const body = ts.split(/^async function main\(\) \{$/m)[1].split(/^\}$/m)[0];
+  assert.equal((ts.match(/\bawait\b/g) || []).length, (body.match(/\bawait\b/g) || []).length);
+  ts.split('\n').filter(l => /\bawait\b/.test(l)).forEach(l => assert.match(l, /^\s+/, l));
 });
 
 test('PORT and VERSION are filled in live, with placeholders until known', () => {
-  assert.equal(code('python', 'Install'),
+  assert.equal(code('python', 'Install the Python SDK'),
     'pip install https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-0.1.3-py3-none-any.whl');
   assert.equal(T.fill(chapter('node').blocks[0].text, { port: '1', version: '9.8.7' }),
     'npm install https://github.com/Youdahe123/youdaheDB/releases/download/v9.8.7/youdahedb-9.8.7.tgz');
   assert.equal(T.fill('Client.desktop({PORT}) v{VERSION}', {}), 'Client.desktop(PORT) v' + T.VERSION_FALLBACK);
   // the fallback version is the app's
-  const conf = JSON.parse(readFileSync(join(__dirname, '../src-tauri/tauri.conf.json'), 'utf8'));
   assert.equal(T.VERSION_FALLBACK, conf.version);
   assert.equal(T.portOf('127.0.0.1:61234'), '61234');
   assert.equal(T.portOf(null), null);
   // no placeholder survives anywhere a chapter shows or copies
   T.CHAPTERS.forEach(c => {
-    const all = c.blocks.map(b => b.text).concat(T.plan(c, vars).map(p => p.cap + p.text));
-    all.forEach(s => assert.doesNotMatch(T.fill(s, vars), /\{PORT\}|\{VERSION\}|\bPORT\b/));
+    c.blocks.map(b => b.text).concat(c.about || [])
+      .forEach(s => assert.doesNotMatch(T.fill(s, vars), /\{PORT\}|\{VERSION\}|\bPORT\b/));
   });
+  // highlighting keeps the text and marks the API names
+  const py = code('python', 'Save this as hello.py');
+  const toks = T.tokens(py, 'py');
+  assert.equal(toks.map(t => t.t).join(''), py);
+  assert.ok(toks.some(t => t.t === 'Client' && t.c === 'l'));
+  assert.ok(toks.some(t => t.t === 'upsert' && t.c === 'p'));
 });
 
 test('the poller treats a missing collection as waiting, a down server as down', () => {
@@ -81,37 +106,27 @@ test('the poller treats a missing collection as waiting, a down server as down',
   assert.equal(T.sdkName('typescript'), 'the TypeScript SDK');
 });
 
-test('the player: typing, steps, and the still frame for reduced motion', () => {
-  const pl = T.plan(chapter('python'), vars);
-  assert.equal(pl.length, 5);
-  pl.forEach((p, i) => assert.equal(p.start, i ? pl[i - 1].end : 0));
-  const typing = T.frame(pl, pl[1].start + pl[1].rate * 10 + 1, vars, false);
-  assert.equal(typing.step, 1);
-  assert.equal(typing.ide.n, 10);
-  assert.ok(typing.ide.typing);
-  const still = T.frame(pl, pl[1].start + 1, vars, true);
-  assert.equal(still.ide.n, still.ide.text.length);
-  assert.ok(!still.ide.typing);
-  const run = T.frame(pl, pl[2].end - 1, vars, false);
-  assert.deepEqual(run.term[1].out, ["{'from': 'python', 'ok': True}"]);
-  assert.equal(T.frame(pl, T.total(pl), vars, false).app.light, 'python');
-  // highlighting keeps the text and marks the API names
-  const toks = T.tokens(code('python', 'hello.py'), 'py');
-  assert.equal(toks.map(t => t.t).join(''), code('python', 'hello.py'));
-  assert.ok(toks.some(t => t.t === 'Client' && t.c === 'l'));
-  assert.ok(toks.some(t => t.t === 'upsert' && t.c === 'p'));
-});
-
-test('the view is wired: nav, ⌘K, the walkthrough link, and no inline styles', () => {
-  const html = ui('index.html'), app = ui('app.js'), intro = ui('intro.js');
+test('the view is wired: nav, ⌘K, the walkthrough link, a native video, no inline styles', () => {
+  const html = ui('index.html'), app = ui('app.js'), intro = ui('intro.js'), js = ui('tutorial.js');
   assert.match(html, /<button data-view="tutorial"/);
   assert.match(html, /id="v-tutorial"/);
+  assert.match(html, /Connect your project to youdaheDB/);
   assert.match(html, /<script src="tutorial\.js"><\/script>\s*<script src="app\.js">/);
   assert.doesNotMatch(html.split('id="v-tutorial"')[1].split('<div class="panel">')[0], /\sstyle=/);
   assert.match(app, /var ORDER = \[[^\]]*'tutorial'\]/);
   assert.match(app, /label: 'Open tutorial'/);
   assert.match(intro, /view: 'tutorial', at: '#tu-player'/);
+  assert.match(html, /id="tu-player"/);
+  // the player is the browser's own, with captions on by default
+  assert.match(js, /h\('video'\)/);
+  assert.match(js, /video\.controls = true/);
+  assert.match(js, /video\.preload = 'metadata'/);
+  assert.match(js, /setAttribute\('playsinline', ''\)/);
+  assert.match(js, /tr\.kind = 'captions'; tr\.srclang = 'en'; tr\.label = 'English'; tr\.default = true/);
+  assert.match(ui('tutorial.css'), /::cue\{/);
+  // the scripted player is gone
+  assert.doesNotMatch(html + js + ui('tutorial.css'), /tu-stage|tu-bar|tu-scrub|tu-caret|requestAnimationFrame/);
   // the check reads the document with the existing command, no new Rust
-  assert.match(ui('tutorial.js'), /invoke\('db_get', \{ coll: 'tutorial', id: 'hello' \}\)/);
+  assert.match(js, /invoke\('db_get', \{ coll: 'tutorial', id: 'hello' \}\)/);
   assert.match(readFileSync(join(__dirname, '../src-tauri/src/main.rs'), 'utf8'), /generate_handler!\[[^\]]*\bdb_get,/);
 });

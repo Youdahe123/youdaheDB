@@ -313,67 +313,31 @@
         <div class="logs inline" id="st-probs"></div>
       </div>
 
-      <!-- ── tutorial (tutorial.js): a scripted walkthrough, the code to copy
-           with this computer's port, and a live check of tutorial / hello ── -->
+      <!-- ── tutorial (tutorial.js): short recordings, the steps to copy with
+           this computer's port, and a live check of tutorial / hello ── -->
       <div class="view" id="v-tutorial" role="tabpanel">
         <div class="crumbs"><span class="c-proj">local</span> <span>›</span> tutorial <span>›</span> <b id="tu-crumb"></b></div>
         <div class="tu">
-          <nav class="tu-ch" aria-label="Chapters">
-            <div class="pane-h">Chapters</div>
-            <div class="tu-list" id="tu-chapters"></div>
-            <p class="soon">Connect your own code to the database this app runs. Each chapter has the code to copy under the player.</p>
-          </nav>
-          <div class="tu-main">
-            <div class="pane-h"><span class="h" id="tu-h"></span> <span id="tu-h-n"></span></div>
-            <div class="tu-player" id="tu-player" role="region" aria-label="Tutorial player. Space plays or pauses; the left and right arrows change step.">
-              <div class="tu-stage" aria-hidden="true">
-                <section class="tu-pane tu-ide" id="tu-ide">
-                  <div class="tu-ph"><span class="ic" id="tu-file-ic"></span><span id="tu-file"></span></div>
-                  <div class="tu-ide-b" id="tu-ide-b">
-                    <div class="tu-code tu-pb" id="tu-code"></div>
-                    <div class="tu-claude" id="tu-claude" hidden>
-                      <div class="tu-cl-h">Claude Code</div>
-                      <div class="tu-cl-b" id="tu-cl-b"></div>
-                    </div>
-                  </div>
-                </section>
-                <section class="tu-pane tu-term" id="tu-term">
-                  <div class="tu-ph"><span class="ic">›_</span><span>terminal</span></div>
-                  <div class="tu-tx tu-pb" id="tu-tx"></div>
-                </section>
-                <section class="tu-pane tu-app" id="tu-app">
-                  <div class="tu-ph"><span class="ic">◉</span><span>youdaheDB</span><span class="sp"></span><span class="tu-at" id="tu-at-status">status</span><span class="tu-at" id="tu-at-data">data</span></div>
-                  <div class="tu-appb tu-pb" id="tu-appb"></div>
-                </section>
-              </div>
-              <div class="tu-cap" id="tu-cap" aria-live="polite"><span class="n" id="tu-cap-n"></span><span id="tu-cap-t"></span></div>
-              <div class="tu-ctl">
-                <button class="btn sm" id="tu-restart" type="button" title="Restart the chapter">↺ Restart</button>
-                <button class="btn sm" id="tu-prev" type="button" title="Previous step  ←">‹ Prev</button>
-                <button class="btn sm pri" id="tu-play" type="button" title="Play or pause  Space">▶ Play</button>
-                <button class="btn sm" id="tu-next" type="button" title="Next step  →">Next ›</button>
-                <div class="tu-bar" id="tu-bar" role="slider" tabindex="0" aria-label="Position in the chapter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                  <span class="tu-track"><span class="tu-fill" id="tu-fill"></span><span class="tu-ticks" id="tu-ticks"></span><span class="tu-thumb" id="tu-thumb"></span></span>
-                </div>
-                <span class="meta" id="tu-time">0:00 / 0:00</span>
-                <span class="tu-speed" id="tu-speed" role="group" aria-label="Speed">
-                  <button class="chip on" type="button" data-speed="1" aria-pressed="true">1x</button><button class="chip" type="button" data-speed="1.5" aria-pressed="false">1.5x</button><button class="chip" type="button" data-speed="2" aria-pressed="false">2x</button>
-                </span>
-              </div>
+          <header class="tu-hd">
+            <h2>Connect your project to youdaheDB</h2>
+            <p>Pick your language, watch a half-minute video, then do the same in your own project. Your port is already filled in below.</p>
+          </header>
+          <nav class="tu-cards" id="tu-chapters" aria-label="Chapters"></nav>
+          <div class="tu-player" id="tu-player" role="region" aria-label="Chapter video"></div>
+          <section class="tu-turn" id="tu-turn" aria-labelledby="tu-turn-h">
+            <h3 id="tu-turn-h">Your turn</h3>
+            <p class="note warn" id="tu-port-note" hidden><span>The local server isn’t running, so its port isn’t known yet. The code says <code>PORT</code>: use the number from Status once it runs.</span></p>
+            <div class="tu-blocks" id="tu-blocks"></div>
+          </section>
+          <section class="tu-check" id="tu-check" aria-labelledby="h-check">
+            <h3 id="h-check">Check my connection <span>tutorial / hello</span></h3>
+            <div class="tu-chk-b">
+              <p class="note" id="tu-chk" role="status"><span><b id="tu-chk-msg">Waiting for your code…</b><span class="sub" id="tu-chk-sub"></span></span></p>
+              <span class="sp"></span>
+              <button class="btn" id="tu-chk-status" type="button" hidden>Open Status</button>
+              <button class="btn" id="tu-chk-open" type="button" hidden>Open in Data</button>
             </div>
-            <section class="tu-check" aria-labelledby="h-check">
-              <div class="pane-h" id="h-check">Check my connection <span>tutorial / hello</span></div>
-              <div class="tu-chk-b">
-                <p class="note" id="tu-chk" role="status"><span><b id="tu-chk-msg">Waiting for your code…</b><span class="sub" id="tu-chk-sub"></span></span></p>
-                <span class="sp"></span>
-                <button class="btn" id="tu-chk-status" type="button" hidden>Open Status</button>
-                <button class="btn" id="tu-chk-open" type="button" hidden>Open in Data</button>
-              </div>
-            </section>
-            <div class="pane-h">Copy the code <span>your port and version are filled in</span></div>
-            <p class="note warn pad" id="tu-port-note" hidden><span>The local server isn’t running, so its port isn’t known yet. The code says <code>PORT</code>: use the number from Status once it runs.</span></p>
-            <div id="tu-blocks"></div>
-          </div>
+          </section>
         </div>
       </div>
 

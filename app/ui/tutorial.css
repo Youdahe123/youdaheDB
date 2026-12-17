@@ -1,113 +1,67 @@
-/* app: the Tutorial screen (tutorial.js). A chapter list, a scripted player
-   (an editor, a terminal and a small copy of this app, captions, controls),
-   the live connection check and the code to copy. Built from the tokens and
-   components in app.css: .pane-h, .it, .editor colours, .kv, .flows, .note,
-   .pill, .btn, .chip. */
+/* app: the Tutorial screen (tutorial.js). A header, chapter cards, a screen
+   recording with captions, the steps to copy and the live connection check.
+   Built from the tokens and components in app.css: .crumbs, .note, .pill,
+   .btn and the .editor syntax colours. */
 
-#v-tutorial.on{display:flex;flex-direction:column;overflow:hidden}
-.tu{flex:1;min-height:0;display:grid;grid-template-columns:220px minmax(0,1fr)}
+.tu{max-width:920px;padding:22px 28px 40px}
+.tu h2{margin:0;font-size:14px;font-weight:500;color:var(--t0)}
+.tu h3{margin:0 0 10px;font-size:12.5px;font-weight:500;color:var(--t1);display:flex;align-items:baseline;gap:10px}
+.tu h3 span{font-family:var(--mono);font-size:11px;font-weight:400;color:var(--t3)}
+.tu-hd p{margin:6px 0 0;font-size:12px;line-height:1.55;color:var(--t2);max-width:60ch}
 
-/* chapters: tree items with a number, a duration or a badge */
-.tu-ch{border-right:1px solid var(--line);background:var(--bg1);overflow:auto;min-height:0}
-.tu-list{padding:4px 0}
-.tu-list .it{padding:5px 10px 5px 12px;gap:8px}
-.tu-list .it .g{width:14px;margin:0;font-size:10.5px}
-.tu-list .it .nm{white-space:normal;line-height:1.35}
-.tu-list .it.badge{flex-wrap:wrap}
-.tu-list .it .pill{flex-basis:100%;margin:2px 0 0 22px;font-size:10px;color:var(--t2)}
-.tu-ch .soon{padding:6px 12px 0 12px}
+/* chapter cards: a thumbnail, title, one line; the open one has the active
+   tab's blue top line on --bg3 */
+.tu-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin:20px 0 18px}
+.tu-card{display:flex;flex-direction:column;text-align:left;border:1px solid var(--line);background:var(--bg1);padding:0;min-width:0}
+.tu-card:hover{background:var(--hl)}
+.tu-card.sel{background:var(--bg3);box-shadow:inset 0 2px 0 var(--blue)}
+.tu-card:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.tu-thumb{position:relative;display:block;aspect-ratio:16/10;overflow:hidden;background:var(--bg0);border-bottom:1px solid var(--line2)}
+.tu-thumb img{display:block;width:100%;height:100%;object-fit:cover;opacity:.85}
+.tu-card.sel .tu-thumb img,.tu-card:hover .tu-thumb img{opacity:1}
+.tu-thumb.txt{padding:10px;font-family:var(--mono);font-size:10.5px;line-height:1.6;color:var(--t3);overflow-wrap:anywhere}
+.tu-dur{position:absolute;right:0;bottom:0;padding:1px 5px;background:var(--bg0);font-family:var(--mono);font-size:10.5px;color:var(--t1)}
+.tu-cd{display:flex;flex-direction:column;gap:3px;padding:8px 10px 10px}
+.tu-ct{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:12px;font-weight:500;color:var(--t0)}
+.tu-ct .pill{font-weight:400;color:var(--t2)}
+.tu-cl{font-size:11px;line-height:1.45;color:var(--t2)}
 
-.tu-main{overflow:auto;min-width:0;min-height:0}
-.tu-main .pane-h .h{color:var(--t2)}
+/* the player: a native video, captions on, or the chapter's explanation */
+.tu-player video{display:block;width:100%;aspect-ratio:16/10;background:var(--bg1);border:1px solid var(--line)}
+.tu-player video:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.tu-player video::cue{font-family:"Geist",ui-sans-serif,-apple-system,sans-serif;font-size:17px;line-height:1.45;color:#fff;background-color:rgba(10,10,11,.82)}
+.tu-vnote{margin:8px 0 0;font-size:11px;color:var(--t3)}
+.tu-verr{margin:8px 0 0}
+.tu-about{border:1px solid var(--line);background:var(--bg1);padding:16px 18px}
+.tu-about h3{align-items:center;margin-bottom:6px}
+.tu-about h3 .pill{font-size:10.5px;color:var(--t2)}
+.tu-about p{margin:0;font-size:12px;line-height:1.6;color:var(--t1);max-width:70ch}
 
-/* ── the stage: editor | app, terminal under the editor ── */
-.tu-player{border-bottom:1px solid var(--line)}
-.tu-stage{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr) 118px;height:clamp(220px,40vh,380px);background:var(--bg0)}
-.tu-ide{grid-column:1;grid-row:1;border-right:1px solid var(--line)}
-.tu-term{grid-column:1;grid-row:2;border-right:1px solid var(--line);border-top:1px solid var(--line)}
-.tu-app{grid-column:2;grid-row:1/3;background:var(--bg0)}
-.tu-pane{display:flex;flex-direction:column;min-width:0;min-height:0}
-/* a pane header is a tab; the pane the step is about is the active tab */
-.tu-ph{height:26px;flex:none;display:flex;align-items:center;gap:7px;padding:0 10px;background:var(--bg1);border-bottom:1px solid var(--line);font-size:11.5px;color:var(--t2);white-space:nowrap;overflow:hidden}
-.tu-ph .ic{font-family:var(--mono);font-size:10px;color:var(--t3)}
-.tu-ph .sp{flex:1}
-.tu-pane.on .tu-ph{background:var(--bg0);color:var(--t0);box-shadow:inset 0 1px 0 var(--blue)}
-.tu-pb{transition:opacity .2s}
-.tu-pane:not(.on) .tu-pb,.tu-pane:not(.on) .tu-claude{opacity:.62}
+/* your turn: numbered steps to copy */
+.tu-turn{margin-top:28px}
+.tu-turn>.note{margin:0 0 10px}
+.tu-blocks{display:flex;flex-direction:column;gap:12px}
+.tu-blk{border:1px solid var(--line);background:var(--bg0)}
+.tu-blk-h{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 10px;background:var(--bg1);border-bottom:1px solid var(--line2)}
+.tu-blk-h .n{width:16px;height:16px;display:grid;place-items:center;background:var(--bg3);font-family:var(--mono);font-size:10.5px;color:var(--t1)}
+.tu-blk-h .nm{font-size:12px;color:var(--t1)}
+.tu-blk-note{font-size:11px;color:var(--t3)}
+.tu-blk-h .sp{flex:1}
 
 /* code, as numbered lines so wrapped lines keep their number */
-.tu-code{font-family:var(--mono);font-size:11.5px;line-height:1.7;padding:8px 0;color:var(--t1);overflow:auto;min-height:0;user-select:text;-webkit-user-select:text}
+.tu-code{font-family:var(--mono);font-size:11.5px;line-height:1.7;padding:8px 0;color:var(--t1);overflow:auto;user-select:text;-webkit-user-select:text}
 .tu-code .ln{display:grid;grid-template-columns:34px minmax(0,1fr)}
 .tu-code .g{color:var(--t4);text-align:right;padding-right:12px;user-select:none;-webkit-user-select:none}
 .tu-code .tx{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:10px;min-height:1.7em}
 .tu-code .k{color:#c586c0}.tu-code .l{color:#4ec9b0}.tu-code .s{color:#ce9178}.tu-code .n{color:#b5cea8}.tu-code .p{color:#9cdcfe}.tu-code .c{color:var(--t3)}
-.tu-none{padding:2px 12px;color:var(--t3);font-family:var(--sans);font-size:11.5px}
-.tu-caret{display:inline-block;width:6px;height:13px;margin-left:1px;vertical-align:-2px;background:var(--t1);animation:tu-blink 1s steps(1) infinite}
-@keyframes tu-blink{50%{opacity:0}}
-
-/* the editor's Claude Code panel: the user's prompt is a --bg3 block on the
-   right, as in the agent pane; replies carry a plain marker */
-.tu-ide-b{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr)}
-.tu-ide-b.cl{grid-template-columns:minmax(0,1fr) minmax(0,.85fr)}
-.tu-claude{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line);background:var(--bg1)}
-.tu-cl-h{padding:6px 10px;border-bottom:1px solid var(--line2);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3)}
-.tu-cl-b{flex:1;overflow:auto;padding:8px 10px;display:flex;flex-direction:column;gap:7px;font-size:11.5px;line-height:1.5}
-.tu-q{align-self:flex-end;max-width:92%;background:var(--bg3);color:var(--t1);padding:6px 8px}
-.tu-a{color:var(--t2)}
-.tu-a .who{display:inline-flex;align-items:center;gap:6px;margin-right:6px;font-family:var(--mono);font-size:10.5px;color:var(--t3)}
-.tu-a .who::before{content:"";width:7px;height:7px;background:var(--t3)}
-.tu-a.tool{font-family:var(--mono);font-size:11px;color:var(--t1)}
-
-/* terminal */
-.tu-tx{flex:1;overflow:auto;padding:6px 10px;font-family:var(--mono);font-size:11px;line-height:1.6;color:var(--t1)}
-.tu-tx div{white-space:pre-wrap;overflow-wrap:anywhere}
-.tu-tx .ps{color:var(--t3)}
-.tu-tx .out{color:var(--t2)}
-
-/* the small copy of this app */
-.tu-at{font-family:var(--mono);font-size:10.5px;color:var(--t3);padding:0 6px;line-height:24px}
-.tu-at.on{color:var(--t0);box-shadow:inset 0 -1px 0 var(--t0)}
-.tu-appb{flex:1;overflow:auto;min-height:0}
-.tu-appb .crumbs{height:22px;padding:0 10px}
-.tu-appb .kv{margin:8px 10px}
-.tu-appb .kv .mk{color:var(--t0)}
-.tu-appb .kv b.mk{color:var(--t0);box-shadow:inset 2px 0 0 var(--blue);background:var(--bg3);padding-right:4px}
-.tu-appb .flows td,.tu-appb .flows th{padding:4px 10px}
-.tu-appb .flows tr:hover td{cursor:default}
-.tu-appb .note{margin:10px}
-
-/* captions: always on, under the stage */
-.tu-cap{display:flex;gap:12px;align-items:baseline;min-height:44px;padding:8px 12px;background:var(--bg1);border-top:1px solid var(--line);border-bottom:1px solid var(--line2);font-size:12.5px;line-height:1.5;color:var(--t1)}
-.tu-cap .n{flex:none;font-family:var(--mono);font-size:11px;color:var(--t3);min-width:34px}
-
-/* controls: buttons, the scrubber with a tick per step, time, speed */
-.tu-ctl{display:flex;align-items:center;gap:6px;padding:7px 12px}
-.tu-ctl .meta{font-family:var(--mono);font-size:11px;color:var(--t3);white-space:nowrap}
-.tu-bar{flex:1;min-width:60px;height:22px;display:flex;align-items:center;cursor:pointer;margin:0 6px;touch-action:none}
-.tu-track{position:relative;display:block;width:100%;height:3px;background:var(--bg3)}
-.tu-fill{position:absolute;left:0;top:0;bottom:0;background:var(--blue)}
-.tu-ticks i{position:absolute;top:-3px;width:1px;height:9px;background:var(--t3)}
-.tu-thumb{position:absolute;top:-3px;width:9px;height:9px;margin-left:-4px;background:var(--t0)}
-.tu-bar:focus-visible{outline:1px solid var(--blue);outline-offset:2px}
-.tu-speed{display:flex}
-.tu-speed .chip+.chip{border-left:0}
-.tu-ctl .btn:disabled{color:var(--t3)}
 
 /* the live check */
-.tu-check{border-bottom:1px solid var(--line)}
-.tu-chk-b{display:flex;align-items:center;gap:8px;padding:2px 12px;flex-wrap:wrap}
+.tu-check{margin-top:28px;padding-top:18px;border-top:1px solid var(--line2)}
+.tu-chk-b{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tu-chk-b .sp{flex:1}
-.tu-chk-b .note{font-size:12px}
+.tu-chk-b .note{font-size:12px;margin:0}
 .tu-chk-b .note b{display:block;color:var(--t0)}
 .tu-chk-b .note .sub{display:block;font-family:var(--mono);font-size:11px;color:var(--t2);overflow-wrap:anywhere}
 .tu-chk-b .note::before{margin-top:5px}
 
-/* code to copy */
-.tu-blk{border-bottom:1px solid var(--line2)}
-.tu-blk-h{display:flex;align-items:center;gap:8px;padding:6px 12px;background:var(--bg1);border-bottom:1px solid var(--line2)}
-.tu-blk-h .nm{font-family:var(--mono);font-size:11px;color:var(--t1)}
-.tu-blk-h .sp{flex:1}
-.tu-blk .tu-code{padding:6px 0}
-
-@media(max-width:1100px){.tu{grid-template-columns:156px minmax(0,1fr)}.tu-ch .soon{display:none}.tu-stage{grid-template-rows:minmax(0,1fr) 96px}.tu-ctl{flex-wrap:wrap}.tu-bar{order:9;flex-basis:100%;margin:0}}
-@media (prefers-reduced-motion:reduce){.tu-caret{animation:none}.tu-pb{transition:none}}
+@media(max-width:1100px){.tu{padding:18px 20px 32px}}
