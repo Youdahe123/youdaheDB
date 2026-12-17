@@ -3,7 +3,7 @@ import { hashCode } from "./codes.mjs";
 
 const encoder = new TextEncoder();
 const token = () => crypto.randomUUID().replaceAll("-", "");
-const digest = async (value) =>
+export const digest = async (value) =>
   Array.from(
     new Uint8Array(
       await crypto.subtle.digest("SHA-256", encoder.encode(value)),
@@ -12,7 +12,7 @@ const digest = async (value) =>
   ).join("");
 // The body as text, or null past `max` bytes. Chunked bodies carry no
 // Content-Length, so count what actually arrives.
-async function capped(request, max) {
+export async function capped(request, max) {
   if (Number(request.headers.get("content-length")) > max) return null;
   if (!request.body) return "";
   const reader = request.body.getReader(),
@@ -61,6 +61,21 @@ const kinds = ["bug", "idea", "praise", "other"];
 const validEmail = (email) =>
   email.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
 
+// Append to the event history. History is a side effect: a failed write is
+// swallowed so it can never break the request that caused it.
+export async function record(db, at, type, member, email, detail) {
+  try {
+    await db.run(
+      "INSERT INTO beta_events(at,type,member,email,detail) VALUES(?,?,?,?,?)",
+      at,
+      type,
+      member ?? null,
+      email ?? null,
+      detail ?? null,
+    );
+  } catch {}
+}
+
 // Preview supplies an isolated mail sink and mock membership. The deployed
 // Worker never imports the development server or enables the test inbox.
 export async function beta(request, services) {
@@ -68,6 +83,8 @@ export async function beta(request, services) {
   const url = new URL(request.url);
   const path = url.pathname.slice("/api/beta/".length);
   const now = Math.floor(Date.now() / 1000);
+  const log = (type, member, email, detail) =>
+    record(db, now, type, member, email, detail);
   const cookie = preview ? "ydb_preview" : "__Host-ydb_beta";
   const raw = request.headers
     .get("cookie")
@@ -126,6 +143,7 @@ export async function beta(request, services) {
       return login();
     const file = await services.installer();
     if (!file) return error(503, "Installer unavailable.");
+    await log("installer_download", row.member, row.email);
     return new Response(file, {
       headers: {
         ...headers,
@@ -151,6 +169,8 @@ export async function beta(request, services) {
   if (!body || typeof body !== "object") return error(400, "Invalid form.");
   if (path === "logout") {
     if (id) await db.run("DELETE FROM beta_sessions WHERE id=?", id);
+    if (row?.member && row.stage !== "verify")
+      await log("logout", row.member, row.email);
     return reply({ step: "signin" }, "", 0);
   }
   // One counter per key and window; true once `cap` is passed.
@@ -166,16 +186,31 @@ export async function beta(request, services) {
   const busy = () =>
     error(429, "Too many requests. Please wait and try again.");
   if (path === "code") {
-    if (await limited("code-ip:" + services.ip, 20, 600)) return busy();
+    // A keyed, truncated hash of the IP: enough to see one source hammering
+    // codes, useless for recovering the address.
+    const fail = async (reason, who) =>
+      log(
+        "code_fail",
+        who?.member,
+        who?.email,
+        reason + " ip:" + (await digest(secret + "|ip|" + services.ip)).slice(0, 10),
+      );
+    if (await limited("code-ip:" + services.ip, 20, 600)) {
+      await fail("limited");
+      return busy();
+    }
     const hash = await hashCode(body.code);
     const grant = hash
       ? await db.get(
-          "SELECT member, email FROM beta_codes WHERE hash=? AND revoked=0",
+          "SELECT member, email, revoked FROM beta_codes WHERE hash=?",
           hash,
         )
       : null;
     // Wrong, revoked and malformed codes all get the same answer.
-    if (!grant) return error(400, "That access code isn't valid.");
+    if (!grant || grant.revoked) {
+      await fail(!hash ? "malformed" : grant ? "revoked" : "unknown", grant);
+      return error(400, "That access code isn't valid.");
+    }
     const session = token(),
       key = await digest(session);
     await db.run("DELETE FROM beta_sessions WHERE expires<=?", now);
@@ -191,6 +226,7 @@ export async function beta(request, services) {
       now,
       now + 86400,
     );
+    await log("code_signin", grant.member, grant.email);
     return reply({ step: made.stage }, session);
   }
   if (path === "feedback") {
@@ -221,6 +257,12 @@ export async function beta(request, services) {
       kind,
       message.trim(),
       page || null,
+    );
+    await log(
+      "feedback",
+      row?.stage === "project" || row?.stage === "ready" ? row.member : null,
+      email || null,
+      kind,
     );
     return Response.json({ ok: true }, { headers });
   }
@@ -259,6 +301,7 @@ export async function beta(request, services) {
       now + 600,
     );
     if (!preview && member) services.deliver(email, code);
+    if (member) await log("email_start", member, email);
     return challenge(email, 60, session);
   }
   if (!row) return login();
@@ -293,6 +336,7 @@ export async function beta(request, services) {
       now,
     );
     if (!used) return invalid();
+    await log("email_verify", row.member, row.email);
     return reply({ step: used.stage }, session);
   }
   if (path === "complete") {
@@ -321,6 +365,7 @@ export async function beta(request, services) {
       "UPDATE beta_sessions SET stage='ready' WHERE id=? AND stage='project'",
       id,
     );
+    await log("survey_complete", row.member, row.email, role + " · " + source);
     return reply({ step: "ready" });
   }
   return error(404, "Unknown route.");
