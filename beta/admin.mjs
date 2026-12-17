@@ -176,10 +176,12 @@ async function route(request, services) {
     if (session) await log("admin_logout");
     return json({ ok: true }, 200, setCookie("", 0));
   }
+  // The page's first probe: says only whether this browser is signed in.
+  if (request.method === "GET" && path === "session")
+    return json(session ? { signedIn: true, expires: session.expires, now } : { signedIn: false, now });
   if (!session) return error(401, "Please sign in.");
 
   if (request.method === "GET") {
-    if (path === "session") return json({ expires: session.expires, now });
     if (path === "overview") return json(await overview());
     if (path === "timeseries")
       return json(await timeseries(int(url.searchParams.get("days"), 1, 90, 30)));
@@ -293,9 +295,13 @@ async function route(request, services) {
       now,
     );
     const a7 = await active(week);
+    const revoked = await db.get(
+      "SELECT count(*) n FROM (SELECT member FROM beta_codes GROUP BY member HAVING min(revoked)=1)",
+    );
     return {
       now,
       waitlistAvailable: !!list,
+      codes: { issued: codes.length, revoked: revoked.n },
       funnel,
       rates: {
         click: rate(signin.length, codes.length),
@@ -344,16 +350,17 @@ async function route(request, services) {
     const list = await waitlist();
     let signups = null;
     if (list) {
-      signups = { before: 0, total: list.length, bySource: {} };
+      signups = { before: 0, total: list.length, bySource: {}, beforeBySource: {} };
       for (const w of list) {
         const at = seconds(w.created_at);
         const d = Math.floor(at / DAY) - first;
+        const src = w.source || "Unknown";
         if (!(d >= 0)) {
           signups.before++;
+          signups.beforeBySource[src] = (signups.beforeBySource[src] ?? 0) + 1;
           continue;
         }
         if (d >= days) continue;
-        const src = w.source || "Unknown";
         (signups.bySource[src] ??= new Array(days).fill(0))[d]++;
       }
     }
@@ -473,7 +480,8 @@ async function route(request, services) {
     if (types.includes("admin")) types = [...types.filter((t) => t !== "admin"), ...adminTypes];
     if (types.length > 20 || types.some((t) => !known.includes(t))) return { error: "Unknown type." };
     const limit = int(q.get("limit"), 1, 200, 50);
-    const before = int(q.get("before"), 0, Number.MAX_SAFE_INTEGER, 0);
+    // Cursor "at.id" of the last row shown; newest first by time, then id.
+    const [bAt, bId] = (q.get("before") || "").split(".").map((v) => int(v, 0, Number.MAX_SAFE_INTEGER, 0));
     const member = (q.get("member") || "").slice(0, 100);
     const where = ["1=1"],
       params = [];
@@ -485,12 +493,12 @@ async function route(request, services) {
       where.push("member=?");
       params.push(member);
     }
-    if (before) {
-      where.push("id<?");
-      params.push(before);
+    if (bAt) {
+      where.push("(at<? OR (at=? AND id<?))");
+      params.push(bAt, bAt, bId || 0);
     }
     const rows = await all(
-      `SELECT id, at, type, member, email, detail FROM beta_events WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`,
+      `SELECT id, at, type, member, email, detail FROM beta_events WHERE ${where.join(" AND ")} ORDER BY at DESC, id DESC LIMIT ?`,
       ...params,
       limit,
     );

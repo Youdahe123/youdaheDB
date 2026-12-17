@@ -264,7 +264,8 @@ test("admin is closed without a token and without a session", async () => {
     assert.equal((await call("login", { token: "short" })).status, 503);
   }
   const { call } = console_(services);
-  for (const path of ["overview", "people", "waitlist", "feedback", "events", "timeseries", "session"]) {
+  assert.deepEqual(Object.keys(await (await call("session")).json()), ["signedIn", "now"]);
+  for (const path of ["overview", "people", "waitlist", "feedback", "events", "timeseries"]) {
     const r = await call(path);
     assert.equal(r.status, 401, path);
     assert.equal(r.headers.get("cache-control"), "no-store");
@@ -303,7 +304,7 @@ test("admin login: wrong tokens are rate limited, a right one opens a session", 
   assert.equal(stored.expires - stored.created, 28800);
   assert.ok(!r.headers.get("set-cookie").includes(stored.id));
   assert.equal((await call("overview")).status, 200);
-  assert.equal((await call("session")).status, 200);
+  assert.equal((await (await call("session")).json()).signedIn, true);
   // Rotating ADMIN_TOKEN ends every session.
   const rotated = await admin(
     new Request("https://test.invalid/api/admin/session", {
@@ -311,7 +312,7 @@ test("admin login: wrong tokens are rate limited, a right one opens a session", 
     }),
     { ...console_(services).services, token: "b".repeat(40) },
   );
-  assert.equal(rotated.status, 401);
+  assert.equal((await rotated.json()).signedIn, false);
   assert.equal((await call("logout", {})).status, 200);
   assert.equal((await call("overview")).status, 401);
   assert.equal(sql.prepare("SELECT count(*) n FROM admin_sessions").get().n, 0);
@@ -380,6 +381,14 @@ test("overview numbers on a seeded cohort", async () => {
   assert.equal((await call("events?type=nope")).status, 400);
   const ev = await (await call("events?type=code_fail,admin&limit=5")).json();
   assert.deepEqual(ev.rows.map((r) => r.type).sort(), ["admin_login", "admin_revoke", "code_fail"]);
+  // Newest first by time, paged with an "at.id" cursor.
+  const page1 = await (await call("events?limit=3")).json();
+  assert.ok(page1.more);
+  const tail = page1.rows.at(-1);
+  const page2 = await (await call("events?limit=50&before=" + tail.at + "." + tail.id)).json();
+  const all = [...page1.rows, ...page2.rows];
+  assert.equal(all.length, sql.prepare("SELECT count(*) n FROM beta_events").get().n);
+  assert.ok(all.every((r, i) => !i || all[i - 1].at > r.at || (all[i - 1].at === r.at && all[i - 1].id > r.id)));
   // A failing Supabase leaves the rest of the overview standing.
   const down = console_(services, { waitlist: async () => { throw Error("down"); } });
   await down.login();
