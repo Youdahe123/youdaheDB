@@ -15,6 +15,15 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::io::Read;
+
+// stderr may be closed (a dead log pipe): a warning that can't be written
+// is dropped, never a reason to die
+macro_rules! eprintln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
 use std::path::Path;
 
 use youdaheDB::config::{Config, MAX_CONFIG_FILE};

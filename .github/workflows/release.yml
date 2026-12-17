@@ -190,6 +190,12 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          # tauri-bundler imports a certificate whenever these are set, even
+          # empty: unset what the repo has no secret for
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+                   APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v}" ] || unset "$v"
+          done
           signing='{}'
           if [ "${{ runner.os }}" = macOS ] && [ -n "${APPLE_SIGNING_IDENTITY}" ]; then
             signing="{\"bundle\":{\"macOS\":{\"signingIdentity\":\"${APPLE_SIGNING_IDENTITY}\"}}}"
@@ -206,7 +212,8 @@ jobs:
           app="$(find "target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app' -print -quit)"
           dmg="$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)"
           codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dv "$app" 2>&1 | grep -q 'TeamIdentifier=${{ secrets.APPLE_TEAM_ID }}'
+          info="$(codesign -dv "$app" 2>&1)"
+          [[ "$info" == *"TeamIdentifier=${{ secrets.APPLE_TEAM_ID }}"* ]]
           spctl -a -vvv -t exec "$app"
           xcrun stapler validate "$app"
           [ -z "$dmg" ] || spctl -a -vvv -t open --context context:primary-signature "$dmg"
