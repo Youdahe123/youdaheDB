@@ -217,7 +217,7 @@ function openSteps() {
       "<p class=\"aside\">On macOS 14 Sonoma or earlier: Control-click youdaheDB in Applications, choose <b>Open</b>, then <b>Open</b> again.</p>" +
       "<p class=\"aside\">If macOS instead says <b>“youdaheDB is damaged and can’t be opened”</b>, there’s no button that gets past it. Click <b>Cancel</b>, open <b>Terminal</b>, paste this line and press Return, then open youdaheDB again:</p>" +
       '<div class="cmd"><code>' + fixCommand + '</code><button type="button" id="copy-fix">Copy</button></div>' +
-      '<form method="dialog"><button class="btn primary" value="ok">Got it</button></form>';
+      '<form method="dialog"><button class="btn primary" value="ok" autofocus>Got it</button></form>';
     document.body.append(d);
     $("copy-fix").onclick = async (e) => {
       const b = e.currentTarget;
@@ -225,7 +225,8 @@ function openSteps() {
         await navigator.clipboard.writeText(fixCommand);
         b.textContent = "Copied";
       } catch {
-        b.textContent = "Select and copy";
+        getSelection().selectAllChildren(d.querySelector(".cmd code"));
+        b.textContent = "Press ⌘C";
       }
       setTimeout(() => (b.textContent = "Copy"), 2000);
     };
