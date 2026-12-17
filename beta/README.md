@@ -150,7 +150,7 @@ npx wrangler secret put GITHUB_TOKEN      # optional
 npx wrangler deploy
 ```
 
-0004 assumes the KV object `youdaheDB-0.1.4-arm64.dmg` is the v0.1.4 GitHub
-dmg. If it's a different build, its sha differs from the seeded one, and
-re-releasing v0.1.4 from the admin re-uploads the GitHub file instead of
-skipping it.
+0004 seeds v0.1.4 with the GitHub dmg's sha and trusts that the KV object
+`youdaheDB-0.1.4-arm64.dmg` is that file; re-releasing v0.1.4 then skips the
+upload. If the KV object is a different build, delete that key first and
+release v0.1.4 from the admin so the verified GitHub file replaces it.
