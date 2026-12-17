@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { beta } from "./api.mjs";
+import { canonicalCode, hashCode } from "./codes.mjs";
 
 // `trip`: wait a macrotask before each query, like a D1 round trip, so
 // parallel requests interleave between statements.
@@ -125,4 +126,99 @@ test("a chunked body past 4 KiB is refused", async () => {
   );
   assert.equal(r.status, 413);
   assert.equal(sent.length, 0);
+});
+
+const accessCode = "YDB-7K3M-9QXR-2HTV-AB4C";
+async function grant(sql, code = accessCode, member = "coded") {
+  sql
+    .prepare("INSERT INTO beta_codes(hash,member,email,created) VALUES(?,?,?,0)")
+    .run(await hashCode(code), member, member + "@example.org");
+}
+test("canonical codes fold case, separators and look-alikes", async () => {
+  assert.equal(canonicalCode("ydb-abcd efgh-jkmn-pqrs"), "ABCDEFGHJKMNPQRS");
+  assert.equal(canonicalCode("YDB-OOII-LLOO-0000-1111"), "00111100" + "00001111");
+  assert.equal(canonicalCode("YDB-UUUU-AAAA-AAAA-AAAA"), "");
+  assert.equal(canonicalCode("YDB-AAAA-AAAA-AAAA"), "");
+  assert.equal(canonicalCode(42), "");
+  assert.match(await hashCode(accessCode), /^[0-9a-f]{64}$/);
+  assert.equal(await hashCode("nope"), "");
+});
+test("an access code signs in, onboards and downloads", async () => {
+  const { call, sql } = fixture();
+  await grant(sql);
+  const r = await call("code", { code: accessCode });
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("set-cookie"), /HttpOnly; SameSite=Strict; Max-Age=86400; Secure/);
+  assert.equal((await r.json()).step, "project");
+  assert.equal(sql.prepare("SELECT count(*) n FROM beta_sessions").get().n, 1);
+  // A code session is never a challenge.
+  assert.equal((await call("verify", { code: "123456" })).status, 400);
+  assert.equal((await (await call("session")).json()).step, "project");
+  assert.equal((await call("installer")).status, 401);
+  assert.equal((await call("complete", profile)).status, 200);
+  assert.equal((await call("installer")).status, 200);
+  // Signing in again replaces the old session and skips the survey.
+  const again = await call("code", { code: accessCode });
+  assert.equal((await again.json()).step, "ready");
+  assert.equal(sql.prepare("SELECT count(*) n FROM beta_sessions").get().n, 1);
+  assert.equal((await call("installer")).status, 200);
+});
+test("access codes tolerate case, spacing and O/0", async () => {
+  const { call, sql } = fixture();
+  await grant(sql, "YDB-0000-1111-ABCD-EFGH");
+  for (const code of [
+    "ydb-0000-1111-abcd-efgh",
+    "  YDB 0000 1111 ABCD EFGH ",
+    "0000-1111-ABCD-EFGH",
+    "YDB-OOOO-IlLi-ABCD-EFGH",
+    "ydb0000iiiiabcdefgh",
+  ])
+    assert.equal((await call("code", { code })).status, 200, code);
+});
+test("wrong, revoked and malformed codes look the same; IPs are capped", async () => {
+  const { call, sql } = fixture();
+  await grant(sql);
+  await grant(sql, "YDB-REVO-KED0-0000-0000", "gone");
+  sql.exec("UPDATE beta_codes SET revoked=1 WHERE member='gone'");
+  const bodies = [];
+  for (const code of ["YDB-7K3M-9QXR-2HTV-AB4D", "YDB-REVO-KED0-0000-0000", "YDB-UUUU", 12, undefined]) {
+    const r = await call("code", { code });
+    assert.equal(r.status, 400);
+    bodies.push(await r.text());
+  }
+  assert.equal(new Set(bodies).size, 1);
+  assert.match(bodies[0], /That access code isn't valid\./);
+  assert.equal(sql.prepare("SELECT count(*) n FROM beta_sessions").get().n, 0);
+  assert.equal((await call("code", { code: accessCode }, "https://other.invalid")).status, 403);
+  for (let n = 5; n < 20; n++) await call("code", { code: "wrong" });
+  assert.equal((await call("code", { code: accessCode })).status, 429);
+});
+test("feedback is stored, validated and rate limited", async () => {
+  const { call, sql } = fixture();
+  const ok = await call("feedback", { kind: "idea", message: " More disks ", page: "download" });
+  assert.deepEqual(await ok.json(), { ok: true });
+  let row = sql.prepare("SELECT * FROM beta_feedback").get();
+  assert.equal(row.kind, "idea");
+  assert.equal(row.message, "More disks");
+  assert.equal(row.email, null);
+  assert.equal(row.page, "download");
+  assert.equal((await call("feedback", { kind: "rant", message: "x" })).status, 400);
+  assert.equal((await call("feedback", { kind: "bug", message: "  " })).status, 400);
+  assert.equal((await call("feedback", { kind: "bug", message: "x".repeat(2001) })).status, 400);
+  assert.equal((await call("feedback", { kind: "bug", message: "x", email: "nope" })).status, 400);
+  assert.equal((await call("feedback", { kind: "bug", message: "x".repeat(5000) })).status, 413);
+  // A signed-in session lends its email; an explicit one wins.
+  await grant(sql);
+  await call("code", { code: accessCode });
+  await call("feedback", { kind: "bug", message: "signed in" });
+  await call("feedback", { kind: "praise", message: "given", email: "Me@Example.org" });
+  row = sql.prepare("SELECT email FROM beta_feedback WHERE message='signed in'").get();
+  assert.equal(row.email, "coded@example.org");
+  row = sql.prepare("SELECT email FROM beta_feedback WHERE message='given'").get();
+  assert.equal(row.email, "me@example.org");
+  // 7 requests so far reached the limiter (the 413 never did).
+  for (const n of [8, 9, 10])
+    assert.equal((await call("feedback", { kind: "other", message: "" + n })).status, 200);
+  assert.equal((await call("feedback", { kind: "other", message: "11" })).status, 429);
+  assert.equal(sql.prepare("SELECT count(*) n FROM beta_feedback").get().n, 6);
 });

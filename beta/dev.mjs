@@ -4,8 +4,14 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { beta } from "./api.mjs";
+import { hashCode } from "./codes.mjs";
 const conn = new DatabaseSync(":memory:");
 conn.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
+// One permanent access code for the preview. Its member is fixed, so the
+// survey is asked once per process, then skipped like a returning user.
+conn
+  .prepare("INSERT INTO beta_codes(hash,member,email,created) VALUES(?,?,?,?)")
+  .run(await hashCode("YDB-TEST-TEST-TEST-TEST"), "preview-code", "beta@example.com", 0);
 const port = Number(process.env.PORT || 4173);
 const services = {
   db: {
@@ -14,6 +20,7 @@ const services = {
   },
   preview: { email: "beta@example.com", code: "624815" },
   secret: crypto.randomUUID(),
+  ip: "loopback",
   member: async () => crypto.randomUUID(),
   installer: async () =>
     process.env.BETA_DMG ? readFileSync(process.env.BETA_DMG) : null,
