@@ -104,9 +104,11 @@
     projects: { glyph: '⌂', name: 'projects' },
     data: { glyph: '{}', name: 'data' },
     query: { glyph: '›_', name: 'query' },
-    status: { glyph: '◎', name: 'status' }
+    status: { glyph: '◎', name: 'status' },
+    tutorial: { glyph: '▷', name: 'tutorial' }
   };
-  var ORDER = ['projects', 'data', 'query', 'status'];
+  var ORDER = ['projects', 'data', 'query', 'status', 'tutorial'];
+  var tut = null;     // the Tutorial screen (tutorial.js), mounted at startup
   function setView(v) {
     if (!VIEWS[v]) return;
     S.view = v;
@@ -120,6 +122,7 @@
     drawTabs();
     if (v === 'data' && S.ready && S.colls && !S.coll && S.colls.length) openColl(S.colls[0]);
     if (v === 'status') refreshDisk();
+    if (tut) tut.show(v === 'tutorial');
     chrome();
   }
   function drawTabs() {
@@ -238,7 +241,8 @@
       $('banner-msg').textContent = s.error || 'The server stopped.';
     }
     $('banner-restart').disabled = busy;
-    YIntro.server({ phase: s.phase, addr: s.addr, error: s.error });   // the bundled server, whichever project is open
+    YIntro.server({ phase: s.phase, addr: s.addr, error: s.error });
+    if (tut) tut.status(s);   // the bundled server, whichever project is open
     $('st-banner').hidden = !down;
     if (down) {
       pill($('st-pill'), 'crit', isLocal ? 'stopped' : 'unreachable');
@@ -1385,6 +1389,7 @@
     ORDER.forEach(function (v) { items.push({ label: VIEWS[v].name, k: 'view', go: function () { setView(v); } }); });
     (S.colls || []).forEach(function (c) { items.push({ label: c, k: 'collection', go: function () { setView('data'); openColl(c); } }); });
     [null].concat(S.projects).forEach(function (p) { items.push({ label: p ? p.name : (S.snap ? S.snap.local_name : 'Local'), k: 'project', go: function () { openProject(p); } }); });
+    items.push({ label: 'Open tutorial', k: 'help', go: function () { setView('tutorial'); } });
     items.push({ label: 'Replay intro', k: 'help', go: function () { YIntro.replay(); } });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
   }
@@ -1427,7 +1432,7 @@
     if (YIntro.open()) return;     // the intro screens cover the app
     var mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('search-in').focus(); return; }
-    if (mod && /^[1-4]$/.test(e.key)) { e.preventDefault(); setView(ORDER[+e.key - 1]); return; }
+    if (mod && /^[1-5]$/.test(e.key)) { e.preventDefault(); setView(ORDER[+e.key - 1]); return; }
     if (typing(e) || mod || e.altKey) return;
     if (S.view === 'data') {
       if (e.key === 'n') { e.preventDefault(); newDoc(false); }
@@ -1442,6 +1447,18 @@
     if (g) { g.classList.toggle('closed'); g.setAttribute('aria-expanded', !g.classList.contains('closed')); }
   });
 
+  // the Tutorial screen reads the local server's state and documents
+  // through the same commands; it opens what its check finds in Data
+  tut = YTut.mount({
+    invoke: invoke, setView: setView, blocked: function () { return YIntro.open(); },
+    snap: function () { return S.snap; },
+    openDoc: function (c, id, raw) {
+      setView('data');
+      if (S.colls && S.colls.indexOf(c) < 0) loadColls();
+      openColl(c);
+      if (raw != null) showDoc(id, raw);
+    }
+  });
   setView('data');
   drawLogs(true);
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
