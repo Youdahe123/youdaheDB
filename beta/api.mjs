@@ -1,5 +1,6 @@
 import { roles, sources } from "../web/beta-options.mjs";
 import { hashCode } from "./codes.mjs";
+import { currentRelease, fileName } from "./releases.mjs";
 
 const encoder = new TextEncoder();
 const token = () => crypto.randomUUID().replaceAll("-", "");
@@ -135,13 +136,27 @@ export async function beta(request, services) {
       );
     return reply({ step: row.stage });
   }
+  // Public: the version and size the download page shows.
+  if (request.method === "GET" && path === "release") {
+    const rel = await currentRelease(db);
+    return Response.json(
+      { version: rel.version, size: rel.size },
+      {
+        headers: {
+          "Cache-Control": "public, max-age=60",
+          "X-Content-Type-Options": "nosniff",
+        },
+      },
+    );
+  }
   if (request.method === "GET" && path === "installer") {
     if (row?.stage !== "ready" || !row.member) return login();
     if (
       !(await db.get("SELECT 1 FROM beta_profiles WHERE member=?", row.member))
     )
       return login();
-    const file = await services.installer();
+    const rel = await currentRelease(db);
+    const file = await services.installer(rel.kv_key);
     if (!file) return error(503, "Installer unavailable.");
     await log("installer_download", row.member, row.email);
     return new Response(file, {
@@ -149,7 +164,7 @@ export async function beta(request, services) {
         ...headers,
         "Content-Type": "application/x-apple-diskimage",
         "Content-Disposition":
-          'attachment; filename="youdaheDB-0.1.4-arm64.dmg"',
+          'attachment; filename="' + fileName(rel.version) + '"',
         "Cross-Origin-Resource-Policy": "same-origin",
       },
     });
