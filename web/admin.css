@@ -204,6 +204,61 @@ table{width:100%;border-collapse:collapse}
 @keyframes bl{50%{opacity:.3}}
 .more{padding:6px 14px 14px}
 
+/* release card */
+.rel{border-bottom:1px solid var(--line);outline:0}
+.rel:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.relgrid{display:grid;grid-template-columns:minmax(0,1fr) 270px minmax(0,1fr);min-height:236px}
+.relgrid > .pane + .pane{border-left:1px solid var(--line)}
+.rel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px 0;flex-wrap:wrap}
+.rel-head h2{margin:0;font-size:12.5px;font-weight:400;color:var(--t2)}
+.rel-head h2 b{font-family:var(--mono);font-size:15px;font-weight:500;color:var(--t0);margin-left:4px}
+.notes-box{margin:0 12px 10px;padding:6px 9px;border:1px solid var(--line2);max-height:150px;overflow:auto}
+.md{font-size:11.5px;line-height:1.55;color:var(--t1)}
+.md p{margin:4px 0;overflow-wrap:anywhere}
+.md ul{margin:4px 0;padding-left:16px}
+.md li{margin:2px 0;overflow-wrap:anywhere}
+.md .md-h{margin:6px 0 2px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3);font-weight:400}
+.md code{font-family:var(--mono);font-size:10.5px;background:var(--bg3);padding:1px 4px}
+.md strong{color:var(--t0);font-weight:500}
+.md a,.rd .role a{color:var(--blue);text-decoration:none;border-bottom:1px solid transparent}
+.md a:hover,.rd .role a:hover{border-bottom-color:currentColor}
+.dim{color:var(--t2)}
+.vlist{list-style:none;margin:0;padding:2px 0;max-height:240px;overflow:auto}
+.vrow{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;width:100%;padding:6px 12px;text-align:left;color:var(--t2);border-bottom:1px solid var(--line2)}
+.vrow:hover{background:var(--hl);color:var(--t1)}
+.vrow.sel{background:var(--bg3);color:var(--t0);box-shadow:inset 1px 0 0 var(--blue)}
+.vrow .vv{font-family:var(--mono);font-size:12px;color:var(--t0)}
+.vrow .vd{font-family:var(--mono);font-size:10.5px;color:var(--t3);text-align:right}
+.vrow .vb{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap}
+.vrow .vb:empty{display:none}
+.rd h3{margin:10px 12px 2px;font-size:14px;font-weight:500;color:var(--t0)}
+.rd .role{margin:0 12px 8px;font-family:var(--mono);font-size:10.5px;color:var(--t3)}
+.rd .actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:0 12px 12px}
+.rd .actions p{margin:0;width:100%;font-size:11.5px}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t1);cursor:pointer}
+.chk input{appearance:none;width:12px;height:12px;border:1px solid var(--t3);margin:0;display:grid;place-items:center;cursor:pointer}
+.chk input:checked{background:var(--blue);border-color:var(--blue)}
+.chk input:focus-visible{outline:1px solid var(--blue);outline-offset:1px}
+.dlg{border:1px solid var(--line);background:var(--bg1);color:var(--t1);padding:0;width:min(460px,calc(100% - 24px));font-family:var(--sans);font-size:12.5px}
+/* The one scrim in the app: dims the page behind a modal confirmation. */
+.dlg::backdrop{background:rgba(0,0,0,.6)}
+.dlg-h{padding:10px 12px;border-bottom:1px solid var(--line2)}
+.dlg-h b{font-family:var(--mono);font-weight:500;font-size:12.5px;color:var(--t0)}
+.dlg-b{padding:10px 12px;color:var(--t1);line-height:1.55}
+.dlg-b p{margin:0 0 8px}
+.dlg-f{display:flex;justify-content:flex-end;gap:6px;padding:0 12px 12px}
+.steps{list-style:none;margin:4px 0 6px;padding:0;font-family:var(--mono);font-size:11px;display:grid;gap:5px}
+.steps li{display:grid;grid-template-columns:12px 1fr auto;align-items:center;gap:6px;color:var(--t2)}
+.steps li i{width:7px;height:7px;background:var(--t4)}
+.steps li em{font-style:normal;color:var(--t3)}
+.steps li.run{color:var(--t0)}.steps li.run i{background:var(--blue);animation:bl 1s infinite}
+.steps li.done{color:var(--t1)}.steps li.done i{background:var(--good)}
+.steps li.skip i{background:var(--t3)}
+.steps li.fail{color:var(--t0)}.steps li.fail i{background:var(--crit)}.steps li.fail em{color:#f08a8a}
+.toast{position:fixed;right:12px;bottom:34px;z-index:12;max-width:min(420px,calc(100% - 24px));background:var(--bg3);border:1px solid var(--line);padding:8px 10px;font-size:12px;color:var(--t0);display:flex;gap:8px;align-items:center}
+.toast i{width:7px;height:7px;flex:none}
+.toast i.good{background:var(--good)}.toast i.crit{background:var(--crit)}
+
 /* traffic */
 .mapgrid{display:grid;grid-template-columns:minmax(0,1fr) 330px;border-bottom:1px solid var(--line)}
 .mapgrid > .cpane{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
@@ -326,7 +381,8 @@ table{width:100%;border-collapse:collapse}
   .app{grid-template-columns:44px 190px minmax(0,1fr)}
   .grid2{grid-template-columns:minmax(0,1fr)}
   .grid2 > .pane + .pane{border-left:0;border-top:1px solid var(--line)}
-  .split,.mapgrid{grid-template-columns:minmax(0,1fr)}
+  .split,.mapgrid,.relgrid{grid-template-columns:minmax(0,1fr)}
+  .relgrid > .pane + .pane{border-left:0;border-top:1px solid var(--line)}
   .mapgrid > .cpane{border-left:0;border-top:1px solid var(--line)}
   .clist{max-height:none}
   .split .body{border-right:0}

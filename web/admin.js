@@ -94,6 +94,7 @@
     admin_revoke: "Code revoked",
     admin_restore: "Code restored",
     admin_feedback: "Feedback triaged",
+    admin_release: "Released to beta",
   };
   const USER_TYPES = Object.keys(EVENT).filter((t) => !t.startsWith("admin_")).join(",");
   const level = (t) =>
@@ -142,6 +143,7 @@
     fb: { kind: "", status: "" },
     ev: { group: "all", rows: [], more: false, key: "" },
     tr: { days: 7, sel: null },
+    rel: { sel: null, allowPre: false },
     fetched: {},
     timer: 0,
   };
@@ -181,7 +183,8 @@
   const sources = {
     overview: () => api("overview"),
     timeseries: () => api("timeseries?days=30"),
-    latest: () => api("events?limit=8&type=" + USER_TYPES),
+    latest: () => api("events?limit=8&type=" + USER_TYPES + ",admin_release"),
+    releases: () => api("releases"),
     people: () => api("people"),
     waitlist: () => api("waitlist"),
     feedback: () => api("feedback"),
@@ -190,7 +193,7 @@
     traffic7: () => api("traffic?days=7"),
   };
   const needs = {
-    overview: ["overview", "timeseries", "latest", "traffic7"],
+    overview: ["releases", "overview", "timeseries", "latest", "traffic7"],
     people: ["overview", "people"],
     waitlist: ["overview", "waitlist"],
     feedback: ["overview", "feedback"],
@@ -316,6 +319,7 @@
   // ── routing ──
   function parse() {
     const [v, m] = location.hash.slice(1).split("/");
+    if (v === "releases") return { view: "overview", member: null, release: true };
     let member = null;
     try {
       member = m ? decodeURIComponent(m) : null;
@@ -324,7 +328,7 @@
   }
   function route() {
     if (document.body.classList.contains("out")) return;
-    const { view, member } = parse();
+    const { view, member, release } = parse();
     const changed = view !== st.view || !st.routed;
     st.routed = true;
     st.view = view;
@@ -349,6 +353,11 @@
     renderSide();
     if (changed) load(view);
     else render(view);
+    if (release)
+      requestAnimationFrame(() => {
+        $("rel-card").scrollIntoView({ block: "start" });
+        $("rel-card").focus({ preventScroll: true });
+      });
   }
   window.addEventListener("hashchange", route);
   const go = (hash) => {
@@ -733,6 +742,7 @@
     };
   }
   function renderOverview() {
+    renderRelease();
     const o = st.data.overview,
       ts = st.data.timeseries;
     // KPIs
@@ -1466,6 +1476,346 @@
     }
   }
 
+  // ── releases ──
+  const mb = (b) => (b == null ? "—" : (b / 1e6).toFixed(1) + " MB");
+  const iso = (t) => (t ? Math.floor(Date.parse(t) / 1000) : null);
+  // A tiny Markdown subset for GitHub release notes: headings, bullets, bold,
+  // inline code and https links, all built as DOM nodes.
+  function md(text) {
+    const out = [];
+    let ul = null,
+      para = null;
+    for (const raw of String(text || "").split(/\r?\n/)) {
+      const line = raw.trimEnd();
+      let m;
+      if (!line.trim()) {
+        ul = para = null;
+        continue;
+      }
+      if ((m = line.match(/^#{1,6}\s+(.*)$/))) {
+        ul = para = null;
+        out.push(h("h4", { class: "md-h" }, inline(m[1])));
+      } else if ((m = line.match(/^\s*[*-]\s+(.*)$/))) {
+        para = null;
+        if (!ul) out.push((ul = h("ul")));
+        ul.append(h("li", null, inline(m[1])));
+      } else {
+        ul = null;
+        if (!para) out.push((para = h("p")));
+        else para.append(" ");
+        para.append(...inline(line.trim()));
+      }
+    }
+    return h("div", { class: "md" }, out.length ? out : h("p", { class: "dim" }, "No release notes."));
+  }
+  function inline(text) {
+    const nodes = [];
+    const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https:\/\/[^)\s]+)\)|(https:\/\/[^\s<>()]+)/g;
+    let last = 0,
+      m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) nodes.push(text.slice(last, m.index));
+      if (m[1] != null) nodes.push(h("strong", null, m[1]));
+      else if (m[2] != null) nodes.push(h("code", null, m[2]));
+      else {
+        let url = m[4] || m[5],
+          tail = "";
+        if (m[5]) {
+          const t = url.match(/[.,;:!?]+$/);
+          if (t) (tail = t[0]), (url = url.slice(0, -tail.length));
+        }
+        nodes.push(link(url, m[3]), tail);
+      }
+      last = re.lastIndex;
+    }
+    if (last < text.length) nodes.push(text.slice(last));
+    return nodes;
+  }
+  function link(url, text) {
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      return text || url;
+    }
+    if (u.protocol !== "https:") return text || url;
+    let label = text;
+    if (!label) {
+      const pr = u.pathname.match(/^\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/(\d+)$/);
+      const cmp = u.pathname.match(/\/compare\/(.+)$/);
+      label = pr ? "#" + pr[1] : cmp ? decodeURIComponent(cmp[1]) : u.host + u.pathname;
+    }
+    return h("a", { href: u.href, target: "_blank", rel: "noopener noreferrer" }, label);
+  }
+  // Numbers first; a pre-release sorts before its release.
+  function vcmp(a, b) {
+    const [ma, pa = ""] = String(a).split(/-(.*)/),
+      [mb2, pb = ""] = String(b).split(/-(.*)/);
+    const x = ma.split(".").map(Number),
+      y = mb2.split(".").map(Number);
+    for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+    return pa === pb ? 0 : !pa ? 1 : !pb ? -1 : pa.localeCompare(pb);
+  }
+
+  function renderRelease() {
+    const host = $("rel-card");
+    state(
+      "releases",
+      host,
+      (d) => {
+        const cur = d.current;
+        const curGh = d.releases.find((r) => r.version === cur.version);
+        const sel = d.releases.find((r) => r.tag === st.rel.sel) || null;
+        const kv = (label, value) => [h("span", null, label), h("b", null, value)];
+        fill(
+          host,
+          h(
+            "div",
+            { class: "relgrid" },
+            h(
+              "section",
+              { class: "pane rel-cur", "aria-labelledby": "h-rel" },
+              h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-rel" }, "Release"), h("span", null, "what beta users download")),
+              h(
+                "div",
+                { class: "rel-head" },
+                h("h2", null, "Current version ", h("b", null, "v" + cur.version)),
+                pill("Live for beta users", "good"),
+              ),
+              h(
+                "div",
+                { class: "kv" },
+                kv("Released to beta", cur.fallback ? "built in (migration 0004 not run)" : stamp(cur.releasedAt)),
+                kv("Download size", mb(cur.size)),
+                kv("Published on GitHub", curGh?.publishedAt ? stamp(iso(curGh.publishedAt)) : "—"),
+                kv("SHA-256", h("span", { title: cur.sha256 }, (cur.sha256 || "").slice(0, 12) + "…")),
+              ),
+              h("div", { class: "notes-box" }, md(curGh?.notes ?? "")),
+            ),
+            h(
+              "section",
+              { class: "pane rel-list", "aria-labelledby": "h-vers" },
+              h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-vers" }, "Past versions"), h("span", null, d.releases.length + " on GitHub")),
+              d.githubError ? h("p", { class: "empty" }, d.githubError) : null,
+              d.releases.length
+                ? h(
+                    "ol",
+                    { class: "vlist", "aria-label": "Versions, newest first" },
+                    d.releases.map((r) =>
+                      h(
+                        "li",
+                        null,
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "vrow" + (r.tag === st.rel.sel ? " sel" : ""),
+                            "aria-pressed": String(r.tag === st.rel.sel),
+                            "data-fk": "ver:" + r.tag,
+                            onclick: () => {
+                              st.rel.sel = r.tag === st.rel.sel ? null : r.tag;
+                              st.rel.allowPre = false;
+                              keepFocus(renderRelease);
+                            },
+                          },
+                          h("span", { class: "vv" }, "v" + r.version),
+                          h("span", { class: "vd" }, r.publishedAt ? stamp(iso(r.publishedAt)).split(",")[0] : ""),
+                          h(
+                            "span",
+                            { class: "vb" },
+                            r.isCurrent ? pill("Live", "good") : null,
+                            r.prerelease ? pill("pre-release", "warn") : null,
+                            !r.dmg ? pill("no Mac build", "hollow") : null,
+                            r.wasReleasedToBeta && !r.isCurrent ? pill("was live", "") : null,
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : empty("No releases found."),
+            ),
+            h(
+              "section",
+              { class: "pane rel-detail", "aria-labelledby": "h-rd", "aria-live": "polite" },
+              h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-rd" }, "Version"), h("span", null, sel ? sel.tag : "")),
+              sel ? detail(sel, cur) : empty("Select a version to read its notes and release it to beta."),
+            ),
+          ),
+        );
+      },
+      4,
+    );
+  }
+  function detail(r, cur) {
+    const older = vcmp(r.version, cur.version) < 0;
+    const blocked = !r.dmg || (r.prerelease && !st.rel.allowPre);
+    const label = older ? "Roll back beta to v" + r.version : "Release v" + r.version + " to beta";
+    return h(
+      "div",
+      { class: "rd" },
+      h("h3", null, r.name),
+      h(
+        "div",
+        { class: "role" },
+        [r.publishedAt ? "published " + stamp(iso(r.publishedAt)) : null, r.dmg ? "Mac installer " + mb(r.dmg.size) : "no Mac installer"]
+          .filter(Boolean)
+          .join(" · "),
+        r.htmlUrl ? [" · ", link(r.htmlUrl, "GitHub ↗")] : null,
+      ),
+      h("div", { class: "notes-box" }, md(r.notes)),
+      r.isCurrent
+        ? h("div", { class: "actions" }, pill("Live", "good"), h("span", { class: "dim" }, " Beta users download this version now."))
+        : h(
+            "div",
+            { class: "actions" },
+            r.prerelease
+              ? h(
+                  "label",
+                  { class: "chk" },
+                  h("input", {
+                    type: "checkbox",
+                    id: "allow-pre",
+                    checked: st.rel.allowPre,
+                    onchange: (e) => {
+                      st.rel.allowPre = e.target.checked;
+                      keepFocus(renderRelease);
+                    },
+                  }),
+                  "Allow pre-release",
+                )
+              : null,
+            h("button", { type: "button", class: "btn pri", id: "rel-go", disabled: blocked, onclick: () => confirmRelease(r, cur) }, label),
+            !r.dmg ? h("p", { class: "dim" }, "This release has no Mac (Apple silicon) installer, so it can't go to beta.") : null,
+          ),
+    );
+  }
+
+  const STEPS = [
+    ["downloading", "Downloading from GitHub"],
+    ["verifying", "Verifying against SHA256SUMS"],
+    ["uploading", "Uploading to the installer store"],
+    ["live", "Live for beta users"],
+  ];
+  function confirmRelease(r, cur) {
+    const dlg = $("rel-dialog");
+    const opener = document.activeElement;
+    const marks = {};
+    let busy = false;
+    const stepList = h(
+      "ol",
+      { class: "steps", hidden: true },
+      STEPS.map(([k, text]) => {
+        const state = h("em", null, "waiting");
+        marks[k] = { li: h("li", { class: "wait" }, h("i", { "aria-hidden": "true" }), text, state), state };
+        return marks[k].li;
+      }),
+    );
+    const msg = h("p", { class: "err-t", role: "alert", hidden: true });
+    const cancel = h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancel");
+    const go = h("button", { type: "button", class: "btn pri", onclick: run }, "Release");
+    fill(
+      dlg,
+      h("div", { class: "dlg-h" }, h("b", { id: "dlg-t" }, (vcmp(r.version, cur.version) < 0 ? "Roll back" : "Release") + " v" + r.version + " to beta?")),
+      h(
+        "div",
+        { class: "dlg-b", id: "dlg-b" },
+        h("p", null, "Beta users will download v" + r.version + " (" + mb(r.dmg.size) + ") instead of v" + cur.version + ". The file is verified against SHA256SUMS."),
+        r.prerelease ? h("p", { class: "dim" }, "This is a pre-release.") : null,
+        stepList,
+        msg,
+      ),
+      h("div", { class: "dlg-f" }, cancel, go),
+    );
+    dlg.oncancel = (e) => busy && e.preventDefault();
+    dlg.onclose = () => opener && document.contains(opener) && opener.focus();
+    dlg.showModal();
+    go.focus();
+    function mark(k, cls, word) {
+      marks[k].li.className = cls;
+      marks[k].state.textContent = word;
+    }
+    async function run() {
+      busy = true;
+      go.disabled = cancel.disabled = true;
+      stepList.hidden = false;
+      msg.hidden = true;
+      let at = null,
+        result = null,
+        failure = null;
+      const reach = (k, extra) => {
+        const i = STEPS.findIndex((s) => s[0] === k);
+        STEPS.forEach(([key], j) => {
+          if (j < i && marks[key].li.className !== "skip") mark(key, "done", "done");
+        });
+        if (extra?.skipped) mark(k, "skip", "already stored");
+        else mark(k, k === "live" ? "done" : "run", k === "live" ? "done" : "in progress");
+        at = k;
+      };
+      try {
+        const res = await fetch("/api/admin/releases/publish", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tag: r.tag, allowPrerelease: !!st.rel.allowPre }),
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (res.status === 401) {
+          busy = false;
+          dlg.close();
+          return signedOut("Your session ended. Sign in again.");
+        }
+        if (!res.ok || !res.body) {
+          let data = null;
+          try {
+            data = await res.json();
+          } catch {}
+          throw new Error(data?.error || "Release failed (" + res.status + ").");
+        }
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buf = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += value;
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line) continue;
+            const ev = JSON.parse(line);
+            if (ev.step) reach(ev.step, ev);
+            else if (ev.done) result = ev;
+            else if (ev.error) failure = ev.error;
+          }
+        }
+        if (failure) throw new Error(failure);
+        if (!result) throw new Error("The release didn't finish. Check the current version before retrying.");
+      } catch (e) {
+        busy = false;
+        if (at) mark(at, "fail", "failed");
+        msg.textContent = e.message;
+        msg.hidden = false;
+        cancel.disabled = false;
+        cancel.textContent = "Close";
+        go.remove();
+        toast("Release failed: " + e.message, "crit");
+        return;
+      }
+      busy = false;
+      dlg.close();
+      toast("v" + result.current.version + " is live for beta users" + (result.uploaded ? "." : " (installer was already stored)."), "good");
+      load("overview", ["releases", "latest", "overview"], true);
+    }
+  }
+  let toastTimer = 0;
+  function toast(text, tone) {
+    const t = $("toast");
+    fill(t, h("i", { class: tone, "aria-hidden": "true" }), text);
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), 7000);
+  }
+
   // ── traffic ──
   const rel = (cur, prev) =>
     prev == null ? "no earlier data" : !prev ? (cur ? "new" : "±0") : signed(Math.round(((cur - prev) / prev) * 100)) + "% vs prev";
@@ -1918,9 +2268,10 @@
       activity: o ? n(o.active.d1) + " today" : "",
       traffic: st.data.traffic7?.configured === false ? "setup" : st.data.traffic7?.totals ? compact(st.data.traffic7.totals.requests) + " 7 d" : "",
     };
+    const rel = st.data.releases?.current;
     fill(
       $("tree-views"),
-      VIEWS.map((v) =>
+      VIEWS.map((v) => [
         item(
           "a",
           { href: "#" + v, class: "it" + (v === st.view ? " sel" : ""), "aria-current": v === st.view ? "page" : null },
@@ -1928,7 +2279,8 @@
           v[0].toUpperCase() + v.slice(1),
           counts[v],
         ),
-      ),
+        v === "overview" ? item("a", { href: "#releases", title: "The release card on the overview" }, rel ? "ok" : "fol", "Releases", rel ? "v" + rel.version + " live" : "") : null,
+      ]),
     );
     if (!o) {
       fill($("tree-funnel"), h("div", { class: "it" }, st.errors.overview ? "Unavailable" : "Loading…"));
