@@ -485,8 +485,8 @@
         rm.onclick = function () {
           if (rm.dataset.armed) {
             call('project_remove', { id: p.id }).then(function () {
-              if (current(p)) call('use_local');
-              loadProjects();
+              if (current(p)) return call('use_local').then(loadProjects);
+              return loadProjects();
             }).catch(function (e) { note($('proj-err'), 'crit', String(e)); });
           } else {
             rm.dataset.armed = '1'; rm.textContent = 'Confirm remove';
@@ -532,7 +532,7 @@
   function openProject(p) {
     $('proj-err').hidden = true;
     if (!p && current(p)) { setView('data'); return; }
-    if (!p) { call('use_local'); $('pw-form').hidden = true; return; }
+    if (!p) { call('use_local').catch(localError); $('pw-form').hidden = true; return; }
     if (current(p)) { setView('data'); return; }
     call('project_open', { id: p.id, password: null }).then(function () {
       $('pw-form').hidden = true;
@@ -587,7 +587,11 @@
     $('restart').disabled = true;
     $('banner-restart').disabled = true;
     $('st-restart').disabled = true;
-    call('restart_server');
+    call('restart_server').catch(function (e) {
+      $('banner').hidden = false;
+      pill($('banner-pill'), 'crit', 'restart failed');
+      $('banner-msg').textContent = errText(e);
+    });
   }
   $('restart').onclick = restart;
   $('banner-restart').onclick = restart;
