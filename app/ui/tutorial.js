@@ -165,7 +165,7 @@
           th.append(img, h('span', 'tu-dur', c.dur));
         } else {
           th.classList.add('txt');
-          th.append(h('span', null, c.id === 'claude' ? '› ' + fill(PROMPT, vars).slice(0, 44) + '…' : '› claude mcp add youdahedb'));
+          th.append(h('span', null, c.id === 'claude' ? '› ' + fill(PROMPT, vars).slice(0, 44) + '…' : '› next release'));
         }
         var tx = h('span', 'tu-cd');
         var t = h('span', 'tu-ct', c.title);
