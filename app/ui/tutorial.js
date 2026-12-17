@@ -404,7 +404,8 @@
       var t = e.target, tag = t && t.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      var inPlayer = t && t.closest && t.closest('#tu-player');
+      if (!t || !t.closest) t = document.body;
+      var inPlayer = t.closest('#tu-player');
       // Space is play/pause in the player and on the page; on other buttons it presses them
       if (e.key === ' ' && (inPlayer || tag === 'BODY' || !t.closest('button'))) { e.preventDefault(); setPlaying(!P.playing); }
       else if (e.key === 'ArrowRight' && (inPlayer || tag === 'BODY')) { e.preventDefault(); nextStep(); }
