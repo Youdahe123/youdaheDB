@@ -590,7 +590,7 @@
           const x = Math.min(W - R - 18, Math.max(L + 18, cx(i)));
           svg.append(s("text", { class: "ax", x, y: H - 5, "text-anchor": "middle" }, day(days[i])));
         }
-        const hov = s("rect", { class: "hov", y: T, height: H - T - B, width: band, x: -999 });
+        const hov = s("rect", { class: "hov", y: T, height: H - T - B, width: band, x: L, visibility: "hidden" });
         svg.append(hov);
         if (mode === "bars") {
           const bw = Math.max(2, Math.min(18, band * 0.62));
@@ -631,7 +631,10 @@
           svg.append(hit);
         });
         return {
-          highlight: (i) => hov.setAttribute("x", i < 0 ? -999 : L + band * i),
+          highlight: (i) => {
+            hov.setAttribute("visibility", i < 0 ? "hidden" : "visible");
+            if (i >= 0) hov.setAttribute("x", L + band * i);
+          },
           at: (i) => ({ x: cx(i), y: y(totals[i]) }),
         };
       },
@@ -676,7 +679,7 @@
         svg.setAttribute("height", H);
         const x0 = 92,
           x1 = W - 96;
-        const hov = s("rect", { class: "hov", x: 0, width: W, height: rowH, y: -999 });
+        const hov = s("rect", { class: "hov", x: 0, width: W, height: rowH, y: 0, visibility: "hidden" });
         svg.append(hov);
         funnel.forEach((f, i) => {
           const y = i * rowH + 2;
@@ -691,7 +694,10 @@
           svg.append(hit);
         });
         return {
-          highlight: (i) => hov.setAttribute("y", i < 0 ? -999 : i * rowH + 2),
+          highlight: (i) => {
+            hov.setAttribute("visibility", i < 0 ? "hidden" : "visible");
+            if (i >= 0) hov.setAttribute("y", i * rowH + 2);
+          },
           at: (i) => ({ x: x0 + ((x1 - x0) * (funnel[i].count ?? 0)) / max, y: i * rowH + 10 }),
         };
       },
