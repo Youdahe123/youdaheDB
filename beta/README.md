@@ -57,3 +57,35 @@ The form at /feedback.html writes to `beta_feedback`. Read the newest first:
 ```sh
 npx wrangler d1 execute BETA_DB --remote --command "select datetime(created,'unixepoch') at, kind, email, page, message from beta_feedback order by created desc limit 50"
 ```
+
+## Admin dashboard
+
+`/admin.html` (not linked from anywhere) shows the funnel, people, waitlist,
+feedback and a live activity feed. Its API is `/api/admin/*` in admin.mjs.
+
+- Auth: the Worker secret `ADMIN_TOKEN` (24+ characters). Without it every
+  admin route answers 503. Logging in sets an 8-hour `__Host-ydb_admin` cookie
+  (HttpOnly, Secure, SameSite=Strict); D1 keeps only its SHA-256, plus a
+  fingerprint of the token, so rotating the secret ends every session. Five
+  login attempts per IP per 10 minutes.
+- History: `beta_events` records sign-ins, rejected codes (a reason and a
+  keyed 10-hex IP tag, never the code), email starts and verifications,
+  surveys, downloads, feedback, sign-outs and every admin action. A failed
+  log write never fails the request.
+- Not measurable here: email delivery and opens (they need Resend's API),
+  installs and use of the app after download, and sign-ins made before this
+  table existed, unless the session was still live when the migration ran.
+
+Production, once:
+
+```sh
+openssl rand -hex 32                     # the token; keep it in a password manager
+npx wrangler secret put ADMIN_TOKEN      # paste it
+npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0003_events_admin.sql
+npx wrangler deploy
+```
+
+Preview with fake data: `ADMIN_DEMO=1 node beta/dev.mjs`, then open
+http://127.0.0.1:4173/admin.html and use the token `admin-dev`. The demo
+gives the preview code `YDB-TEST-TEST-TEST-TEST` to riley.park, so signing in
+with it shows up live.
