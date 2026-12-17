@@ -3,6 +3,7 @@
 // session created from the ADMIN_TOKEN secret; without that secret the whole
 // surface answers 503 and is never open.
 import { capped, digest, record } from "./api.mjs";
+import { traffic } from "./traffic.mjs";
 
 const TTL = 8 * 3600;
 const DAY = 86400;
@@ -186,6 +187,8 @@ async function route(request, services) {
     if (path === "timeseries")
       return json(await timeseries(int(url.searchParams.get("days"), 1, 90, 30)));
     if (path === "people") return json(await people());
+    if (path === "traffic")
+      return json(await traffic(services.cfAnalytics, url.searchParams.get("days") === "30" ? 30 : 7));
     if (path === "waitlist") {
       const list = await waitlist();
       if (!list) return error(502, "The waitlist (Supabase) is unavailable right now.");

@@ -44,6 +44,34 @@ async function waitlist({ SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY }) {
   return rows;
 }
 
+// Zone (and optionally account) analytics through the GraphQL API. Null
+// until CF_API_TOKEN and CF_ZONE_ID are set; the token stays in the Worker.
+function cloudflare({ CF_API_TOKEN, CF_ZONE_ID, CF_ACCOUNT_ID }) {
+  if (!CF_API_TOKEN || !CF_ZONE_ID) return null;
+  return {
+    zone: CF_ZONE_ID,
+    account: CF_ACCOUNT_ID || null,
+    script: "youdahedb",
+    async graphql(query, variables) {
+      const r = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + CF_API_TOKEN,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ query, variables }),
+      });
+      let body = null;
+      try {
+        body = await r.json();
+      } catch {}
+      if (!r.ok && !body?.errors?.length)
+        throw Error("Cloudflare analytics answered HTTP " + r.status);
+      return body;
+    },
+  };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
@@ -61,6 +89,7 @@ export default {
         ip: request.headers.get("cf-connecting-ip") || "unknown",
         cutoff: Date.parse(env.BETA_CUTOFF),
         waitlist: () => (list ??= waitlist(env)),
+        cfAnalytics: cloudflare(env),
       });
     }
     if (!path.startsWith("/api/beta/"))
