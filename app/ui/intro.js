@@ -55,7 +55,7 @@
     clear();
     endTour(false);
     stage = 1;
-    gate.classList.remove('boot', 'gone');
+    gate.classList.remove('boot', 'gone', 'ending');
     gate.hidden = false;
     appInert(true);
     $('g-end').hidden = true;
@@ -139,9 +139,11 @@
     e.hidden = false;
     void e.offsetWidth;
     e.classList.add('on');
+    gate.classList.add('ending');      // the stack dims under the line
     later(HOLD, function () {
       if (reduce) { enter(); return; }
       e.classList.remove('on');
+      gate.classList.remove('ending');
       cine.pose('zoom', ZOOM_MS);
       later(ZOOM_MS, enter);
     });

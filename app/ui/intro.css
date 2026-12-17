@@ -118,3 +118,7 @@
   .gate,.gate *,.spot{animation:none!important;transition:none!important}
   .gate.boot{animation:gate-off 0s 4s forwards!important}
 }
+/* the welcome line shows over the compressed stack: dim it so its outlines
+   don't cut through the text */
+.g-left{transition:opacity .3s}
+.gate.ending .g-left{opacity:.12}
