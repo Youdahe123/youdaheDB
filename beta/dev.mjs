@@ -6,7 +6,7 @@ import { extname } from "node:path";
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { hashCode } from "./codes.mjs";
-import { seedDemo } from "./demo.mjs";
+import { seedDemo, fakeCloudflare } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
 conn.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
 // ADMIN_DEMO=1 fills the store with a fake cohort and waitlist. Otherwise the
@@ -30,6 +30,8 @@ const adminServices = {
   ip: "loopback",
   cutoff: demo?.cutoff ?? Date.now(),
   waitlist: async () => demo?.waitlist ?? [],
+  // DEMO only. Without it the Traffic tab shows its setup card.
+  cfAnalytics: demo ? fakeCloudflare() : null,
 };
 // The production response headers for static files, from web/_headers.
 const rules = new Map();
@@ -61,6 +63,7 @@ const types = {
   ".woff2": "font/woff2",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".json": "application/json",
 };
 createServer(async (req, res) => {
   try {

@@ -127,3 +127,118 @@ export async function seedDemo(conn, now = Math.floor(Date.now() / 1000)) {
     });
   return { waitlist, cutoff: cutoff * 1000 };
 }
+
+// A fake Cloudflare GraphQL endpoint for the Traffic tab: ~40 countries,
+// 60 days of zone traffic with a spike the day the invite emails went out,
+// 24 h of detailed requests, and Worker invocations. Answers in the real
+// response shapes so the same normalization runs as in production.
+const WEIGHTS = {
+  US: 30, IN: 12, NG: 8, GB: 7, CA: 6, DE: 5, ET: 5, BR: 4, FR: 3, NL: 3, KE: 2.5,
+  SE: 2, AU: 2, JP: 2, ES: 2, IT: 1.5, PL: 1.5, SG: 1.5, MX: 1.5, TR: 1.2, ZA: 1.2,
+  GH: 1.2, EG: 1, AR: 1, CH: 1, IE: 1, PK: 1, BD: 1, ID: 1, VN: 1, KR: 1, PH: 0.8,
+  UA: 0.8, RO: 0.8, PT: 0.7, NO: 0.6, FI: 0.6, DK: 0.6, CO: 0.6, CL: 0.5, XX: 0.4,
+};
+const PATHS = [
+  ["/", 30], ["/home.js", 14], ["/app.css", 14], ["/download.html", 9], ["/docs.html", 7],
+  ["/api/beta/session", 6], ["/api/beta/code", 2], ["/feedback.html", 2], ["/access.html", 3],
+  ["/post-write-ahead-log.html", 3], ["/media/hero.mp4", 4], ["/console.html", 2], ["/favicon.svg", 4],
+];
+function pick(table, r) {
+  const total = table.reduce((a, [, w]) => a + w, 0);
+  let x = r() * total;
+  for (const [k, w] of table) if ((x -= w) < 0) return k;
+  return table[0][0];
+}
+export function fakeCloudflare(now = Math.floor(Date.now() / 1000)) {
+  const spike = Math.floor((now - 10 * DAY - 6 * 3600) / DAY); // the invite day
+  const countries = Object.entries(WEIGHTS);
+  const totalW = countries.reduce((a, [, w]) => a + w, 0);
+  function day(d) {
+    const r = rng(d);
+    const trend = 1 + (d - (spike - 60)) / 90;
+    const bump = d === spike ? 4.2 : d === spike + 1 ? 2.1 : d > spike ? 1.3 : 1;
+    const weekend = [0, 6].includes(new Date(d * DAY * 1000).getUTCDay()) ? 0.75 : 1;
+    const requests = Math.round(420 * trend * bump * weekend * (0.85 + r() * 0.3));
+    const countryMap = countries
+      .map(([c, w]) => ({
+        clientCountryName: c,
+        requests: Math.round(((requests * w) / totalW) * (0.6 + r() * 0.8)),
+        threats: c === "XX" || r() < 0.03 ? Math.ceil(r() * 3) : 0,
+      }))
+      .filter((c) => c.requests > 0);
+    const sum = countryMap.reduce((a, c) => a + c.requests, 0);
+    const s4 = Math.round(sum * (0.035 + r() * 0.02)),
+      s5 = Math.round(sum * r() * 0.004),
+      s3 = Math.round(sum * 0.06);
+    return {
+      dimensions: { date: new Date(d * DAY * 1000).toISOString().slice(0, 10) },
+      sum: {
+        requests: sum,
+        pageViews: Math.round(sum * 0.31),
+        cachedRequests: Math.round(sum * (0.5 + r() * 0.12)),
+        bytes: Math.round(sum * (38000 + r() * 12000)),
+        threats: countryMap.reduce((a, c) => a + c.threats, 0),
+        countryMap,
+        responseStatusMap: [
+          { edgeResponseStatus: 200, requests: sum - s3 - s4 - s5 },
+          { edgeResponseStatus: 304, requests: s3 },
+          { edgeResponseStatus: 404, requests: s4 },
+          { edgeResponseStatus: 502, requests: s5 },
+        ].filter((s) => s.requests > 0),
+      },
+      uniq: { uniques: Math.round(sum * (0.16 + r() * 0.05)) },
+    };
+  }
+  return {
+    zone: "demo-zone",
+    account: "demo-account",
+    script: "youdahedb",
+    async graphql(query, v) {
+      if (query.includes("httpRequests1dGroups")) {
+        const from = Math.floor(Date.parse(v.since) / 1000 / DAY);
+        const to = Math.floor(now / DAY);
+        const rows = [];
+        for (let d = from; d <= to; d++) rows.push(day(d));
+        return { data: { viewer: { zones: [{ httpRequests1dGroups: rows.slice(0, v.limit) }] } }, errors: null };
+      }
+      if (query.includes("httpRequestsAdaptiveGroups")) {
+        const r = rng(7);
+        const until = Date.parse(v.until) / 1000;
+        const rows = new Map();
+        for (let i = 0; i < 2400; i++) {
+          const at = until - Math.floor(r() * DAY);
+          const hour = new Date(Math.floor(at / 3600) * 3600 * 1000).toISOString().slice(0, 19) + "Z";
+          const c = pick(countries, r);
+          const path = pick(PATHS, r);
+          const status = path === "/api/beta/session" && r() < 0.5 ? 401 : r() < 0.04 ? 404 : r() < 0.003 ? 502 : r() < 0.05 ? 304 : 200;
+          const key = [c, path, status, hour].join("|");
+          const row = rows.get(key) ?? {
+            count: 0,
+            dimensions: { clientCountryName: c, clientRequestPath: path, edgeResponseStatus: status, datetimeHour: hour },
+            sum: { visits: 0, edgeResponseBytes: 0 },
+          };
+          row.count++;
+          if (path === "/" || path.endsWith(".html")) row.sum.visits += r() < 0.6 ? 1 : 0;
+          row.sum.edgeResponseBytes += 40000;
+          rows.set(key, row);
+        }
+        return { data: { viewer: { zones: [{ httpRequestsAdaptiveGroups: [...rows.values()] }] } }, errors: null };
+      }
+      if (query.includes("workersInvocationsAdaptive")) {
+        const from = Math.floor(Date.parse(v.since) / 1000 / DAY);
+        const rows = [];
+        for (let d = from; d <= Math.floor(now / DAY); d++) {
+          const r = rng(d + 99);
+          const requests = Math.round(day(d).sum.requests * 0.12);
+          rows.push({
+            dimensions: { date: new Date(d * DAY * 1000).toISOString().slice(0, 10) },
+            sum: { requests, errors: Math.round(requests * r() * 0.006), subrequests: Math.round(requests * 0.4) },
+            quantiles: { cpuTimeP50: 1.1 + r() * 0.6, cpuTimeP99: 6 + r() * 9 },
+          });
+        }
+        return { data: { viewer: { accounts: [{ workersInvocationsAdaptive: rows }] } }, errors: null };
+      }
+      return { data: null, errors: [{ message: "unknown query" }] };
+    },
+  };
+}
