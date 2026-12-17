@@ -156,21 +156,22 @@ impl Logger {
     /// Writes one line if `level` is enabled. `now` is the environment's
     /// clock, `module` where the event happened. A failed write to a writer
     /// is dropped: losing a log line must never fail the operation being
-    /// logged. Stderr goes through `eprint!`, which panics if stderr fails,
-    /// as the `eprintln!` this replaced did.
+    /// logged. That includes stderr: a closed pipe (EPIPE) drops the line
+    /// instead of panicking, since many log calls sit outside panic
+    /// catchers (connection cleanup, the flusher, drops).
     pub fn log(&self, now: Duration, level: Level, module: &str, msg: fmt::Arguments<'_>) {
         if !self.enabled(level) {
             return;
         }
+        // Format before taking the lock: a Display that logs would deadlock.
+        let format = self.lock().format;
+        let line = format_line(format, now, level, module, &msg.to_string());
         let mut out = self.lock();
-        let line = format_line(out.format, now, level, module, &msg.to_string());
         match &mut out.writer {
             Some(w) => {
                 let _ = w.write_all(line.as_bytes()).and_then(|()| w.flush());
             }
-            // eprint!, not io::stderr(): the test harness captures it, so a
-            // test's expected warnings stay out of the output of passing tests
-            None => eprint!("{line}"),
+            None => write_stderr(&line),
         }
     }
 
@@ -207,6 +208,21 @@ pub(crate) fn panic_message(panic: &(dyn Any + Send)) -> String {
 
 // The message is quoted and escaped in both formats, so a newline in it
 // can't start a fake log line.
+// The unit tests go through eprint!, which the test harness captures, so
+// a test's expected warnings stay out of passing tests' output. Elsewhere a
+// failed write is dropped.
+#[cfg(test)]
+fn write_stderr(line: &str) {
+    eprint!("{line}");
+}
+
+#[cfg(not(test))]
+fn write_stderr(line: &str) {
+    use std::io::Write as _;
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(line.as_bytes()).and_then(|()| err.flush());
+}
+
 fn format_line(format: Format, now: Duration, level: Level, module: &str, msg: &str) -> String {
     let t = format!("{}.{:03}", now.as_secs(), now.subsec_millis());
     let mut line = String::new();
@@ -262,5 +278,45 @@ mod tests {
         assert_eq!(text(|| panic!("plain")), "plain");
         assert_eq!(text(|| panic!("formatted {}", 7)), "formatted 7");
         assert_eq!(text(|| std::panic::panic_any(7_u32)), "");
+    }
+}
+
+#[cfg(test)]
+mod epipe_tests {
+    use super::*;
+
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_broken_writer_drops_the_line_without_panicking() {
+        let l = Logger::new(Box::new(Broken));
+        l.log(Duration::ZERO, Level::Error, "t", format_args!("gone"));
+    }
+
+    #[test]
+    fn json_lines_escape_line_splitters_and_terminal_escapes() {
+        let line = format_line(
+            Format::Json,
+            Duration::ZERO,
+            Level::Warn,
+            "t",
+            "a\u{85}b\u{2028}c\u{9b}31md\u{7f}",
+        );
+        assert_eq!(line.matches('\n').count(), 1, "{line}");
+        for c in ['\u{85}', '\u{2028}', '\u{9b}', '\u{7f}'] {
+            assert!(!line.contains(c), "{line:?}");
+        }
+        assert!(
+            line.contains("\\u0085") && line.contains("\\u2028"),
+            "{line}"
+        );
     }
 }

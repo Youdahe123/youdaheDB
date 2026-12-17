@@ -4,14 +4,17 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { beta } from "./api.mjs";
 
-function fixture() {
+// `trip`: wait a macrotask before each query, like a D1 round trip, so
+// parallel requests interleave between statements.
+function fixture({ trip = false } = {}) {
+  const wait = () => (trip ? new Promise((r) => setTimeout(r, 5)) : null);
   const sql = new DatabaseSync(":memory:");
   sql.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
   const sent = [];
   const services = {
     db: {
-      get: (s, ...p) => sql.prepare(s).get(...p),
-      run: (s, ...p) => sql.prepare(s).run(...p),
+      get: async (s, ...p) => (await wait(), sql.prepare(s).get(...p)),
+      run: async (s, ...p) => (await wait(), sql.prepare(s).run(...p)),
     },
     secret: crypto.randomUUID(),
     ip: "local",
@@ -86,4 +89,40 @@ test("ineligible, expired and exhausted challenges cannot create sessions", asyn
   sql.exec("UPDATE beta_sessions SET expires=0");
   assert.equal((await call("verify", sent[1])).status, 401);
   assert.equal((await call("installer")).status, 401);
+});
+
+test("parallel guesses can't beat the 5-attempt cap", async () => {
+  const { call, sent } = fixture({ trip: true });
+  await call("start", { email });
+  const right = sent[0].code;
+  const guesses = [];
+  for (let n = 0; guesses.length < 49; n++) {
+    const c = String(n).padStart(6, "0");
+    if (c !== right) guesses.push({ code: c });
+  }
+  guesses.push(sent[0]); // the right code, sent as the 50th parallel guess
+  const r = await Promise.all(guesses.map((g) => call("verify", g)));
+  assert.equal(r.filter((x) => x.ok).length, 0);
+  assert.equal((await call("verify", sent[0])).status, 400);
+});
+test("a chunked body past 4 KiB is refused", async () => {
+  const { sent } = fixture();
+  const big = new TextEncoder().encode(JSON.stringify({ email: "x".repeat(1 << 20) }));
+  const body = new ReadableStream({
+    start(c) {
+      for (let i = 0; i < big.length; i += 1024) c.enqueue(big.slice(i, i + 1024));
+      c.close();
+    },
+  });
+  const r = await beta(
+    new Request("https://test.invalid/api/beta/start", {
+      method: "POST",
+      headers: { origin: "https://test.invalid", "Content-Type": "application/json" },
+      body,
+      duplex: "half",
+    }),
+    { db: { get() {}, run() {} }, secret: "s", ip: "x", member: async () => null, deliver() {}, installer: async () => null },
+  );
+  assert.equal(r.status, 413);
+  assert.equal(sent.length, 0);
 });
