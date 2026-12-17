@@ -4,6 +4,7 @@
 // surface answers 503 and is never open.
 import { capped, digest, record } from "./api.mjs";
 import { traffic } from "./traffic.mjs";
+import { listReleases, plan, publish, Refused } from "./releases.mjs";
 
 const TTL = 8 * 3600;
 const DAY = 86400;
@@ -35,6 +36,7 @@ export const adminTypes = [
   "admin_revoke",
   "admin_restore",
   "admin_feedback",
+  "admin_release",
 ];
 const quote = (list) => list.map((t) => "'" + t + "'").join(",");
 // Things a person does. Failures and admin actions don't make anyone active.
@@ -187,6 +189,7 @@ async function route(request, services) {
     if (path === "timeseries")
       return json(await timeseries(int(url.searchParams.get("days"), 1, 90, 30)));
     if (path === "people") return json(await people());
+    if (path === "releases") return json(await listReleases(services));
     if (path === "traffic")
       return json(await traffic(services.cfAnalytics, url.searchParams.get("days") === "30" ? 30 : 7));
     if (path === "waitlist") {
@@ -213,6 +216,38 @@ async function route(request, services) {
     if (!hit) return error(404, "That feedback no longer exists.");
     await log("admin_feedback", null, hit.email, status + " " + fid.slice(0, 8));
     return json({ ok: true, id: fid, status });
+  }
+  if (path === "releases/publish") {
+    let ready;
+    try {
+      ready = await plan(services, body);
+    } catch (e) {
+      if (e instanceof Refused) return error(e.status, e.message);
+      throw e;
+    }
+    // Progress streams as one JSON object per line: {step}, then {done} or {error}.
+    const { readable, writable } = new TransformStream();
+    const out = writable.getWriter();
+    const send = (o) => out.write(encoder.encode(JSON.stringify(o) + "\n")).catch(() => {});
+    (async () => {
+      try {
+        const result = await publish(services, ready, (step, extra) => send({ step, ...extra }));
+        await log("admin_release", null, null, ready.from.version + " → " + result.current.version);
+        await send({ done: true, ...result });
+      } catch (e) {
+        await send({
+          error:
+            e instanceof Refused
+              ? e.message
+              : "Publishing failed (" + (e?.message || "unknown error") + "). Beta users still get v" + ready.from.version + ".",
+        });
+      } finally {
+        await out.close().catch(() => {});
+      }
+    })();
+    return new Response(readable, {
+      headers: { ...headers, "Content-Type": "application/x-ndjson; charset=utf-8" },
+    });
   }
   if (path === "codes/revoke" || path === "codes/restore") {
     const member = body.member;

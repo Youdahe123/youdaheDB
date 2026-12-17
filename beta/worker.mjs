@@ -10,6 +10,8 @@ const d1 = (BETA_DB) => ({
     BETA_DB.prepare(sql)
       .bind(...params)
       .run(),
+  batch: (list) =>
+    BETA_DB.batch(list.map(([sql, ...params]) => BETA_DB.prepare(sql).bind(...params))),
   all: async (sql, ...params) =>
     (
       await BETA_DB.prepare(sql)
@@ -72,6 +74,49 @@ function cloudflare({ CF_API_TOKEN, CF_ZONE_ID, CF_ACCOUNT_ID }) {
   };
 }
 
+// Releases of the public repo. One object per isolate so its 5-minute cache
+// (in releases.mjs) survives between requests.
+let gh = null;
+function github({ GITHUB_TOKEN }) {
+  const headers = {
+    "User-Agent": "youdahedb-admin",
+    ...(GITHUB_TOKEN ? { Authorization: "Bearer " + GITHUB_TOKEN } : {}),
+  };
+  return (gh ??= {
+    async list() {
+      const r = await fetch(
+        "https://api.github.com/repos/Youdahe123/youdaheDB/releases?per_page=30",
+        { headers: { ...headers, Accept: "application/vnd.github+json" } },
+      );
+      if (!r.ok) throw Error("GitHub answered HTTP " + r.status);
+      return r.json();
+    },
+    // Release assets redirect to GitHub's object storage; read at most `max`.
+    async download(url, max = 64 * 1024) {
+      const r = await fetch(url, { headers: { "User-Agent": headers["User-Agent"], Accept: "application/octet-stream" } });
+      if (!r.ok) throw Error("GitHub answered HTTP " + r.status + " for an asset");
+      if (Number(r.headers.get("content-length")) > max) return new Uint8Array(max + 1);
+      const reader = r.body.getReader();
+      const parts = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > max) {
+          await reader.cancel().catch(() => {});
+          return new Uint8Array(max + 1);
+        }
+        parts.push(value);
+      }
+      const all = new Uint8Array(size);
+      let at = 0;
+      for (const p of parts) all.set(p, at), (at += p.byteLength);
+      return all;
+    },
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
@@ -90,6 +135,14 @@ export default {
         cutoff: Date.parse(env.BETA_CUTOFF),
         waitlist: () => (list ??= waitlist(env)),
         cfAnalytics: cloudflare(env),
+        github: github(env),
+        kv: {
+          async exists(key) {
+            const { keys } = await env.MAC_BUILDS.list({ prefix: key, limit: 1 });
+            return keys.some((k) => k.name === key);
+          },
+          put: (key, bytes) => env.MAC_BUILDS.put(key, bytes),
+        },
       });
     }
     if (!path.startsWith("/api/beta/"))
@@ -165,8 +218,8 @@ export default {
             }),
           );
         },
-        async installer() {
-          return MAC_BUILDS.get("youdaheDB-0.1.4-arm64.dmg", "stream");
+        async installer(key) {
+          return MAC_BUILDS.get(key, "stream");
         },
       });
     } catch {
