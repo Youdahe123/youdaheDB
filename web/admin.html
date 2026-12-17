@@ -32,6 +32,7 @@
     <a href="#waitlist" data-view="waitlist" aria-label="Waitlist" title="Waitlist"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M4 6h1M4 12h1M4 18h1"/></svg></a>
     <a href="#feedback" data-view="feedback" aria-label="Feedback" title="Feedback"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="badge" id="fb-badge" hidden></span></a>
     <a href="#activity" data-view="activity" aria-label="Activity" title="Activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 6 16 3-8h4"/></svg></a>
+    <a href="#traffic" data-view="traffic" aria-label="Traffic" title="Traffic"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg></a>
     <span class="sp"></span>
     <button type="button" id="logout" aria-label="Sign out" title="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4v16h6M14 8l4 4-4 4M18 12H9"/></svg></button>
   </nav>
@@ -67,6 +68,7 @@
         <button type="button" role="tab" id="t-waitlist" aria-controls="v-waitlist" data-view="waitlist"><span class="ic" aria-hidden="true">≡</span>Waitlist</button>
         <button type="button" role="tab" id="t-feedback" aria-controls="v-feedback" data-view="feedback"><span class="ic" aria-hidden="true">✉</span>Feedback</button>
         <button type="button" role="tab" id="t-activity" aria-controls="v-activity" data-view="activity"><span class="ic" aria-hidden="true">~</span>Activity</button>
+        <button type="button" role="tab" id="t-traffic" aria-controls="v-traffic" data-view="traffic"><span class="ic" aria-hidden="true">◍</span>Traffic</button>
       </div>
       <div class="crumbs">
         <span>beta</span><span aria-hidden="true">›</span><b id="crumb-view">overview</b>
@@ -147,6 +149,15 @@
             <span class="sp"></span><span class="meta"><i class="live" aria-hidden="true"></i>live · every 30 s</span>
           </div>
           <div class="body" id="ev-body"></div>
+        </section>
+
+        <section class="view" id="v-traffic" role="tabpanel" aria-labelledby="t-traffic">
+          <h1 class="vh">Traffic</h1>
+          <div class="toolbar">
+            <div class="chips" id="tr-range" role="group" aria-label="Time range"></div>
+            <span class="sp"></span><span class="meta" id="tr-meta"></span>
+          </div>
+          <div id="tr-body"></div>
         </section>
       </div>
     </div>

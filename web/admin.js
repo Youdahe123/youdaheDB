@@ -4,7 +4,9 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const SVGNS = "http://www.w3.org/2000/svg";
-  const VIEWS = ["overview", "people", "waitlist", "feedback", "activity"];
+  const VIEWS = ["overview", "people", "waitlist", "feedback", "activity", "traffic"];
+  // Cloudflare numbers are cached for 5 minutes on the server; poll no faster.
+  const SLOW = { traffic: 300000, traffic7: 300000 };
   const REFRESH = 30000;
 
   // ── DOM builders ──
@@ -33,6 +35,15 @@
   const nowS = () => Date.now() / 1000 + st.skew;
   const n = (v) => (v == null ? "—" : Number(v).toLocaleString("en-US"));
   const pct = (r) => (r == null ? "—" : (r * 100).toFixed(r > 0 && r < 0.1 ? 1 : 0) + "%");
+  const compact = (v) =>
+    v >= 1e6 ? +(v / 1e6).toFixed(1) + "M" : v >= 1e4 ? +(v / 1e3).toFixed(0) + "k" : v >= 1e3 ? +(v / 1e3).toFixed(1) + "k" : String(v);
+  function bytes(b) {
+    if (b == null) return "—";
+    const u = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0;
+    while (b >= 1000 && i < u.length - 1) (b /= 1000), i++;
+    return (b >= 100 || !i ? Math.round(b) : b.toFixed(1)) + " " + u[i];
+  }
   const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "±") + Math.abs(v);
   const stamp = (t) =>
     t == null
@@ -130,6 +141,8 @@
     wl: { filter: "all", sort: { key: "joined", dir: -1 } },
     fb: { kind: "", status: "" },
     ev: { group: "all", rows: [], more: false, key: "" },
+    tr: { days: 7, sel: null },
+    fetched: {},
     timer: 0,
   };
 
@@ -173,17 +186,22 @@
     waitlist: () => api("waitlist"),
     feedback: () => api("feedback"),
     events: () => api("events?limit=100" + (groupTypes() ? "&type=" + groupTypes() : "")),
+    traffic: () => api("traffic?days=" + st.tr.days),
+    traffic7: () => api("traffic?days=7"),
   };
   const needs = {
-    overview: ["overview", "timeseries", "latest"],
+    overview: ["overview", "timeseries", "latest", "traffic7"],
     people: ["overview", "people"],
     waitlist: ["overview", "waitlist"],
     feedback: ["overview", "feedback"],
     activity: ["overview", "events"],
+    traffic: ["overview", "traffic"],
   };
 
-  async function load(view = st.view, keys = needs[view]) {
+  async function load(view = st.view, keys = needs[view], force = false) {
     if (document.body.classList.contains("out")) return;
+    if (!force)
+      keys = keys.filter((k) => !(SLOW[k] && st.data[k] && Date.now() - (st.fetched[k] || 0) < SLOW[k]));
     if (keys.some((k) => !st.data[k])) keepFocus(() => render(view));
     $("refresh").disabled = true;
     let failed = false;
@@ -195,6 +213,7 @@
           if (seq !== st.seq[key]) return;
           if (key === "events") mergeEvents(data);
           st.data[key] = data;
+          st.fetched[key] = Date.now();
           delete st.errors[key];
         } catch (e) {
           if (seq !== st.seq[key] || e.status === 401) return;
@@ -231,7 +250,7 @@
     $("updated").textContent = t + (st.failed ? " · last refresh failed" : "");
     $("st-upd").textContent = t;
     $("st-auto").textContent =
-      document.visibilityState === "visible" ? "auto-refresh 30 s" : "auto-refresh paused";
+      document.visibilityState !== "visible" ? "auto-refresh paused" : st.view === "traffic" ? "auto-refresh 5 min" : "auto-refresh 30 s";
     const rest = st.expires - nowS();
     $("st-session").textContent = st.expires ? "session " + left(rest) : "";
     if (st.expires && rest <= 0) signedOut("Your session expired. Sign in again.");
@@ -322,7 +341,7 @@
     document.title = view[0].toUpperCase() + view.slice(1) + " · Admin · youdaheDB beta";
     $("search").value = st.q[view] || "";
     $("search").placeholder =
-      view === "overview" ? "Find a person" : view === "activity" ? "Filter loaded events" : "Filter " + view;
+      view === "overview" ? "Find a person" : view === "activity" ? "Filter loaded events" : view === "traffic" ? "Filter countries and paths" : "Filter " + view;
     const was = st.member;
     st.member = member;
     if (member) renderDrawer();
@@ -344,13 +363,13 @@
   $("tabs").addEventListener("keydown", (e) => {
     const i = VIEWS.indexOf(st.view);
     const j =
-      e.key === "ArrowRight" ? (i + 1) % 5 : e.key === "ArrowLeft" ? (i + 4) % 5 : e.key === "Home" ? 0 : e.key === "End" ? 4 : -1;
+      e.key === "ArrowRight" ? (i + 1) % VIEWS.length : e.key === "ArrowLeft" ? (i + VIEWS.length - 1) % VIEWS.length : e.key === "Home" ? 0 : e.key === "End" ? VIEWS.length - 1 : -1;
     if (j < 0) return;
     e.preventDefault();
     go("#" + VIEWS[j]);
     $("t-" + VIEWS[j]).focus();
   });
-  $("refresh").addEventListener("click", () => load());
+  $("refresh").addEventListener("click", () => load(st.view, needs[st.view], true));
   for (const g of document.querySelectorAll(".grp"))
     g.addEventListener("click", () =>
       g.setAttribute("aria-expanded", g.getAttribute("aria-expanded") === "false"),
@@ -372,7 +391,7 @@
         $("search").value = "";
         $("search").dispatchEvent(new Event("input"));
       } else if (st.member) go("#people");
-    } else if (e.key === "r" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) load();
+    } else if (e.key === "r" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) load(st.view, needs[st.view], true);
   });
   $("search").addEventListener("input", () => {
     const v = $("search").value.slice(0, 100);
@@ -443,14 +462,16 @@
   }
   // A focusable plot: hover or arrow keys move a cursor over its items; the
   // cursor shows a tooltip and reads the same text to screen readers.
-  function plot({ label, items, draw, describe, axis = "x" }) {
+  function plot({ label, items, draw, describe, axis = "x", onEnter }) {
     const live = h("p", { class: "sr", "aria-live": "polite" });
     const box = h("div", {
       class: "plot",
       tabindex: 0,
       role: "group",
       "data-fk": "plot:" + label,
-      "aria-label": label + (axis === "x" ? ". Use the left and right arrow keys to read each day." : ". Use the arrow keys to read each step."),
+      "aria-label":
+        label +
+        (axis === "x" ? ". Use the left and right arrow keys to read each day." : axis === "map" ? ". Use the arrow keys to read each country, Enter to select it." : ". Use the arrow keys to read each step."),
     });
     let cursor = -1,
       geom = null;
@@ -479,17 +500,25 @@
       if (document.activeElement !== box) (cursor = -1), geom?.highlight(-1);
       hideTip();
     });
-    box.addEventListener("focus", () => move(cursor >= 0 ? cursor : items - 1));
+    box.addEventListener("focus", () => move(cursor >= 0 ? cursor : axis === "map" ? 0 : items - 1));
     box.addEventListener("blur", () => {
       cursor = -1;
       geom?.highlight(-1);
       hideTip();
     });
     box.addEventListener("keydown", (e) => {
-      const fwd = axis === "x" ? "ArrowRight" : "ArrowDown",
-        back = axis === "x" ? "ArrowLeft" : "ArrowUp";
+      const fwd = axis === "y" ? "ArrowDown" : "ArrowRight",
+        back = axis === "y" ? "ArrowUp" : "ArrowLeft";
+      if (axis === "map" && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        return move(e.key === "ArrowDown" ? Math.min(items - 1, cursor + 1) : Math.max(0, cursor - 1));
+      }
       const j =
         e.key === fwd ? Math.min(items - 1, cursor + 1) : e.key === back ? Math.max(0, cursor - 1) : e.key === "Home" ? 0 : e.key === "End" ? items - 1 : null;
+      if ((e.key === "Enter" || e.key === " ") && onEnter && cursor >= 0) {
+        e.preventDefault();
+        return onEnter(cursor);
+      }
       if (j == null) return;
       e.preventDefault();
       move(j);
@@ -532,9 +561,11 @@
     );
 
   // Stacked daily bars, or a stacked cumulative area.
-  function stackChart({ label, days, series, mode = "bars", emptyText, unit = "" }) {
+  function stackChart({ label, days, series, mode = "bars", emptyText, unit = "", fmt = (v) => v }) {
     const nDays = days.length;
-    const totals = days.map((_, i) => series.reduce((a, x) => a + x.values[i], 0));
+    const totals = days.map((_, i) =>
+      mode === "lines" ? Math.max(0, ...series.map((x) => x.values[i])) : series.reduce((a, x) => a + x.values[i], 0),
+    );
     const H = 150,
       T = 8,
       B = 20,
@@ -552,9 +583,10 @@
         svg.setAttribute("height", H);
         for (let v = 0; v <= top; v += step) {
           svg.append(s("line", { class: v ? "grid" : "base", x1: L, x2: W - R, y1: y(v), y2: y(v) }));
-          svg.append(s("text", { class: "ax y", x: L - 6, y: y(v) + 3.5 }, v));
+          svg.append(s("text", { class: "ax y", x: L - 6, y: y(v) + 3.5 }, compact(v)));
         }
-        for (let i = nDays - 1; i >= 0; i -= 7) {
+        const every = nDays <= 10 ? (band >= 46 ? 1 : 2) : 7;
+        for (let i = nDays - 1; i >= 0; i -= every) {
           const x = Math.min(W - R - 18, Math.max(L + 18, cx(i)));
           svg.append(s("text", { class: "ax", x, y: H - 5, "text-anchor": "middle" }, day(days[i])));
         }
@@ -572,6 +604,13 @@
               );
               acc += v;
             }
+          });
+        } else if (mode === "lines") {
+          const pts = (p) => p.map(([a, b]) => a.toFixed(1) + "," + b.toFixed(1)).join(" ");
+          series.forEach((x, k) => {
+            const line = x.values.map((v, i) => [cx(i), y(v)]);
+            if (!k) svg.append(s("polygon", { class: "a" + x.key, points: pts([...line, [cx(nDays - 1), y(0)], [cx(0), y(0)]]) }));
+            svg.append(s("polyline", { class: "ln l" + x.key, points: pts(line) }));
           });
         } else {
           const base = new Array(nDays).fill(0);
@@ -597,14 +636,14 @@
         };
       },
       describe(i) {
-        const parts = series.filter((x) => x.values[i]).map((x) => x.values[i] + " " + x.name.toLowerCase());
+        const parts = series.filter((x) => x.values[i]).map((x) => fmt(x.values[i]) + " " + x.name.toLowerCase());
         return {
           lines: [
             h("b", null, day(days[i])),
-            ...series.map((x) => h("div", null, h("i", { class: "k" + x.key }), x.name + "  " + x.values[i])),
-            h("div", null, "Total  " + totals[i] + unit),
+            ...series.map((x) => h("div", null, h("i", { class: "k" + x.key }), x.name + "  " + fmt(x.values[i]))),
+            mode === "lines" ? null : h("div", null, "Total  " + totals[i] + unit),
           ],
-          text: day(days[i]) + ": " + (parts.length ? parts.join(", ") : "none") + ". Total " + totals[i] + unit + ".",
+          text: day(days[i]) + ": " + (parts.length ? parts.join(", ") : "none") + (mode === "lines" ? "." : ". Total " + totals[i] + unit + "."),
         };
       },
     });
@@ -706,6 +745,7 @@
         ["Downloaded", n(k.downloaded.value), week(k.downloaded), sr ? sparkline(sr.downloads) : null],
         ["Active 7 d", n(k.active7.value), signed(k.active7.value - k.active7.prev) + " vs prev 7 d", h("div", { class: "sub" }, n(o.active.live) + " live now")],
         ["Feedback new", n(k.feedbackNew.value), [signed(k.feedbackNew.last) + " received", h("em", null, " · " + signed(k.feedbackNew.prev) + " prev")], sr ? sparkline(sr.feedback) : null],
+        ...trafficTiles(),
       ];
       fill(
         $("kpis"),
@@ -714,7 +754,7 @@
         ),
       );
     } else if (st.errors.overview) fill($("kpis"), failure(st.errors.overview));
-    else fill($("kpis"), Array.from({ length: 6 }, () => h("div", { class: "kpi" }, h("div", { class: "sk sk-line" }), h("div", { class: "sk sk-line" }))));
+    else fill($("kpis"), Array.from({ length: 8 }, () => h("div", { class: "kpi" }, h("div", { class: "sk sk-line" }), h("div", { class: "sk sk-line" }))));
 
     // Funnel + health
     state("overview", $("funnel"), (o) => {
@@ -1420,6 +1460,445 @@
     }
   }
 
+  // ── traffic ──
+  const rel = (cur, prev) =>
+    prev == null ? "no earlier data" : !prev ? (cur ? "new" : "±0") : signed(Math.round(((cur - prev) / prev) * 100)) + "% vs prev";
+  const pts = (cur, prev) =>
+    cur == null || prev == null ? "no earlier data" : signed(Math.round((cur - prev) * 1000) / 10) + " pts vs prev";
+  function trafficTiles() {
+    const t = st.data.traffic7;
+    const tile = (label, value, delta, extra) => [label, value, delta, extra];
+    if (!t || !t.configured || t.error) {
+      const why = !t
+        ? st.errors.traffic7
+          ? "unavailable"
+          : "loading…"
+        : !t.configured
+          ? h("a", { href: "#traffic" }, "Connect Cloudflare")
+          : "Cloudflare error";
+      return [tile("Visitors 7 d", "—", why, h("div", { class: "sub" })), tile("Requests 7 d", "—", why, h("div", { class: "sub" }))];
+    }
+    return [
+      tile("Visitors 7 d", compact(t.totals.visitors), rel(t.totals.visitors, t.prev?.visitors), sparkline(t.daily.map((d) => d.visitors))),
+      tile("Requests 7 d", compact(t.totals.requests), rel(t.totals.requests, t.prev?.requests), sparkline(t.daily.map((d) => d.requests))),
+    ];
+  }
+
+  // Natural Earth projection (Šavrič et al.), in radians.
+  function project(lon, lat) {
+    const l = (lon * Math.PI) / 180,
+      p = (lat * Math.PI) / 180,
+      p2 = p * p,
+      p4 = p2 * p2;
+    return [
+      l * (0.8707 - 0.131979 * p2 + p4 * (-0.013791 + p4 * (0.003971 * p2 - 0.001529 * p4))),
+      p * (1.007226 + p2 * (0.015085 + p4 * (-0.044475 + 0.028874 * p2 - 0.005916 * p4))),
+    ];
+  }
+  let world = null;
+  async function loadWorld() {
+    if (world) return world;
+    const doc = await (await fetch("admin-world.json", { cache: "force-cache" })).json();
+    const arcs = doc.arcs.map((flat) => {
+      const out = [];
+      let x = 0,
+        y = 0;
+      for (let i = 0; i < flat.length; i += 2) {
+        x += flat[i];
+        y += flat[i + 1];
+        const [px, py] = project(x / 10, y / 10);
+        out.push([px, -py]);
+      }
+      return out;
+    });
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (const a of arcs)
+      for (const [x, y] of a) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    const k = 1000 / (maxX - minX);
+    const inline = (flat) => {
+      const out = [];
+      for (let i = 0, x = 0, y = 0; i < flat.length; i += 2) {
+        x += flat[i];
+        y += flat[i + 1];
+        const [px, py] = project(x / 10, y / 10);
+        out.push([px, -py]);
+      }
+      return out;
+    };
+    const ring = (ids) => {
+      const pts = [];
+      if (!Array.isArray(ids)) pts.push(...inline(ids.c));
+      else
+        for (const id of ids) {
+          const a = id < 0 ? [...arcs[~id]].reverse() : arcs[id];
+          pts.push(...(pts.length ? a.slice(1) : a));
+        }
+      return "M" + pts.map(([x, y]) => ((x - minX) * k).toFixed(1) + "," + ((y - minY) * k).toFixed(1)).join("L") + "Z";
+    };
+    world = {
+      width: 1000,
+      height: Math.round((maxY - minY) * k),
+      shapes: doc.countries.map(([code, name, polys]) => ({ code, name, d: polys.map((p) => p.map(ring).join("")).join("") })),
+    };
+    return world;
+  }
+
+  function renderTraffic() {
+    const body = $("tr-body");
+    chips(
+      $("tr-range"),
+      [
+        [7, "7 d"],
+        [30, "30 d"],
+      ],
+      st.tr.days,
+      (v) => {
+        if (v === st.tr.days) return;
+        st.tr.days = v;
+        delete st.data.traffic;
+        delete st.errors.traffic;
+        load("traffic", ["traffic"], true);
+      },
+    );
+    $("tr-meta").textContent = "";
+    state(
+      "traffic",
+      body,
+      (t) => {
+        if (!t.configured) return fill(body, setupCard());
+        if (t.error)
+          return fill(
+            body,
+            h(
+              "div",
+              { class: "stbox err", role: "alert" },
+              h("h3", null, h("i", { "aria-hidden": "true" }), "Cloudflare didn't return traffic"),
+              h("p", { text: t.error }),
+              h("p", null, "Check that CF_API_TOKEN has Zone · Analytics · Read on youdahedb.dev and that CF_ZONE_ID matches."),
+              h("button", { type: "button", class: "btn", onclick: () => load("traffic", ["traffic"], true) }, "Retry"),
+            ),
+          );
+        drawTraffic(body, t);
+      },
+      8,
+    );
+  }
+  function setupCard() {
+    const step = (...kids) => h("li", null, kids);
+    return h(
+      "div",
+      { class: "prop setup" },
+      h("div", { class: "ph" }, h("b", null, "Connect Cloudflare"), h("span", { class: "state" }, "not configured")),
+      h(
+        "div",
+        { class: "pb" },
+        h("p", null, "Traffic comes from Cloudflare's analytics API. Add a read-only token and the zone id, then deploy."),
+        h(
+          "ol",
+          null,
+          step("dash.cloudflare.com → My Profile → API Tokens → Create Token → Custom. Permissions: ", h("code", null, "Zone · Analytics · Read"), " (add ", h("code", null, "Account · Account Analytics · Read"), " for Worker stats), zone youdahedb.dev."),
+          step(h("code", null, "npx wrangler secret put CF_API_TOKEN")),
+          step("Copy the Zone ID from the youdahedb.dev overview page into ", h("code", null, "CF_ZONE_ID"), " in wrangler.jsonc vars (it isn't secret). Optional: ", h("code", null, "CF_ACCOUNT_ID"), " for Worker stats."),
+        ),
+      ),
+    );
+  }
+  function drawTraffic(body, t) {
+    const T = t.totals,
+      P = t.prev;
+    const range = t.days + " d";
+    const win = t.statusWindow === "24h" ? "last 24 h" : "last " + range;
+    $("tr-meta").textContent =
+      (t.source === "adaptive" ? "paths and status: last " + (t.coverageHours ?? 24) + " h" : "daily totals only") +
+      " · Cloudflare " +
+      clock(Date.parse(t.updatedAt)) +
+      ", cached 5 min";
+    const daily = t.daily;
+    const ratio = (num, den) => daily.map((d) => (d[den] ? d[num] / d[den] : 0));
+    const tiles = [
+      ["Unique visitors", compact(T.visitors), rel(T.visitors, P?.visitors), daily.map((d) => d.visitors), "Sum of daily uniques"],
+      ["Requests", compact(T.requests), rel(T.requests, P?.requests), daily.map((d) => d.requests)],
+      ["Page views", compact(T.pageViews), rel(T.pageViews, P?.pageViews), daily.map((d) => d.pageViews)],
+      ["Bandwidth", bytes(T.bytes), rel(T.bytes, P?.bytes), daily.map((d) => d.bytes)],
+      ["Cache hit", pct(T.cacheRatio), pts(T.cacheRatio, P?.cacheRatio), ratio("cached", "requests")],
+      ["Threats blocked", n(T.threats), rel(T.threats, P?.threats), daily.map((d) => d.threats)],
+      ["4xx/5xx rate", pct(T.errorRate), pts(T.errorRate, P?.errorRate), daily.map((d) => (d.requests ? (d.s4xx + d.s5xx) / d.requests : 0))],
+    ];
+    const q = st.q.traffic || "";
+    const countries = t.countries.filter((c) => matches(q, c.code, c.name));
+    const sel = t.countries.find((c) => (c.code || c.name) === st.tr.sel) || null;
+    const max = Math.max(1, ...t.countries.map((c) => c.requests));
+    const share = (v) => (T.requests ? v / T.requests : 0);
+
+    // The country list beside the map; a selection narrows it to one.
+    const listHost = h("div", { class: "clist" });
+    function drawList() {
+      const s = t.countries.find((c) => (c.code || c.name) === st.tr.sel) || null;
+      const rows = s ? [s] : countries;
+      fill(
+        listHost,
+        s
+          ? h(
+              "div",
+              { class: "kv" },
+              h("span", null, "Requests"),
+              h("b", null, n(s.requests)),
+              h("span", null, "Share"),
+              h("b", null, pct(share(s.requests))),
+              h("span", null, "Threats"),
+              h("b", null, n(s.threats)),
+              h("span", null, "Visits, last 24 h"),
+              h("b", null, s.visits24h == null ? "—" : n(s.visits24h)),
+            )
+          : null,
+        rows.length
+          ? h(
+              "ol",
+              { class: "crank", "aria-label": "Countries by requests" },
+              rows.map((c) => {
+                const key = c.code || c.name;
+                const bar = h("i");
+                bar.style.width = Math.max(1, (c.requests / max) * 100) + "%";
+                return h(
+                  "li",
+                  null,
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "crow" + (key === st.tr.sel ? " sel" : ""),
+                      "aria-pressed": String(key === st.tr.sel),
+                      "data-fk": "country:" + key,
+                      onclick: () => select(key),
+                    },
+                    h("span", { class: "cc" }, c.code || "··"),
+                    h("span", { class: "cn" }, c.name),
+                    h("span", { class: "cv" }, n(c.requests)),
+                    h("span", { class: "cp" }, pct(share(c.requests))),
+                    h("span", { class: "cb", "aria-hidden": "true" }, bar),
+                  ),
+                );
+              }),
+            )
+          : empty(t.countries.length ? "No country matches the filter." : "No requests in this range."),
+        s ? h("div", { class: "actions" }, h("button", { type: "button", class: "btn sm", onclick: () => select(null) }, "Show all countries")) : null,
+      );
+    }
+    let paintMap = () => {};
+    function select(key) {
+      st.tr.sel = key && key !== st.tr.sel ? key : null;
+      $("tr-sel").textContent = st.tr.sel ? t.countries.find((c) => (c.code || c.name) === st.tr.sel)?.name ?? "" : n(t.countries.length) + " countries";
+      keepFocus(() => {
+        drawList();
+        paintMap();
+      });
+    }
+
+    // Map: five log-scaled steps of the house blue; no data stays neutral.
+    const mapHost = h("div", { class: "maphost" }, h("div", { class: "sk sk-block" }));
+    const byCode = new Map(t.countries.filter((c) => c.code).map((c) => [c.code, c]));
+    const step = (v) => (v > 0 ? Math.max(1, Math.min(5, Math.ceil((Math.log(v + 1) / Math.log(max + 1)) * 5))) : 0);
+    const bounds = [1, 2, 3, 4, 5].map((k) => Math.max(1, Math.round(Math.exp((Math.log(max + 1) * (k - 1)) / 5))));
+    loadWorld()
+      .then((w) => {
+        const ranked = t.countries.filter((c) => c.code && w.shapes.some((s) => s.code === c.code));
+        const off = t.countries.length - ranked.length;
+        const [box, live] = plot({
+          label: "Map of requests by country, last " + range,
+          items: Math.max(1, ranked.length),
+          axis: "map",
+          onEnter: (i) => ranked[i] && select(ranked[i].code),
+          draw(svg, W, onMove) {
+            svg.setAttribute("viewBox", "0 0 " + w.width + " " + w.height);
+            svg.setAttribute("height", Math.round((W * w.height) / w.width));
+            const paths = new Map();
+            for (const shape of w.shapes) {
+              const c = byCode.get(shape.code);
+              const path = s("path", { d: shape.d, class: "cty c" + step(c?.requests || 0), "vector-effect": "non-scaling-stroke" });
+              path.addEventListener("mousemove", (e) => {
+                const i = ranked.findIndex((r) => r.code === shape.code);
+                if (i >= 0) onMove(i, e);
+                else {
+                  hover(shape.code);
+                  showTip([h("b", null, shape.name), h("div", null, "No requests in the last " + range)], e.clientX, e.clientY);
+                }
+              });
+              path.addEventListener("click", () => c && select(shape.code));
+              svg.append(path);
+              if (!paths.has(shape.code)) paths.set(shape.code, []);
+              paths.get(shape.code).push(path);
+            }
+            let hov = null;
+            function hover(code) {
+              if (code === hov) return;
+              for (const p of paths.get(hov) || []) p.classList.remove("hov-c");
+              hov = code;
+              for (const p of paths.get(code) || []) {
+                p.classList.add("hov-c");
+                p.parentNode.append(p);
+              }
+            }
+            paintMap = () => {
+              for (const [code, ps] of paths) for (const p of ps) p.classList.toggle("sel-c", code === st.tr.sel);
+              for (const p of paths.get(st.tr.sel) || []) p.parentNode.append(p);
+            };
+            paintMap();
+            return {
+              highlight: (i) => hover(i < 0 ? null : ranked[i]?.code),
+              at: (i) => {
+                const el = paths.get(ranked[i]?.code)?.[0];
+                if (!el) return { x: 0, y: 0 };
+                const b = el.getBBox(),
+                  sc = W / w.width;
+                return { x: (b.x + b.width / 2) * sc, y: (b.y + b.height / 2) * sc };
+              },
+            };
+          },
+          describe(i) {
+            const c = ranked[i];
+            if (!c) return { lines: [h("b", null, "No country data")], text: "No country data." };
+            const lines = [
+              h("b", null, c.name + "  " + c.code),
+              h("div", null, "Requests  " + n(c.requests)),
+              h("div", null, "Share  " + pct(share(c.requests))),
+            ];
+            if (c.visits24h != null) lines.push(h("div", null, "Visits 24 h  " + n(c.visits24h)));
+            if (c.threats) lines.push(h("div", null, "Threats  " + n(c.threats)));
+            return { lines, text: c.name + ": " + n(c.requests) + " requests, " + pct(share(c.requests)) + " of all." };
+          },
+        });
+        fill(
+          mapHost,
+          box,
+          live,
+          h(
+            "div",
+            { class: "mlegend", "aria-hidden": "true" },
+            h("span", null, "Requests"),
+            h("span", { class: "sw c0" }),
+            h("span", null, "0"),
+            bounds.map((b, k) => [h("span", { class: "sw c" + (k + 1) }), h("span", null, compact(b) + (k === 4 ? "+" : ""))]),
+            off ? h("span", { class: "off" }, n(off) + " not on the map (too small or unknown)") : null,
+          ),
+        );
+      })
+      .catch(() => fill(mapHost, empty("The map didn't load. The country list and table below have the same numbers.")));
+
+    const lines = [
+      { name: "Requests", key: "1", values: daily.map((d) => d.requests) },
+      { name: "Page views", key: "3", values: daily.map((d) => d.pageViews) },
+      { name: "Visitors", key: "2", values: daily.map((d) => d.visitors) },
+    ];
+    const statusTotal = Object.values(t.statusClasses || {}).reduce((a, b) => a + b, 0);
+    const statusLabel = { "2xx": "Success 2xx", "3xx": "Redirect 3xx", "4xx": "Client error 4xx", "5xx": "Server error 5xx", other: "Other" };
+    const paths = (t.topPaths || []).filter((p) => matches(q, p.path));
+    const maxPath = Math.max(1, ...paths.map((p) => p.requests));
+
+    fill(
+      body,
+      t.notes?.length ? h("div", { class: "notes", role: "note" }, t.notes.map((x) => h("p", null, h("i", { "aria-hidden": "true" }), x))) : null,
+      h(
+        "div",
+        { class: "kpis k7" },
+        tiles.map(([label, value, delta, series, title]) =>
+          h("div", { class: "kpi", title }, h("h2", null, label, h("b", null, value)), h("div", { class: "d" }, delta), sparkline(series)),
+        ),
+      ),
+      h(
+        "div",
+        { class: "mapgrid" },
+        h(
+          "section",
+          { class: "pane", "aria-labelledby": "h-map" },
+          h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-map" }, "Requests by country"), h("span", null, "last " + range + " · log scale")),
+          h("figure", { class: "fig" }, mapHost),
+          tableFallback(
+            "Requests by country",
+            ["Country", "Code", "Requests", "Share", "Threats"],
+            t.countries.map((c) => [c.name, c.code || "—", n(c.requests), pct(share(c.requests)), n(c.threats)]),
+          ),
+        ),
+        h(
+          "section",
+          { class: "pane cpane", "aria-labelledby": "h-cl" },
+          h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-cl" }, "Countries"), h("span", { id: "tr-sel" }, sel ? sel.name : n(t.countries.length) + " countries")),
+          listHost,
+        ),
+      ),
+      h(
+        "div",
+        { class: "grid2" },
+        h(
+          "section",
+          { class: "pane", "aria-labelledby": "h-day" },
+          h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-day" }, "Per day"), h("span", null, range + " · UTC")),
+          h(
+            "figure",
+            { class: "fig" },
+            stackChart({ label: "Requests, page views and visitors per day, last " + range, days: daily.map((d) => d.date), series: lines, mode: "lines", emptyText: "No traffic in this range", fmt: n }),
+            tableFallback("Traffic per day", ["Day (UTC)", "Requests", "Page views", "Visitors"], [...daily].reverse().map((d) => [day(d.date), n(d.requests), n(d.pageViews), n(d.visitors)])),
+          ),
+        ),
+        h(
+          "section",
+          { class: "pane", "aria-labelledby": "h-st" },
+          h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-st" }, "Status"), h("span", null, win)),
+          statusTotal
+            ? h(
+                "div",
+                { class: "kv" },
+                ["2xx", "3xx", "4xx", "5xx", "other"]
+                  .filter((k) => t.statusClasses[k] || k !== "other")
+                  .map((k) => [
+                    h("span", null, statusLabel[k]),
+                    h("b", { class: k === "5xx" && t.statusClasses[k] ? "warn" : null }, n(t.statusClasses[k] || 0) + " · " + pct((t.statusClasses[k] || 0) / statusTotal)),
+                    meter((t.statusClasses[k] || 0) / statusTotal),
+                  ]),
+              )
+            : empty("No requests in this window."),
+          h("div", { class: "section-h" }, "Top paths · last " + (t.coverageHours ?? 24) + " h"),
+          t.topPaths == null
+            ? empty("Top paths need Cloudflare's detailed (adaptive) analytics, which this zone didn't return.")
+            : paths.length
+              ? h(
+                  "div",
+                  { class: "kv paths" },
+                  paths.map((p) => [h("span", { class: "mono" }, p.path), h("b", null, n(p.requests)), meter(p.requests / maxPath)]),
+                )
+              : empty(q ? "No path matches the filter." : "No requests in the last 24 h."),
+        ),
+      ),
+      t.workers
+        ? h(
+            "section",
+            { class: "pane wk", "aria-labelledby": "h-wk" },
+            h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-wk" }, "Worker · youdahedb"), h("span", null, "last " + range)),
+            h(
+              "div",
+              { class: "kv kv4" },
+              h("span", null, "Invocations"),
+              h("b", null, n(t.workers.requests)),
+              h("span", null, "Errors"),
+              h("b", { class: t.workers.errors ? "warn" : null }, n(t.workers.errors) + " · " + pct(t.workers.errorRate)),
+              h("span", null, "Subrequests"),
+              h("b", null, n(t.workers.subrequests)),
+              h("span", null, "CPU p50 · p99 (worst day)"),
+              h("b", null, (t.workers.cpuP50 ?? 0).toFixed(1) + " ms · " + t.workers.cpuP99.toFixed(1) + " ms"),
+            ),
+          )
+        : null,
+    );
+    drawList();
+  }
+
   // ── sidebar ──
   function renderSide() {
     const o = st.data.overview;
@@ -1431,6 +1910,7 @@
       waitlist: o ? n(o.funnel[0].count) : "",
       feedback: o ? (o.feedback.new ? o.feedback.new + " new" : n(o.feedback.total)) : "",
       activity: o ? n(o.active.d1) + " today" : "",
+      traffic: st.data.traffic7?.configured === false ? "setup" : st.data.traffic7?.totals ? compact(st.data.traffic7.totals.requests) + " 7 d" : "",
     };
     fill(
       $("tree-views"),
@@ -1468,7 +1948,7 @@
 
   function render(view) {
     if (view !== st.view) return;
-    ({ overview: renderOverview, people: renderPeople, waitlist: renderWaitlist, feedback: renderFeedback, activity: renderActivity })[view]();
+    ({ overview: renderOverview, people: renderPeople, waitlist: renderWaitlist, feedback: renderFeedback, activity: renderActivity, traffic: renderTraffic })[view]();
   }
 
   // ── boot ──
