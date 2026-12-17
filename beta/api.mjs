@@ -1,4 +1,5 @@
 import { roles, sources } from "../web/beta-options.mjs";
+import { hashCode } from "./codes.mjs";
 
 const encoder = new TextEncoder();
 const token = () => crypto.randomUUID().replaceAll("-", "");
@@ -56,6 +57,9 @@ const invalid = () =>
     "That code is invalid or expired. Check your latest code or request a new one.",
   );
 const login = () => error(401, "Please sign in again.");
+const kinds = ["bug", "idea", "praise", "other"];
+const validEmail = (email) =>
+  email.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
 
 // Preview supplies an isolated mail sink and mock membership. The deployed
 // Worker never imports the development server or enables the test inbox.
@@ -149,10 +153,81 @@ export async function beta(request, services) {
     if (id) await db.run("DELETE FROM beta_sessions WHERE id=?", id);
     return reply({ step: "signin" }, "", 0);
   }
+  // One counter per key and window; true once `cap` is passed.
+  async function limited(key, cap, duration) {
+    await db.run("DELETE FROM beta_limits WHERE expires<=?", now);
+    const hit = await db.get(
+      "INSERT INTO beta_limits VALUES (?,1,?) ON CONFLICT(id) DO UPDATE SET requests=requests+1 RETURNING requests",
+      await digest(key + duration),
+      now + duration,
+    );
+    return hit.requests > cap;
+  }
+  const busy = () =>
+    error(429, "Too many requests. Please wait and try again.");
+  if (path === "code") {
+    if (await limited("code-ip:" + services.ip, 20, 600)) return busy();
+    const hash = await hashCode(body.code);
+    const grant = hash
+      ? await db.get(
+          "SELECT member, email FROM beta_codes WHERE hash=? AND revoked=0",
+          hash,
+        )
+      : null;
+    // Wrong, revoked and malformed codes all get the same answer.
+    if (!grant) return error(400, "That access code isn't valid.");
+    const session = token(),
+      key = await digest(session);
+    await db.run("DELETE FROM beta_sessions WHERE expires<=?", now);
+    if (id) await db.run("DELETE FROM beta_sessions WHERE id=?", id);
+    const made = await db.get(
+      `INSERT INTO beta_sessions(id,email,member,proof,stage,sent,expires)
+     VALUES(?,?,?,NULL,CASE WHEN EXISTS(SELECT 1 FROM beta_profiles WHERE member=?) THEN 'ready' ELSE 'project' END,?,?)
+     RETURNING stage`,
+      key,
+      grant.email,
+      grant.member,
+      grant.member,
+      now,
+      now + 86400,
+    );
+    return reply({ step: made.stage }, session);
+  }
+  if (path === "feedback") {
+    if (await limited("fb-ip:" + services.ip, 10, 600)) return busy();
+    const { kind, message, page } = body;
+    let email =
+      typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (
+      !kinds.includes(kind) ||
+      typeof message !== "string" ||
+      !message.trim() ||
+      message.length > 2000 ||
+      (email && !validEmail(email)) ||
+      (page !== undefined && (typeof page !== "string" || page.length > 200))
+    )
+      return error(
+        400,
+        "Pick a kind and write a message of up to 2000 characters.",
+      );
+    // Only a signed-in (verified) session vouches for its email.
+    if (!email && (row?.stage === "project" || row?.stage === "ready"))
+      email = row.email;
+    await db.run(
+      "INSERT INTO beta_feedback(id,created,email,kind,message,page) VALUES(?,?,?,?,?,?)",
+      token(),
+      now,
+      email || null,
+      kind,
+      message.trim(),
+      page || null,
+    );
+    return Response.json({ ok: true }, { headers });
+  }
   if (path === "start") {
     const email =
       typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-    if (email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
+    if (!validEmail(email))
       return error(400, "Enter a valid email address.");
     if (preview && email !== preview.email)
       return error(
@@ -160,21 +235,13 @@ export async function beta(request, services) {
         "Use " + preview.email + " in this preview. No real email is sent.",
       );
     await db.run("DELETE FROM beta_sessions WHERE expires<=?", now);
-    await db.run("DELETE FROM beta_limits WHERE expires<=?", now);
     if (!preview) {
       for (const [key, cap, duration] of [
         ["ip:" + services.ip, 20, 600],
         ["email:" + email, 1, 60],
         ["hour:" + email, 5, 3600],
-      ]) {
-        const hit = await db.get(
-          "INSERT INTO beta_limits VALUES (?,1,?) ON CONFLICT(id) DO UPDATE SET requests=requests+1 RETURNING requests",
-          await digest(key + duration),
-          now + duration,
-        );
-        if (hit.requests > cap)
-          return error(429, "Too many requests. Please wait and try again.");
-      }
+      ])
+        if (await limited(key, cap, duration)) return busy();
     }
     const session = token(),
       key = await digest(session),

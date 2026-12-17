@@ -76,3 +76,5 @@
 .open-dialog .cmd button{font:12px var(--mono);color:var(--t1);border:1px solid var(--line);background:none;padding:4px 10px;cursor:pointer}
 .open-dialog .btn.primary{width:100%;justify-content:center;margin-top:20px}
 .beta-flow .help button.link{font:inherit;background:none;border:0;border-bottom:1px solid var(--t4);cursor:pointer}
+.beta-flow label.spaced{margin-top:20px}
+.beta-flow label .optional{text-transform:none;letter-spacing:0;color:var(--t3)}

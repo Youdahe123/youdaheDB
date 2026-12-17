@@ -14,6 +14,12 @@ SQLite store is in memory and resets when the process exits. Each fresh
 preview login gets a new identity so the questions can be reviewed again.
 This server must stay loopback-only. It never loads Supabase or Resend keys.
 
+The preview also accepts one permanent access code, `YDB-TEST-TEST-TEST-TEST`.
+Use "I have an access code" on the sign-in page, or open
+http://127.0.0.1:4173/download.html?code=YDB-TEST-TEST-TEST-TEST to sign in
+directly. Its identity is fixed, so after the first survey it goes straight to
+the download.
+
 ## Hosted mode
 
 The static site alone cannot authorize downloads. Production uses the root wrangler.jsonc. Use the example in this directory for staging with separate bindings. Only use the hosted handler in worker.mjs for a
@@ -35,3 +41,19 @@ shared environment. It contains no development mail sink.
 - Validate with a dedicated test address before switching site traffic. Test
   sign-in, an uninvited address, expiration, sign-out and direct installer
   access. The gated page does not trust the old sandbox localStorage flag.
+
+## Access codes
+
+A permanent code looks like `YDB-XXXX-XXXX-XXXX-XXXX` (16 Crockford base32
+characters, 80 bits). It never expires. D1 stores only `hashCode(code)` from
+codes.mjs in `beta_codes`, with the member and email it signs in as. Revoke one
+with `UPDATE beta_codes SET revoked=1 WHERE email=...`. Email links can point to
+`/download.html?code=...` to sign in with one click.
+
+## Reading feedback
+
+The form at /feedback.html writes to `beta_feedback`. Read the newest first:
+
+```sh
+npx wrangler d1 execute BETA_DB --remote --command "select datetime(created,'unixepoch') at, kind, email, page, message from beta_feedback order by created desc limit 50"
+```

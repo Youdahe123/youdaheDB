@@ -53,3 +53,41 @@ send.onsubmit = async e => {
     status.textContent = e.message;
   } finally {submit.disabled=false;}
 };
+
+// Permanent access codes: one input, no email round trip. A ?code= link
+// (from the invite email) fills it in and submits once, then leaves the URL.
+const codeForm = el('code-form'), codeInput = el('access-code'), codeErr = el('code-err');
+const toggle = el('use-code');
+function showCode(open) {
+  codeForm.hidden = !open;
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.textContent = open ? 'Use a passcode instead' : 'I have an access code';
+  form.hidden = open;
+}
+toggle.onclick = () => {
+  showCode(codeForm.hidden);
+  (codeForm.hidden ? code : codeInput).focus();
+};
+codeForm.onsubmit = async e => {
+  e.preventDefault();
+  const submit = codeForm.querySelector('button');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  codeErr.className = 'gerr gok';
+  codeErr.textContent = 'Checking access code…';
+  try {
+    onward(await api('code',{code:codeInput.value.trim()}));
+  } catch (e) {
+    codeErr.className = 'gerr';
+    codeErr.textContent = e.message;
+    codeInput.select();
+  } finally {submit.disabled = false;}
+};
+const params = new URLSearchParams(location.search);
+if (params.has('code')) {
+  codeInput.value = params.get('code');
+  params.delete('code');
+  history.replaceState(null, '', location.pathname + (params.size ? '?' + params : '') + location.hash);
+  showCode(true);
+  session.then(() => codeForm.requestSubmit());
+}

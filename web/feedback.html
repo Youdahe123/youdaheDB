@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send feedback — youdaheDB</title>
+<link rel="stylesheet" href="app.css?v=20261205">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="beta.css">
+<script src="feedback.js"></script>
+</head>
+<body>
+
+<header class="topnav"><div class="in">
+  <a href="home.html" class="logo" aria-label="youdaheDB home"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
+  <nav>
+    <a href="home.html">Overview</a>
+    <a href="access.html?next=console.html">Get started</a>
+    <a href="docs.html">Docs</a>
+    <a href="agent.html">Agents</a>
+    <a href="media.html">Blog</a>
+    <a href="access.html?next=console.html">Console</a>
+    <a href="access.html?next=console.html" data-download>Download</a>
+  </nav>
+  <div class="right">
+    <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
+    <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
+    <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
+    <a class="btn primary" href="/console.html">Open sandbox</a>
+  </div>
+</div></header>
+
+<main class="wrap">
+  <div class="beta-flow">
+    <section aria-label="Send feedback">
+      <div class="meta"><span>Private beta</span><span>Feedback</span></div>
+      <div id="screen" aria-live="polite">
+        <div class="beta-intro"><h1 tabindex="-1">Send feedback</h1><p>Found a bug, want a feature, or just like it? Tell us. Every message is read.</p></div>
+        <div class="fields">
+          <form id="feedback" novalidate>
+            <fieldset><legend>What kind?</legend>
+              <div class="options">
+                <label><input type="radio" name="kind" value="bug" required><span>Bug</span></label>
+                <label><input type="radio" name="kind" value="idea"><span>Idea</span></label>
+                <label><input type="radio" name="kind" value="praise"><span>Praise</span></label>
+                <label><input type="radio" name="kind" value="other"><span>Other</span></label>
+              </div>
+            </fieldset>
+            <label for="message">Your message</label>
+            <textarea id="message" name="message" rows="6" maxlength="2000" required placeholder="What happened, or what would help?"></textarea>
+            <label for="email" class="spaced">Email <span class="optional">(optional, if you'd like a reply)</span></label>
+            <input id="email" name="email" type="email" maxlength="254" autocomplete="email" placeholder="you@example.com">
+            <button class="btn primary" type="submit">Send <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button>
+          </form>
+        </div>
+      </div>
+      <p role="alert" id="error" hidden></p>
+    </section>
+    <div class="note"><span>Or write to us</span><a href="mailto:hello@youdahedb.dev">hello@youdahedb.dev ↗</a></div>
+  </div>
+</main>
+<script src="site.js?v=beta1"></script>
+</body>
+</html>
