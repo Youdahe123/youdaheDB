@@ -159,12 +159,23 @@ function ready() {
     2,
     "Welcome to the private beta.",
     "You’re one of the first people testing youdaheDB. Try a project on your Mac and let us know how it goes.",
-    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.4 · macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build isn’t notarized, so macOS blocks the first open. <button type="button" class="link" id="open-steps">How to open it</button>. Keep a backup of your data.</p><div class="actions"><a href="/console.html">Open sandbox ↗</a><a class="link" href="/feedback.html?from=download">Send feedback ↗</a>' +
+    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span id="build">macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build isn’t notarized, so macOS blocks the first open. <button type="button" class="link" id="open-steps">How to open it</button>. Keep a backup of your data.</p><div class="actions"><a href="/console.html">Open sandbox ↗</a><a class="link" href="/feedback.html?from=download">Send feedback ↗</a>' +
       action("exit", "Sign out") +
       "</div>",
   );
   $("exit").onclick = reset;
   $("open-steps").onclick = openSteps;
+  // The live beta build is a server setting; show its version and size.
+  let release = null;
+  fetch("/api/beta/release")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((r) => {
+      if (!r || !/^[\w.-]{1,40}$/.test(r.version)) return;
+      release = r;
+      const mb = r.size ? " · " + (r.size / 1e6).toFixed(1) + " MB" : "";
+      if ($("build")) $("build").textContent = "v" + r.version + " · macOS only · Apple silicon" + mb;
+    })
+    .catch(() => {});
   $("download").onclick = async (e) => {
     e.preventDefault();
     const link = e.currentTarget;
@@ -184,7 +195,10 @@ function ready() {
         );
       const a = document.createElement("a");
       a.href = URL.createObjectURL(await response.blob());
-      a.download = "youdaheDB-0.1.4-arm64.dmg";
+      // The server names the file after the live version.
+      a.download =
+        response.headers.get("content-disposition")?.match(/filename="([\w.-]+)"/)?.[1] ||
+        "youdaheDB-" + (release?.version || "beta") + "-arm64.dmg";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
       openSteps();

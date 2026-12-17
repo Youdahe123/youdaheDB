@@ -57,3 +57,100 @@ The form at /feedback.html writes to `beta_feedback`. Read the newest first:
 ```sh
 npx wrangler d1 execute BETA_DB --remote --command "select datetime(created,'unixepoch') at, kind, email, page, message from beta_feedback order by created desc limit 50"
 ```
+
+## Admin dashboard
+
+`/admin.html` (not linked from anywhere) shows the funnel, people, waitlist,
+feedback and a live activity feed. Its API is `/api/admin/*` in admin.mjs.
+
+- Auth: the Worker secret `ADMIN_TOKEN` (24+ characters). Without it every
+  admin route answers 503. Logging in sets an 8-hour `__Host-ydb_admin` cookie
+  (HttpOnly, Secure, SameSite=Strict); D1 keeps only its SHA-256, plus a
+  fingerprint of the token, so rotating the secret ends every session. Five
+  login attempts per IP per 10 minutes.
+- History: `beta_events` records sign-ins, rejected codes (a reason and a
+  keyed 10-hex IP tag, never the code), email starts and verifications,
+  surveys, downloads, feedback, sign-outs and every admin action. A failed
+  log write never fails the request.
+- Not measurable here: email delivery and opens (they need Resend's API),
+  installs and use of the app after download, and sign-ins made before this
+  table existed, unless the session was still live when the migration ran.
+
+Production, once:
+
+```sh
+openssl rand -hex 32                     # the token; keep it in a password manager
+npx wrangler secret put ADMIN_TOKEN      # paste it
+npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0003_events_admin.sql
+npx wrangler deploy
+```
+
+Preview with fake data: `ADMIN_DEMO=1 node beta/dev.mjs`, then open
+http://127.0.0.1:4173/admin.html and use the token `admin-dev`. The demo
+gives the preview code `YDB-TEST-TEST-TEST-TEST` to riley.park, so signing in
+with it shows up live.
+
+### Traffic (Cloudflare analytics)
+
+The Traffic tab reads the Cloudflare GraphQL Analytics API from the Worker
+(traffic.mjs): daily zone totals and countries (`httpRequests1dGroups`), the
+last 24 h by path, status and country (`httpRequestsAdaptiveGroups`), and
+Worker invocations (`workersInvocationsAdaptive`). Each answer is cached in
+memory for 5 minutes; the token never reaches the browser. Until it's set up
+the tab shows these steps.
+
+Connect Cloudflare:
+
+1. dash.cloudflare.com → My Profile → API Tokens → Create Token → Custom.
+   Permissions: Zone · Analytics · Read (add Account · Account Analytics · Read
+   for Worker stats). Zone resources: youdahedb.dev.
+2. `npx wrangler secret put CF_API_TOKEN`
+3. Copy the Zone ID from the youdahedb.dev overview page into `CF_ZONE_ID` in
+   wrangler.jsonc `vars` (it isn't secret). Optionally add `CF_ACCOUNT_ID`
+   (same page) for Worker stats. Deploy.
+
+Limits: "unique visitors" is the sum of Cloudflare's daily uniques, not
+distinct people across days. Per-country visitors exist only as 24 h visits
+from the adaptive dataset. On the free plan that dataset can cover less than
+24 h or be refused; the tab then labels the window or falls back to daily
+totals (no top paths). The map is web/admin-world.json, built once by
+beta/tools/world.mjs from world-atlas (Natural Earth 1:110m, public domain).
+
+### Releasing to beta
+
+New versions still start as a tag: push `vX.Y.Z` and the Release workflow
+builds and publishes the GitHub release with its assets and SHA256SUMS. That
+doesn't change what beta users get. The admin then promotes a release:
+
+- The Release card (top of the admin overview) lists the GitHub releases of
+  Youdahe123/youdaheDB with their notes. Pick one and press Release (or Roll
+  back for an older one).
+- The Worker downloads `youdahedb-app-<ver>-aarch64-apple-darwin.dmg` and
+  SHA256SUMS from the release, refuses a missing asset, a size over 25 MiB or
+  a checksum mismatch, stores the file in KV MAC_BUILDS as
+  `youdaheDB-<ver>-arm64.dmg` (skipped when that exact sha is already
+  stored), and only then switches `beta_settings.current_version` and
+  `beta_releases` in one D1 batch. An `admin_release` event records from → to.
+- Pre-releases need "Allow pre-release". Rolling back is the same action.
+- `/api/beta/installer` serves the current version's KV key and filename;
+  `/api/beta/release` (public, cached 60 s) gives the download page its label.
+  Until migration 0004 runs, both fall back to the 0.1.4 build.
+- GitHub is read anonymously (60 requests an hour, cached 5 minutes). Set
+  `npx wrangler secret put GITHUB_TOKEN` (a fine-grained, read-only token) if
+  that ever runs short.
+
+Production order for the whole admin:
+
+```sh
+npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0003_events_admin.sql
+npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0004_releases.sql
+npx wrangler secret put ADMIN_TOKEN       # openssl rand -hex 32
+npx wrangler secret put CF_API_TOKEN      # optional, for Traffic; CF_ZONE_ID in vars
+npx wrangler secret put GITHUB_TOKEN      # optional
+npx wrangler deploy
+```
+
+0004 seeds v0.1.4 with the GitHub dmg's sha and trusts that the KV object
+`youdaheDB-0.1.4-arm64.dmg` is that file; re-releasing v0.1.4 then skips the
+upload. If the KV object is a different build, delete that key first and
+release v0.1.4 from the admin so the verified GitHub file replaces it.

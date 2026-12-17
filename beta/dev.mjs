@@ -4,26 +4,71 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { beta } from "./api.mjs";
+import { admin } from "./admin.mjs";
 import { hashCode } from "./codes.mjs";
+import { seedDemo, fakeCloudflare, fakeReleases } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
 conn.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
-// One permanent access code for the preview. Its member is fixed, so the
-// survey is asked once per process, then skipped like a returning user.
-conn
-  .prepare("INSERT INTO beta_codes(hash,member,email,created) VALUES(?,?,?,?)")
-  .run(await hashCode("YDB-TEST-TEST-TEST-TEST"), "preview-code", "beta@example.com", 0);
+// ADMIN_DEMO=1 fills the store with a fake cohort and waitlist. Otherwise the
+// preview has one permanent access code. Its member is fixed, so the survey
+// is asked once per process, then skipped like a returning user.
+const demo = process.env.ADMIN_DEMO === "1" ? await seedDemo(conn) : null;
+if (!demo)
+  conn
+    .prepare("INSERT INTO beta_codes(hash,member,email,created) VALUES(?,?,?,?)")
+    .run(await hashCode("YDB-TEST-TEST-TEST-TEST"), "preview-code", "beta@example.com", 0);
+// GitHub releases and the installer store are always offline fakes here.
+const releases = await fakeReleases();
+if (demo) await releases.seedCurrent(conn);
 const port = Number(process.env.PORT || 4173);
-const services = {
-  db: {
-    get: (sql, ...params) => conn.prepare(sql).get(...params),
-    run: (sql, ...params) => conn.prepare(sql).run(...params),
+const db = {
+  get: (sql, ...params) => conn.prepare(sql).get(...params),
+  run: (sql, ...params) => conn.prepare(sql).run(...params),
+  all: (sql, ...params) => conn.prepare(sql).all(...params),
+  batch(list) {
+    conn.exec("BEGIN");
+    try {
+      for (const [sql, ...params] of list) conn.prepare(sql).run(...params);
+      conn.exec("COMMIT");
+    } catch (e) {
+      conn.exec("ROLLBACK");
+      throw e;
+    }
   },
+};
+const adminServices = {
+  db,
+  preview: true,
+  token: "admin-dev",
+  ip: "loopback",
+  cutoff: demo?.cutoff ?? Date.now(),
+  waitlist: async () => demo?.waitlist ?? [],
+  // DEMO only. Without it the Traffic tab shows its setup card.
+  cfAnalytics: demo ? fakeCloudflare() : null,
+  github: releases.github,
+  kv: releases.kv,
+};
+// The production response headers for static files, from web/_headers.
+const rules = new Map();
+{
+  let at = null;
+  for (const line of readFileSync(new URL("../web/_headers", import.meta.url), "utf8").split("\n")) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    if (!/^\s/.test(line)) rules.set((at = line.trim()), {});
+    else if (at) {
+      const i = line.indexOf(":");
+      rules.get(at)[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+  }
+}
+const services = {
+  db,
   preview: { email: "beta@example.com", code: "624815" },
   secret: crypto.randomUUID(),
   ip: "loopback",
   member: async () => crypto.randomUUID(),
-  installer: async () =>
-    process.env.BETA_DMG ? readFileSync(process.env.BETA_DMG) : null,
+  installer: async (key) =>
+    process.env.BETA_DMG ? readFileSync(process.env.BETA_DMG) : releases.kv.store.get(key) ?? null,
 };
 const types = {
   ".html": "text/html",
@@ -33,6 +78,7 @@ const types = {
   ".woff2": "font/woff2",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".json": "application/json",
 };
 createServer(async (req, res) => {
   try {
@@ -43,7 +89,12 @@ createServer(async (req, res) => {
       return;
     }
     const url = new URL("http://" + req.headers.host + req.url);
-    if (url.pathname.startsWith("/api/beta/")) {
+    const api = url.pathname.startsWith("/api/admin/")
+      ? admin
+      : url.pathname.startsWith("/api/beta/")
+        ? beta
+        : null;
+    if (api) {
       let body = "";
       for await (const part of req) {
         body += part;
@@ -57,9 +108,14 @@ createServer(async (req, res) => {
         headers: req.headers,
         body: body || undefined,
       });
-      const result = await beta(request, services);
+      const result = await api(
+        request,
+        api === admin ? adminServices : services,
+      );
       res.writeHead(result.status, Object.fromEntries(result.headers));
-      res.end(Buffer.from(await result.arrayBuffer()));
+      // Stream, so publish progress lines arrive as they happen.
+      if (result.body) for await (const chunk of result.body) res.write(chunk);
+      res.end();
       return;
     }
     if (url.pathname === "/download") {
@@ -80,12 +136,17 @@ createServer(async (req, res) => {
       "Cache-Control": "no-store",
       "Content-Security-Policy":
         "default-src 'self'; connect-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      ...rules.get(page),
     });
     res.end(file);
   } catch (e) {
     if (e.code !== "ENOENT") console.error(e.message);
     res.writeHead(e.code === "ENOENT" ? 404 : 500).end();
   }
-}).listen(port, "127.0.0.1", () =>
-  console.log("http://127.0.0.1:" + port + "/download"),
-);
+}).listen(port, "127.0.0.1", () => {
+  console.log("beta:  http://127.0.0.1:" + port + "/download");
+  console.log(
+    "admin: http://127.0.0.1:" + port + "/admin.html  (token admin-dev" +
+      (demo ? ", DEMO data" : "") + ")",
+  );
+});

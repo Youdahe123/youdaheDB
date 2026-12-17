@@ -8,7 +8,8 @@
     "html_handling": "none",
     "not_found_handling": "404-page",
     "run_worker_first": [
-      "/api/beta/*"
+      "/api/beta/*",
+      "/api/admin/*"
     ]
   },
   "d1_databases": [
@@ -20,7 +21,8 @@
   ],
   "vars": {
     "SUPABASE_URL": "https://bhsshtrjkemrdxfwimyr.supabase.co",
-    "BETA_CUTOFF": "2026-12-14T19:23:59Z"
+    "BETA_CUTOFF": "2026-12-14T19:23:59Z",
+    "CF_ZONE_ID": "ec087cf5bcd5990b5d66e9256d35c21f"
   },
   "kv_namespaces": [
     {

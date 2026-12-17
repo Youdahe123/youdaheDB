@@ -76,7 +76,17 @@ codeForm.onsubmit = async e => {
   codeErr.className = 'gerr gok';
   codeErr.textContent = 'Checking access code…';
   try {
-    onward(await api('code',{code:codeInput.value.trim()}));
+    const value = codeInput.value.trim();
+    // Anything that isn't shaped like a YDB code is tried as the admin secret.
+    // A wrong one gets the same answer as a wrong code.
+    if (!/^(YDB)?[0-9A-Z]{16}$/i.test(value.replace(/[\s-]+/g, ''))) {
+      const r = await fetch('/api/admin/login', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token:value})
+      });
+      if (r.ok) return location.replace('/admin.html');
+      throw new Error(r.status === 429 ? 'Too many attempts. Wait 10 minutes and try again.' : 'That access code isn\'t valid.');
+    }
+    onward(await api('code',{code:value}));
   } catch (e) {
     codeErr.className = 'gerr';
     codeErr.textContent = e.message;
