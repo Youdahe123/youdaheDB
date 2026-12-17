@@ -8,7 +8,8 @@
     "html_handling": "none",
     "not_found_handling": "404-page",
     "run_worker_first": [
-      "/api/beta/*"
+      "/api/beta/*",
+      "/api/admin/*"
     ]
   },
   "d1_databases": [
