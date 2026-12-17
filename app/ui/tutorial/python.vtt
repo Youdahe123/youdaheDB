@@ -1,0 +1,26 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:02.425
+Open a file in your project. Here it's hello.py.
+
+2
+00:00:02.425 --> 00:00:07.683
+Connect with Client.desktop and the port shown in youdaheDB's Status.
+
+3
+00:00:07.683 --> 00:00:15.142
+Save a document called hello in a collection called tutorial, then read it back.
+
+4
+00:00:16.130 --> 00:00:23.332
+Install the Python SDK from the file you downloaded.
+
+5
+00:00:23.734 --> 00:00:25.845
+Run it with python hello.py.
+
+6
+00:00:25.845 --> 00:00:29.145
+It printed the document: your code is talking to youdaheDB. The Tutorial tab's light turns green.
+
