@@ -512,7 +512,13 @@ impl Engine {
                         };
                         fields.retain(|(k, _)| k != "id");
                         let pk = if numeric {
-                            Value::Number(Number::parse(&key).ok_or("non-numeric primary key")?)
+                            // a document written through the document API
+                            // with a non-numeric id isn't a row of this
+                            // table: skip it rather than fail every SELECT
+                            let Some(n) = Number::parse(&key) else {
+                                continue;
+                            };
+                            Value::Number(n)
                         } else {
                             Value::String(key)
                         };
