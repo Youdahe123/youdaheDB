@@ -216,7 +216,7 @@ impl Wal {
             record::read_one
         };
         let (records, torn_at) =
-            record::read_log_with(&mut file, file_path, salt, HEADER_LEN, len, unit)?;
+            record::read_log_with(&**env, &mut file, file_path, salt, HEADER_LEN, len, unit)?;
         if let (Some(pos), false) = (torn_at, newest) {
             return Err(Corruption::error(file_path, pos, Damage::Truncated));
         }

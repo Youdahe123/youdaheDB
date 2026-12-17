@@ -18,6 +18,7 @@ use youdaheDB::env::{
     std_env, Env, EnvFile, EnvListener, EnvLock, EnvRef, EnvStream, EnvThread, MemEnv, ThreadBody,
 };
 use youdaheDB::json::{self, Limits, Value};
+use youdaheDB::log::Logger;
 use youdaheDB::server::{Server, ServerConfig};
 use youdaheDB::wire::{self, ErrorCode, Request, Response, MAX_RESPONSE_FRAME};
 use youdaheDB::{Engine, WriteBatch};
@@ -257,6 +258,10 @@ impl Env for DEnv {
     }
     fn now(&self) -> Duration {
         self.0.mem.now()
+    }
+
+    fn logger(&self) -> &Logger {
+        self.0.mem.logger()
     }
     fn next_u64(&self) -> u64 {
         self.0.mem.next_u64()

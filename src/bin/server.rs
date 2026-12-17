@@ -26,7 +26,8 @@ use youdaheDB::Engine;
 const USAGE: &str =
     "usage: youdahedb-server [--version] [--config FILE] [--print-config] [--dir PATH] \
 [--listen IP:PORT] [--max-connections N] [--memory-budget SIZE] [--memtable-size SIZE] \
-[--compaction-rate SIZE|unlimited] [--allow-plaintext-remote] [--users-file PATH]
+[--compaction-rate SIZE|unlimited] [--allow-plaintext-remote] [--users-file PATH] \
+[--log-level LEVEL]
        youdahedb-server --users-file PATH --add-user NAME [--iterations N]   (password on stdin)
        youdahedb-server --users-file PATH --remove-user NAME";
 
@@ -39,6 +40,7 @@ const FLAGS: &[(&str, &str)] = &[
     ("--memtable-size", "storage.memtable_size"),
     ("--compaction-rate", "compaction.rate_limit_per_sec"),
     ("--users-file", "server.users_file"),
+    ("--log-level", "log.level"),
 ];
 
 enum UserAction {

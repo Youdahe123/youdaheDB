@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::env::{EnvRef, EnvThread};
+use crate::log::{log_error, panic_message};
 use crate::lsm::{unlink_inputs, Compaction, LsmTree, Options, Stats, COMPACTION_JOBS_PER_RUN};
 use crate::rate::{Bucket, Rate};
 
@@ -35,6 +36,9 @@ pub struct Engine {
     // every document stripe doesn't stall graph writes. Leaves, taken
     // before any engine lock and never together with document stripes.
     graph: Arc<crate::graph::Locks>,
+    // the tree's environment, held here too so background threads can log
+    // without taking `inner`, which a panic may have poisoned (#47)
+    env: EnvRef,
     // Shared by every clone; the last one dropped stops and joins the
     // threads. They hold `inner`, `flush_lock`, `bg` and `comp`, never this.
     // `None` in the detached handle the index jobs thread (#128) holds.
@@ -243,6 +247,7 @@ impl Bg {
 // compaction first (its job stops at the next entry, and its exit wakes a
 // flush thread waiting on the L0 stop), then the flush thread.
 struct Flusher {
+    env: EnvRef,
     bg: Arc<Bg>,
     comp: Arc<Compactor>,
     docs: Arc<crate::docs::Locks>,
@@ -254,12 +259,13 @@ struct Flusher {
     compactor: Mutex<Option<Box<dyn EnvThread>>>,
 }
 
-fn stop_worker(bg: &Bg, thread: Option<Box<dyn EnvThread>>, name: &str) {
+fn stop_worker(env: &EnvRef, bg: &Bg, thread: Option<Box<dyn EnvThread>>, name: &str) {
     bg.state().shutdown = true;
     bg.wake.notify_all();
     if let Some(thread) = thread {
-        if thread.join().is_err() {
-            eprintln!("the background {name} thread panicked");
+        if let Err(panic) = thread.join() {
+            let msg = panic_message(&*panic);
+            log_error!(env, "the background {name} thread panicked: {msg}");
         }
     }
 }
@@ -272,13 +278,14 @@ impl Drop for Flusher {
         };
         if let Some(jobs) = take(&mut self.jobs) {
             self.docs.stop_jobs();
-            if jobs.join().is_err() {
-                eprintln!("the background index thread panicked");
+            if let Err(panic) = jobs.join() {
+                let msg = panic_message(&*panic);
+                log_error!(self.env, "the background index thread panicked: {msg}");
             }
         }
         let (compactor, thread) = (take(&mut self.compactor), take(&mut self.thread));
-        stop_worker(&self.comp.bg, compactor, "compaction");
-        stop_worker(&self.bg, thread, "flush");
+        stop_worker(&self.env, &self.comp.bg, compactor, "compaction");
+        stop_worker(&self.env, &self.bg, thread, "flush");
     }
 }
 
@@ -298,6 +305,7 @@ impl Drop for Exiting<'_> {
 
 // What a flush needs, borrowed from an Engine or held by the flush thread.
 struct Parts<'a> {
+    env: &'a EnvRef,
     inner: &'a RwLock<LsmTree>,
     flush_lock: &'a Mutex<()>,
     bg: &'a Bg,
@@ -572,14 +580,10 @@ fn run_caught(
 ) {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(parts))) {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => eprintln!("background {what} failed: {e}"),
+        Ok(Err(e)) => log_error!(parts.env, "background {what} failed: {e}"),
         Err(panic) => {
-            let msg = panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_default();
-            eprintln!("background {what} panicked: {msg}");
+            let msg = panic_message(&*panic);
+            log_error!(parts.env, "background {what} panicked: {msg}");
             // a panic under the write lock poisoned it, and every later call
             // already fails; otherwise record it as a failure
             if let Ok(mut db) = parts.write_lock() {
@@ -797,11 +801,15 @@ impl Engine {
     }
 
     /// Opens `cfg.storage.dir` with the configured memtable size,
-    /// compaction settings and rate limit (#22). Validates `cfg` first: an
+    /// compaction settings and rate limit (#22), and sets `env`'s logger to
+    /// the configured level and format (#47). Validates `cfg` first: an
     /// out-of-range setting is an `InvalidInput` error, before anything on
     /// disk is touched.
     pub fn open_with_config(env: &EnvRef, cfg: &crate::config::Config) -> io::Result<Self> {
         cfg.validate()?;
+        // set before opening: opening runs crash recovery, which can log
+        env.logger().set_level(cfg.log.level);
+        env.logger().set_format(cfg.log.format);
         let db = Self::open_with_options(env, &cfg.storage.dir, cfg.lsm_options())?;
         db.set_compaction_rate(cfg.compaction.rate_limit_per_sec);
         Ok(db)
@@ -822,6 +830,7 @@ impl Engine {
         // joins them, so a thread that failed to start is stopped too
         let docs: Arc<crate::docs::Locks> = Arc::default();
         let mut flusher = Flusher {
+            env: env.clone(),
             bg: bg.clone(),
             comp: comp.clone(),
             docs: docs.clone(),
@@ -830,12 +839,18 @@ impl Engine {
             compactor: Mutex::new(None),
         };
         let worker = |name: &str, run: fn(Parts<'_>)| {
-            let (inner, flush_lock, bg, comp) =
-                (inner.clone(), flush_lock.clone(), bg.clone(), comp.clone());
+            let (own_env, inner, flush_lock, bg, comp) = (
+                env.clone(),
+                inner.clone(),
+                flush_lock.clone(),
+                bg.clone(),
+                comp.clone(),
+            );
             env.spawn(
                 name,
                 Box::new(move || {
                     run(Parts {
+                        env: &own_env,
                         inner: &inner,
                         flush_lock: &flush_lock,
                         bg: &bg,
@@ -863,6 +878,7 @@ impl Engine {
             comp,
             docs,
             graph: Arc::default(),
+            env: env.clone(),
         };
         engine.start_index_jobs(env)?;
         Ok(engine)
@@ -891,13 +907,9 @@ impl Engine {
         &self.graph
     }
 
-    /// The environment this engine runs on, for its clock (#99).
-    pub(crate) fn env(&self) -> io::Result<EnvRef> {
-        let db = self
-            .inner
-            .read()
-            .map_err(|_| io::Error::other("engine lock poisoned"))?;
-        Ok(db.env_and_dir().0)
+    /// The environment this engine runs on, for its clock (#99) and log (#47).
+    pub(crate) fn env(&self) -> &EnvRef {
+        &self.env
     }
 
     // Queues one request and returns once it is durable, or failed (#18).
@@ -981,6 +993,7 @@ impl Engine {
 
     fn parts(&self) -> Parts<'_> {
         Parts {
+            env: &self.env,
             inner: &self.inner,
             flush_lock: &self.flush_lock,
             bg: &self.bg,

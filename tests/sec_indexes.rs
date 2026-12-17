@@ -24,6 +24,7 @@ use youdaheDB::env::{
     std_env, Env, EnvFile, EnvListener, EnvLock, EnvRef, EnvStream, EnvThread, MemEnv, ThreadBody,
 };
 use youdaheDB::json::{self, Limits, Value};
+use youdaheDB::log::Logger;
 use youdaheDB::server::{Server, ServerConfig};
 use youdaheDB::wire::{self, kind, ErrorCode, Request, Response, MAX_FRAME, MAX_RESPONSE_FRAME};
 use youdaheDB::Engine;
@@ -209,6 +210,10 @@ impl Env for GateEnv {
     }
     fn now(&self) -> Duration {
         self.inner.now()
+    }
+
+    fn logger(&self) -> &Logger {
+        self.inner.logger()
     }
     fn next_u64(&self) -> u64 {
         self.inner.next_u64()

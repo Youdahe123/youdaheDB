@@ -50,6 +50,7 @@ pub mod env;
 pub mod graph;
 mod hash_ring;
 pub mod json;
+pub mod log;
 mod lsm;
 mod manifest;
 mod memtable;

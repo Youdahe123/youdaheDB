@@ -7,10 +7,11 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use youdaheDB::env::{std_env, EnvRef, EnvStream};
+use youdaheDB::env::{std_env, EnvRef, EnvStream, StdEnv};
+use youdaheDB::log::Level;
 use youdaheDB::scram::{ClientSession, MECHANISM, MIN_ITERATIONS};
 use youdaheDB::server::{Server, ServerConfig, AUTH_FAILURE_DELAY};
 use youdaheDB::users::UsersFile;
@@ -206,6 +207,53 @@ fn wrong_password_and_unknown_user_get_the_same_late_answer() {
     assert_eq!(unknown, wrong);
     for took in [took_wrong, took_unknown] {
         assert!(took >= AUTH_FAILURE_DELAY, "answered in {took:?}");
+    }
+}
+
+// #47: setting a password, logging in and failing to log in, all on one
+// environment logging everything, never write a password to the log
+#[test]
+fn passwords_never_reach_the_log() {
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let out = Captured::default();
+    let env: EnvRef = Arc::new(StdEnv::new());
+    env.logger().set_writer(Box::new(out.clone()));
+    env.logger().set_level(Level::Debug);
+
+    let dir = TestDir::new();
+    let mut users = UsersFile::new(&env, MIN_ITERATIONS).unwrap();
+    users.set_password(&env, "alice", PASSWORD).unwrap();
+    let engine = Engine::open_with_env(&env, dir.0.join("db").to_str().unwrap()).unwrap();
+    let cfg = ServerConfig {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        users: Some(Arc::new(users)),
+        ..ServerConfig::default()
+    };
+    let server = Server::start(engine, &env, cfg).unwrap();
+    let mut c = login(&server, "alice", PASSWORD).unwrap();
+    let put = Request::Put {
+        key: "k".into(),
+        value: "v".into(),
+    };
+    assert_eq!(c.call(&put).1, Response::Ok);
+    let wrong = "not the password";
+    assert_eq!(login(&server, "alice", wrong).err(), Some(auth_failed()));
+    drop(c);
+    drop(server);
+
+    let log = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+    for password in [PASSWORD, wrong] {
+        assert!(!log.contains(password), "{password:?} in the log:\n{log}");
     }
 }
 

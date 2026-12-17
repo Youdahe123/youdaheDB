@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::env::{EnvLock, EnvRef};
+use crate::log::log_warn;
 use crate::manifest::{self, Edit, Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::memtable::{Lookup, MemTable};
 use crate::merge::{memtable_source, memtable_source_from, EntryIter, MergeIter};
@@ -233,14 +234,15 @@ impl Drop for CompactionJob {
 pub(crate) fn unlink_inputs(env: &EnvRef, dir: &Path, paths: &[PathBuf]) {
     for path in paths {
         if let Err(e) = env.remove_file(path) {
-            eprintln!(
+            log_warn!(
+                env,
                 "compaction: {} left for startup to delete: {e}",
                 path.display()
             );
         }
     }
     if let Err(e) = env.sync_dir(&dir.join(MANIFEST_NAME)) {
-        eprintln!("compaction: directory sync after unlink failed: {e}");
+        log_warn!(env, "compaction: directory sync after unlink failed: {e}");
     }
 }
 
@@ -556,7 +558,7 @@ impl LsmTree {
             None => Manifest::create(env, &dir, version.clone())?,
         };
         if let Some(&newest) = adopted.last() {
-            eprintln!("manifest: adopting uncommitted tables {adopted:?}");
+            log_warn!(env, "manifest: adopting uncommitted tables {adopted:?}");
             manifest.append(&Edit {
                 add: adopted.iter().map(|&id| (id, 0)).collect(),
                 del: vec![],
@@ -957,7 +959,11 @@ impl LsmTree {
                 || path.file_name().is_some_and(|n| n == LEGACY_WAL);
             if old {
                 if let Err(e) = self.env.remove_file(&path) {
-                    eprintln!("flush: {} left for startup to delete: {e}", path.display());
+                    log_warn!(
+                        self.env,
+                        "flush: {} left for startup to delete: {e}",
+                        path.display()
+                    );
                 }
             }
         }
@@ -1366,7 +1372,10 @@ impl LsmTree {
             return;
         }
         if let Err(e) = self.compact_levels() {
-            eprintln!("compaction failed, paused until the database is reopened: {e}");
+            crate::log::log_error!(
+                self.env,
+                "compaction failed, paused until the database is reopened: {e}"
+            );
             self.compaction_paused = true;
         }
     }

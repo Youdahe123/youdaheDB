@@ -200,7 +200,7 @@ impl Engine {
     /// Runs `t` over `graph`. See the module docs for what it returns.
     pub fn graph_traverse(&self, graph: &str, t: &Traversal) -> GraphResult<Traversed> {
         check(graph, t)?;
-        let env = self.env()?;
+        let env = self.env().clone();
         let started = env.now();
         if self.graph_node(graph, &t.start)?.is_none() {
             return Err(GraphError::NotFound(t.start.clone()));

@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::log::Logger;
+
 use super::{Env, EnvFile, EnvLock, EnvThread, ThreadBody};
 
 #[derive(Default)]
@@ -57,6 +59,7 @@ pub struct MemEnv {
     state: Arc<Mutex<State>>,
     clock_nanos: AtomicU64,
     rng: AtomicU64,
+    logger: Logger,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -121,6 +124,7 @@ impl MemEnv {
             state: Arc::default(),
             clock_nanos: AtomicU64::new(0),
             rng: AtomicU64::new(seed),
+            logger: Logger::stderr(),
         };
         lock(&env.state)
             .dirs
@@ -434,6 +438,10 @@ impl Env for MemEnv {
 
     fn now(&self) -> Duration {
         Duration::from_nanos(self.clock_nanos.load(Ordering::SeqCst))
+    }
+
+    fn logger(&self) -> &Logger {
+        &self.logger
     }
 
     // virtual time: the clock jumps, then the thread yields so others run

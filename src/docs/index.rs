@@ -22,6 +22,7 @@ use super::{check_collection, coll_key, doc_key, load, lock, DocError, DocResult
 use crate::engine::{Engine, WriteBatch};
 use crate::env::EnvRef;
 use crate::json::{self, Limits, Value};
+use crate::log::log_warn;
 
 /// Most indexes on one collection.
 pub const MAX_INDEXES: usize = 16;
@@ -817,7 +818,7 @@ impl Engine {
                         self.fail(&coll, def.gen, format!("backfill stopped: {e}"));
                     } else {
                         // tried again on the next wake or open
-                        eprintln!("dropping an index on {coll:?}: {e}");
+                        log_warn!(self.env(), "dropping an index on {coll:?}: {e}");
                     }
                 }
             }

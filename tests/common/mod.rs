@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, EnvThread, MemEnv, ThreadBody};
+use youdaheDB::log::Logger;
 use youdaheDB::Engine;
 
 pub const DIR: &str = "/db";
@@ -341,6 +342,10 @@ impl Env for HookEnv {
     }
     fn now(&self) -> Duration {
         self.inner.now()
+    }
+
+    fn logger(&self) -> &Logger {
+        self.inner.logger()
     }
     fn next_u64(&self) -> u64 {
         self.inner.next_u64()

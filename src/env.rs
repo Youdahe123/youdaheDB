@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::log::Logger;
+
 #[cfg(test)]
 pub(crate) mod dying;
 pub mod mem;
@@ -102,6 +104,9 @@ pub trait Env: Send + Sync + 'static {
     fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>>;
     /// Monotonic time since an arbitrary fixed origin.
     fn now(&self) -> Duration;
+    /// Where engine code logs (#47). Wrappers must forward, so a test that
+    /// reads the log sees every line.
+    fn logger(&self) -> &Logger;
     fn next_u64(&self) -> u64;
     /// Starts a named background thread (#16). Wrappers must forward to the
     /// environment they wrap, so a simulated one controls every thread.
@@ -157,12 +162,14 @@ pub fn std_env() -> EnvRef {
 /// Passthrough to the real operating system.
 pub struct StdEnv {
     origin: Instant,
+    logger: Logger,
 }
 
 impl StdEnv {
     pub fn new() -> Self {
         StdEnv {
             origin: Instant::now(),
+            logger: Logger::stderr(),
         }
     }
 }
@@ -409,6 +416,10 @@ impl Env for StdEnv {
 
     fn now(&self) -> Duration {
         self.origin.elapsed()
+    }
+
+    fn logger(&self) -> &Logger {
+        &self.logger
     }
 
     fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvThread>> {

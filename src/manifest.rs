@@ -17,6 +17,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::env::{EnvFile, EnvRef};
+use crate::log::log_warn;
 use crate::record::{self, HEADER_LEN};
 
 pub const MANIFEST_NAME: &str = "MANIFEST";
@@ -259,7 +260,7 @@ impl Manifest {
         file.read_exact(&mut header)?;
         let salt = record::parse_header(&path, &header, MANIFEST_MAGIC)?;
 
-        let (records, torn_at) = record::read_log(&mut file, &path, salt, HEADER_LEN, len)?;
+        let (records, torn_at) = record::read_log(&**env, &mut file, &path, salt, HEADER_LEN, len)?;
         if records.is_empty() {
             // created whole with a snapshot, so this is damage, not a new db
             return Err(bad(&path, "no edits"));
@@ -366,7 +367,10 @@ impl Manifest {
             // the edit is already committed; a failed rewrite only leaves the
             // longer manifest in place (or poisons the handle, see rewrite)
             if let Err(e) = self.rewrite() {
-                eprintln!("manifest: rewrite failed, keeping the old one: {e}");
+                log_warn!(
+                    self.env,
+                    "manifest: rewrite failed, keeping the old one: {e}"
+                );
             }
         }
         Ok(())
