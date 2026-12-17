@@ -88,7 +88,7 @@
 .g-end.on{opacity:1}
 .g-end p{margin:0}
 .g-end .e1{font-size:18px;font-weight:300;letter-spacing:-.005em;color:var(--t0)}
-.g-end .e2{font-family:var(--mono);font-size:13px;color:var(--t2)}
+.g-end .e2{font-family:var(--mono);font-size:13px;color:var(--t0)}
 .g-end .wink{display:inline-block;filter:blur(1.3px)}
 
 /* ── in-app walkthrough: a tab in the bottom panel ── */
@@ -118,7 +118,7 @@
   .gate,.gate *,.spot{animation:none!important;transition:none!important}
   .gate.boot{animation:gate-off 0s 4s forwards!important}
 }
-/* the welcome line shows over the compressed stack: dim it so its outlines
-   don't cut through the text */
-.g-left{transition:opacity .3s}
-.gate.ending .g-left{opacity:.12}
+/* after the compress the stack and graph vanish; the welcome line shows only
+   once they're gone, so the two never overlap */
+.g-left{transition:opacity .4s}
+.gate.vanish .g-left,.gate.vanish .g-right{opacity:0}

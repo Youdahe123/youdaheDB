@@ -130,12 +130,12 @@ A click, Enter, Space or Esc skips straight to the welcome screen.
 | 0–700 ms | the right side fades; the levels and graph slide to the window's centre |
 | 700–1,990 ms | surge: every memtable node fires three pulses, 70 ms apart, 170 ms an edge, so the wave lights memtable, L0, L1, L2, L3 in turn |
 | 1,990–2,440 ms | compress: the levels close in to the stack (0.45 s), the graph fades |
-| 2,440–4,440 ms | "Build cool shit." / "Thanks for choosing youdaheDB." shows (the `i` blurred); held 2 s |
-| 4,440–5,140 ms | the line fades; the stack zooms through (scale 2.6) and fades (0.7 s) |
+| 2,440–2,840 ms | the stack vanishes (0.4 s) |
+| 2,840–4,840 ms | on black, in white: "Thanks for choosing youdaheDB." / "Build cool shit." (the `i` blurred); held 2 s. It never shows over the stack |
 
 **5. End.** The black fades into the app on the Local project. The **Getting
 started** walkthrough opens in the bottom panel (9 steps, Next and Back, with
-a blue outline around each part of the window). About 5.4 s from the click.
+a blue outline around each part of the window). About 5.1 s from the click.
 
 **Reduced motion** (the OS setting): no reveal, movement or fades. The
 black goes straight to the local welcome screen; the graph is one still
@@ -152,7 +152,7 @@ command (`src-tauri/src/intro.rs`), which takes a link's name, not an
 address, and opens its fixed `https://` address with the OS's opener.
 
 The welcome screen and intro sequence appear on every launch. **Get Started**
-always plays the compress animation, then shows the welcome line,
+always plays the compress animation, then the stack vanishes and the welcome line shows,
 on the first launch and on every one after (there's no first-run flag), before
 opening the in-app walkthrough. Use **Replay intro** in ⌘K to
 replay the sequence. If the window's scripts never run, the black lifts by

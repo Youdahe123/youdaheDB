@@ -55,7 +55,7 @@
     clear();
     endTour(false);
     stage = 1;
-    gate.classList.remove('boot', 'gone', 'ending');
+    gate.classList.remove('boot', 'gone', 'vanish');
     gate.hidden = false;
     appInert(true);
     $('g-end').hidden = true;
@@ -114,10 +114,10 @@
   });
 
   /* ── 5: Get Started: the levels centre, a surge runs through all five and
-        they compress; then the welcome line shows, holds, and the stack
-        zooms through into the app. It runs on every launch (every login)
-        and on Replay intro, not only the first. ── */
-  var CENTER_MS = 700, CLOSE2_MS = 450, ZOOM_MS = 700, HOLD = 2000, FADE = 300;
+        they compress; the stack vanishes; only then the welcome line shows
+        (never over the stack), holds, and the app opens. It runs on every
+        launch (every login) and on Replay intro, not only the first. ── */
+  var CENTER_MS = 700, CLOSE2_MS = 450, VANISH_MS = 400, HOLD = 2000, FADE = 300;
   $('g-start').onclick = function () { if (stage === 2) getStarted(); };
   function getStarted() {
     clear();
@@ -128,25 +128,22 @@
     later(CENTER_MS, function () {
       later(cine.surge(), function () {
         cine.pose('closed', CLOSE2_MS);
-        later(CLOSE2_MS, end);
+        later(CLOSE2_MS, function () {
+          gate.classList.add('vanish');
+          later(VANISH_MS, end);
+        });
       });
     });
   }
-  // After the compress: the welcome line shows, holds, then the stack zooms
-  // through into the app.
+  // After the stack has vanished: the welcome line shows on black, holds,
+  // then the app opens.
   function end() {
+    gate.classList.add('vanish');      // already gone, unless reduced motion
     var e = $('g-end');
     e.hidden = false;
     void e.offsetWidth;
     e.classList.add('on');
-    gate.classList.add('ending');      // the stack dims under the line
-    later(HOLD, function () {
-      if (reduce) { enter(); return; }
-      e.classList.remove('on');
-      gate.classList.remove('ending');
-      cine.pose('zoom', ZOOM_MS);
-      later(ZOOM_MS, enter);
-    });
+    later(HOLD, enter);
   }
   function enter() {
     clear();
