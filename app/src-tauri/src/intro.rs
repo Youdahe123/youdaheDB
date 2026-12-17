@@ -3,45 +3,7 @@
 //! any other address this way.
 
 use std::io;
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
-
-/// What the welcome line sounds like: speech engines read "youdaheDB" as
-/// one odd word, so the name is split. The window shows the written form.
-pub const WELCOME_SPOKEN: &str = "Build cool shit. Thanks for choosing youdahe D B.";
-
-// the voice still speaking, so a replay stops it instead of talking over it
-static SPEAKING: Mutex<Option<Child>> = Mutex::new(None);
-
-/// Speaks the welcome line with macOS's own `say`, in the background. The
-/// text is fixed: the window can't make it say anything else. Elsewhere
-/// it's unsupported and the window falls back to the web speech API.
-pub fn speak_welcome() -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut now = SPEAKING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mut old) = now.take() {
-            let _ = old.kill();
-            let _ = old.wait();
-        }
-        let child = Command::new("/usr/bin/say")
-            .arg(WELCOME_SPOKEN)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        *now = Some(child);
-        Ok(())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = &SPEAKING;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "no system voice",
-        ))
-    }
-}
+use std::process::{Command, Stdio};
 
 /// The links on the welcome screen, by the name the window uses.
 pub const LINKS: &[(&str, &str)] = &[

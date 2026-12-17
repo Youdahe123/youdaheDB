@@ -120,13 +120,6 @@ async fn data_dir_bytes(s: State<'_, Sidecar>) -> Result<u64, String> {
         .map_err(|e| e.to_string())?
 }
 
-/// Says the welcome line after Get Started (macOS; elsewhere the window
-/// uses the web speech API).
-#[tauri::command]
-fn speak_welcome() -> Result<(), String> {
-    intro::speak_welcome().map_err(|e| e.to_string())
-}
-
 /// Opens one of the welcome screen's links, by name, in the system browser.
 #[tauri::command]
 fn open_link(name: String) -> Result<(), String> {
@@ -350,7 +343,6 @@ fn main() {
             project_remove,
             data_dir_bytes,
             open_link,
-            speak_welcome,
             graph_save,
             db_sql,
             graph_walk,

@@ -18,7 +18,7 @@ test('intro layer geometry survives the packaged WebView style policy', () => {
   });
 });
 
-test('Get Started compresses, then shows and speaks the welcome line, on every launch', () => {
+test('Get Started compresses, then shows the welcome line, on every launch', () => {
   const ui = name => readFileSync(join(__dirname, '../ui', name), 'utf8');
   const js = ui('intro.js');
   // every launch: init always runs start(), no first-run flag
@@ -28,15 +28,11 @@ test('Get Started compresses, then shows and speaks the welcome line, on every l
   const g = js.split('function getStarted')[1].split('function end')[0];
   assert.ok(g.indexOf("cine.pose('closed'") < g.indexOf('later(CLOSE2_MS, end)'));
   assert.ok(!g.includes("pose('zoom'"), 'the zoom comes after the line, not before');
-  const end = js.split('function end')[1].split('function say')[0];
-  assert.ok(end.indexOf("classList.add('on')") < end.indexOf('say()'));
-  assert.match(js, /SPOKEN = 'Build cool shit\. Thanks for choosing youdahe D B\.'/);
+  const end = js.split('function end')[1].split('function enter')[0];
+  assert.ok(end.indexOf("classList.add('on')") < end.indexOf("pose('zoom'"));
+  // no voice
+  assert.doesNotMatch(js, /speechSynthesis|speak_welcome/);
   // shown in this order
   const html = ui('index.html').split('id="g-end"')[1].split('</div>')[0];
   assert.ok(html.indexOf('Build cool sh') < html.indexOf('Thanks for choosing youdaheDB.'));
-  // the command the window calls is registered
-  const main = readFileSync(join(__dirname, '../src-tauri/src/main.rs'), 'utf8');
-  assert.match(main, /generate_handler!\[[^\]]*speak_welcome/);
-  const rs = readFileSync(join(__dirname, '../src-tauri/src/intro.rs'), 'utf8');
-  assert.ok(rs.includes('"Build cool shit. Thanks for choosing youdahe D B."'), 'Rust and JS say the same line');
 });
