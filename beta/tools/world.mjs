@@ -57,6 +57,35 @@ const arcs = topo.arcs.map((arc) => {
   return flat;
 });
 
+// Absolute points of an arc (or reversed for ~i), in tenths of a degree.
+function points(i) {
+  const flat = arcs[i < 0 ? ~i : i];
+  const pts = [];
+  for (let k = 0, x = 0, y = 0; k < flat.length; k += 2) pts.push([(x += flat[k]), (y += flat[k + 1])]);
+  return i < 0 ? pts.reverse() : pts;
+}
+const delta = (pts) => pts.flatMap(([x, y], k) => (k ? [x - pts[k - 1][0], y - pts[k - 1][1]] : [x, y]));
+// A ring that crosses the antimeridian (Russia, Fiji) would streak across a
+// flat map. Unwrap it, then emit one copy clamped to each side of 180°.
+function ringOut(ids) {
+  const pts = [];
+  for (const id of ids) pts.push(...(pts.length ? points(id).slice(1) : points(id)));
+  if (!pts.some((p, k) => k && Math.abs(p[0] - pts[k - 1][0]) > 1800)) return [ids];
+  const un = [pts[0].slice()];
+  for (let k = 1; k < pts.length; k++) {
+    let x = pts[k][0];
+    while (x - un[k - 1][0] > 1800) x -= 3600;
+    while (x - un[k - 1][0] < -1800) x += 3600;
+    un.push([x, pts[k][1]]);
+  }
+  const clamp = (shift) => un.map(([x, y]) => [Math.max(-1800, Math.min(1800, x + shift)), y]);
+  const xs = un.map((p) => p[0]);
+  const out = [{ c: delta(clamp(0)) }];
+  if (Math.max(...xs) > 1800) out.push({ c: delta(clamp(-3600)) });
+  if (Math.min(...xs) < -1800) out.push({ c: delta(clamp(3600)) });
+  return out;
+}
+
 const missing = [];
 const countries = [];
 for (const g of topo.objects.countries.geometries) {
@@ -64,12 +93,12 @@ for (const g of topo.objects.countries.geometries) {
   if (name === "Antarctica") continue;
   const code = OVERRIDES[name] ?? byName.get(name.toLowerCase());
   if (!code) missing.push(name);
-  const polys = g.type === "Polygon" ? [g.arcs] : g.arcs;
+  const polys = (g.type === "Polygon" ? [g.arcs] : g.arcs).map((rings) => rings.flatMap(ringOut));
   countries.push([code ?? "", name, polys]);
 }
 if (missing.length) console.warn("no alpha-2 code for:", missing.join(", "));
 const doc = {
-  about: "Natural Earth 1:110m countries (public domain) via world-atlas 2.0.2 (ISC). Built by beta/tools/world.mjs. Coordinates are tenths of a degree; arcs are delta-encoded [lon,lat,dlon,dlat,...]; a negative arc index ~i means arc i reversed.",
+  about: "Natural Earth 1:110m countries (public domain) via world-atlas 2.0.2 (ISC). Built by beta/tools/world.mjs. Coordinates are tenths of a degree; arcs are delta-encoded [lon,lat,dlon,dlat,...]; a negative arc index ~i means arc i reversed; a ring {c:[...]} is inline delta-encoded points (rings split at the antimeridian).",
   arcs,
   countries,
 };
