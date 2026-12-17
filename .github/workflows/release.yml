@@ -250,10 +250,64 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The Python and Node SDKs, attached to the release so the app's tutorial
+  # can install them by URL: youdahedb-VERSION-py3-none-any.whl and
+  # youdahedb-VERSION.tgz. Both must carry the server's version.
+  sdk:
+    name: sdk (python, node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # a current pip: an old one builds the wheel as UNKNOWN-0.0.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Versions match
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          py="$(sed -n 's/^version = "\(.*\)"/\1/p' sdk/python/pyproject.toml)"
+          node="$(node -p 'require("./sdk/node/package.json").version')"
+          for v in "$py" "$node"; do
+            if [ "$v" != "$version" ]; then
+              echo "::error::SDK version $v doesn't match Cargo.toml version $version"
+              exit 1
+            fi
+          done
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          mkdir -p dist
+          python3 -m pip wheel --no-deps ./sdk/python -w dist
+          npm ci --prefix sdk/node
+          (cd dist && npm pack ../sdk/node)
+          test -f "dist/youdahedb-${VERSION}-py3-none-any.whl"
+          test -f "dist/youdahedb-${VERSION}.tgz"
+          ls -l dist
+      - name: Install from the built files
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "dist/youdahedb-${VERSION}-py3-none-any.whl"
+          /tmp/v/bin/python -c 'from youdahedb import Client, AsyncClient; print("python ok")'
+          mkdir /tmp/n && cd /tmp/n && npm init -y >/dev/null && npm install -q "$GITHUB_WORKSPACE/dist/youdahedb-${VERSION}.tgz"
+          node -e 'const { Client } = require("youdahedb"); console.log("node ok", typeof Client.desktop)'
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: sdk
+          path: dist/youdahedb-*
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: publish
     if: github.event_name == 'push' && github.ref_type == 'tag'   # a manual run never publishes
-    needs: [build, app]        # every platform built and passed, or nothing is published
+    needs: [build, app, sdk]   # every platform built and passed, or nothing is published
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
