@@ -159,11 +159,12 @@ function ready() {
     2,
     "Welcome to the private beta.",
     "You’re one of the first people testing youdaheDB. Try a project on your Mac and let us know how it goes.",
-    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.0 · macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build isn’t notarized: if macOS says it’s damaged, <a href="/home.html#mac-damaged">here’s the fix</a>. Keep a backup of your data.</p><div class="actions"><a href="/console.html">Open sandbox ↗</a><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
+    '<div class="summary"><img src="/apple-touch-icon.png" alt=""><div><strong>youdaheDB Desktop</strong><span>v0.1.0 · macOS only · Apple silicon</span></div></div><a class="btn primary" id="download" href="/api/beta/installer" download>Download for Mac <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a><p class="help">Open the .dmg and drag youdaheDB to Applications.<br>This early build isn’t notarized, so macOS blocks the first open. <button type="button" class="link" id="open-steps">How to open it</button>. Keep a backup of your data.</p><div class="actions"><a href="/console.html">Open sandbox ↗</a><a class="link" href="mailto:hello@youdahedb.dev?subject=Desktop%20beta%20feedback">Send feedback ↗</a>' +
       action("exit", "Sign out") +
       "</div>",
   );
   $("exit").onclick = reset;
+  $("open-steps").onclick = openSteps;
   $("download").onclick = async (e) => {
     e.preventDefault();
     const link = e.currentTarget;
@@ -186,12 +187,50 @@ function ready() {
       a.download = "youdaheDB-0.1.0-arm64.dmg";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      openSteps();
     } catch (e) {
       showError(e.message);
     } finally {
       link.ariaBusy = "false";
     }
   };
+}
+// The app can't warn about this itself: macOS blocks it before any of its
+// code runs. So the steps show here, as the download starts.
+const fixCommand = "xattr -dr com.apple.quarantine /Applications/youdaheDB.app";
+function openSteps() {
+  let d = $("open-dialog");
+  if (!d) {
+    d = document.createElement("dialog");
+    d.id = "open-dialog";
+    d.className = "open-dialog";
+    d.setAttribute("aria-labelledby", "open-title");
+    d.innerHTML =
+      '<h2 id="open-title">One more step to open youdaheDB</h2>' +
+      "<p>This beta isn’t notarized by Apple yet, so macOS blocks the first open. You only do this once.</p>" +
+      "<ol>" +
+      "<li>Open the downloaded <b>.dmg</b> and drag <b>youdaheDB</b> into <b>Applications</b>.</li>" +
+      "<li>In Applications, double-click <b>youdaheDB</b>. macOS says it can’t verify the app: click <b>Done</b>, not Move to Trash.</li>" +
+      "<li>Open <b>System Settings → Privacy &amp; Security</b>. Scroll down to <b>Security</b>, where it says “youdaheDB was blocked to protect your Mac”, and click <b>Open Anyway</b>.</li>" +
+      "<li>Click <b>Open Anyway</b> again and confirm with Touch ID or your password. youdaheDB opens, and opens normally from then on.</li>" +
+      "</ol>" +
+      "<p class=\"aside\">On macOS 14 Sonoma or earlier: Control-click youdaheDB in Applications, choose <b>Open</b>, then <b>Open</b> again.</p>" +
+      "<p class=\"aside\">If macOS instead says <b>“youdaheDB is damaged and can’t be opened”</b>, there’s no button that gets past it. Click <b>Cancel</b>, open <b>Terminal</b>, paste this line and press Return, then open youdaheDB again:</p>" +
+      '<div class="cmd"><code>' + fixCommand + '</code><button type="button" id="copy-fix">Copy</button></div>' +
+      '<form method="dialog"><button class="btn primary" value="ok">Got it</button></form>';
+    document.body.append(d);
+    $("copy-fix").onclick = async (e) => {
+      const b = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(fixCommand);
+        b.textContent = "Copied";
+      } catch {
+        b.textContent = "Select and copy";
+      }
+      setTimeout(() => (b.textContent = "Copy"), 2000);
+    };
+  }
+  if (!d.open) d.showModal();
 }
 function render() {
   if (state.step === "project") project();
