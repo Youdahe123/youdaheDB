@@ -4216,11 +4216,11 @@ dependencies = [
 
 [[package]]
 name = "youdaheDB"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "youdahedb-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "getrandom 0.3.4",
  "libc",

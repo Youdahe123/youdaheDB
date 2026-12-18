@@ -1,6 +1,6 @@
 {
   "name": "youdahedb",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Node.js and TypeScript client for youdaheDB",
   "license": "MIT",
   "main": "dist/index.js",

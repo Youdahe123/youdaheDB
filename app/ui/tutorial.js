@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION_FALLBACK = '0.1.4';   // tauri.conf.json; used if app.getVersion isn't allowed
+  var VERSION_FALLBACK = '0.1.5';   // tauri.conf.json; used if app.getVersion isn't allowed
   // under the player: the recordings pass a port, the samples don't
   var VIDEO_NOTE = 'Your version doesn’t need the port anymore.';
   var DL = 'https://github.com/Youdahe123/youdaheDB/releases/download/v{VERSION}/';
