@@ -350,6 +350,11 @@ test("overview numbers on a seeded cohort", async () => {
   event(sql, now - 20 * day, "email_verify", "p2");
   event(sql, now - 60, "code_fail", "p3", null, "revoked ip:0123456789");
   event(sql, now - 60, "admin_revoke", "p4");
+  // Public downloads: anonymous, three this week and one the week before.
+  event(sql, now - 120, "download", null, null, "mac-arm 0.1.4 US");
+  event(sql, now - 2 * day, "download", null, null, "mac-arm 0.1.4 DE");
+  event(sql, now - 3 * day, "download", null, null, "linux 0.1.4 XX");
+  event(sql, now - 10 * day, "download", null, null, "mac-intel 0.1.3 US");
   sql.prepare("INSERT INTO beta_profiles VALUES('p1','Engineer','x','GitHub',?)").run(now - 9 * day);
   sql
     .prepare("INSERT INTO beta_sessions(id,email,member,stage,sent,expires) VALUES('s','p1@example.com','p1','ready',?,?)")
@@ -367,8 +372,13 @@ test("overview numbers on a seeded cohort", async () => {
   const o = await (await call("overview")).json();
   assert.deepEqual(
     o.funnel.map((f) => [f.key, f.count]),
-    [["waitlist", 6], ["invited", 4], ["signedIn", 2], ["surveyed", 1], ["downloaded", 1]],
+    [["waitlist", 6], ["invited", 4], ["signedIn", 2], ["surveyed", 1], ["downloaded", 1], ["public", 4]],
   );
+  assert.equal(o.funnel[5].rate, null);
+  assert.deepEqual(o.downloads.byPlatform, { "mac-arm": 2, "mac-intel": 1, linux: 1 });
+  assert.deepEqual(o.downloads.byCountry, [{ code: "US", n: 2 }, { code: "DE", n: 1 }]);
+  assert.equal(o.downloads.unknownCountry, 1);
+  assert.deepEqual(o.kpi.publicDownloads, { value: 4, last: 3, prev: 1 });
   assert.equal(o.rates.click, 0.5);
   assert.equal(o.funnel[2].rate, 0.5);
   assert.equal(o.funnel[4].rate, 1);
@@ -388,6 +398,10 @@ test("overview numbers on a seeded cohort", async () => {
   assert.equal(ts.days.length, 30);
   assert.equal(ts.events.code_signin.at(-1), 1);
   assert.equal(ts.signups.before, 6);
+  assert.equal(ts.downloads["mac-arm"].at(-1), 1);
+  assert.equal(ts.downloads["mac-arm"].reduce((a, b) => a + b), 2);
+  assert.equal(ts.downloads.linux.reduce((a, b) => a + b), 1);
+  assert.equal(ts.events.download.reduce((a, b) => a + b), 4);
   assert.equal((await call("timeseries?days=x")).status, 200);
   const w = await (await call("waitlist")).json();
   assert.equal(w.total, 6);

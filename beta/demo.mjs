@@ -125,6 +125,14 @@ export async function seedDemo(conn, now = Math.floor(Date.now() / 1000)) {
       created_at: new Date((now - (6 - i * 2) * DAY + jitter(20)) * 1000).toISOString(),
       source: ["GitHub", "Reddit", "X / Twitter"][i],
     });
+  // Public downloads over the last 5 days, once the waitlist ended.
+  const where = ["US", "US", "DE", "GB", "IN", "CA", "FR", "XX"];
+  for (let d = 0; d < 5; d++)
+    for (let k = 0, m = 3 + Math.floor(rand() * 9); k < m; k++) {
+      const r = rand();
+      const platform = r < 0.68 ? "mac-arm" : r < 0.82 ? "mac-intel" : "linux";
+      ev.run(now - d * DAY - jitter(20), "download", null, null, platform + " 0.1.4 " + where[Math.floor(rand() * where.length)]);
+    }
   return { waitlist, cutoff: cutoff * 1000 };
 }
 

@@ -86,6 +86,7 @@
     email_verify: "Signed in by email",
     survey_complete: "Finished the survey",
     installer_download: "Downloaded the installer",
+    download: "Public download",
     feedback: "Sent feedback",
     logout: "Signed out",
     admin_login: "Admin signed in",
@@ -104,7 +105,7 @@
       ? "t1"
       : t === "survey_complete"
         ? "t2"
-        : t === "installer_download"
+        : t === "installer_download" || t === "download"
           ? "t3"
           : level(t) === "WARN"
             ? "tw"
@@ -700,7 +701,7 @@
           if (f.count)
             svg.append(s("rect", { class: "fun-b", x: x0, y: y + 9, width: Math.max(2, ((x1 - x0) * f.count) / max), height: 12 }));
           svg.append(s("text", { class: "fun-v", x: W - 50, y: y + 19 }, n(f.count)));
-          svg.append(s("text", { class: "fun-r", x: W, y: y + 19 }, i ? pct(f.rate) : ""));
+          svg.append(s("text", { class: "fun-r", x: W, y: y + 19 }, i && !f.separate ? pct(f.rate) : ""));
           const hit = s("rect", { class: "hit", x: 0, y, width: W, height: rowH });
           hit.addEventListener("mousemove", (e) => onMove(i, e));
           svg.append(hit);
@@ -717,11 +718,12 @@
         const f = funnel[i];
         const lines = [h("b", null, f.label + "  " + n(f.count))];
         let text = f.label + ": " + n(f.count);
+        if (f.separate) lines.push(h("div", null, "Anonymous, not part of the invite funnel"));
         if (i && f.rate != null) {
           lines.push(h("div", null, pct(f.rate) + " of " + funnel[i - 1].label.toLowerCase()));
           text += ", " + pct(f.rate) + " of " + funnel[i - 1].label.toLowerCase();
         }
-        if (i > 1 && funnel[1].count)
+        if (i > 1 && !f.separate && funnel[1].count)
           lines.push(h("div", null, pct((f.count ?? 0) / funnel[1].count) + " of invited"));
         if (f.count == null) lines.push(h("div", null, "Supabase unavailable"));
         return { lines, text };
@@ -739,6 +741,7 @@
       signins: sum("code_signin", "email_verify"),
       surveys: sum("survey_complete"),
       downloads: sum("installer_download"),
+      public: sum("download"),
       feedback: sum("feedback"),
       other: sum("email_start", "feedback", "logout"),
       fails: sum("code_fail"),
@@ -753,13 +756,9 @@
       const k = o.kpi;
       const sr = ts ? seriesOf(ts) : null;
       const week = (x) => [signed(x.last) + " this week", h("em", null, " · " + signed(x.prev) + " prev")];
-      const clickDelta =
-        k.clickRate.then == null
-          ? "new this week"
-          : signed(Math.round((k.clickRate.value - k.clickRate.then) * 100)) + " pts vs 7 d ago";
       const tiles = [
         ["Invited", n(k.invited.value), week(k.invited), h("div", { class: "sub" }, o.codes.revoked + " revoked")],
-        ["Click rate", pct(k.clickRate.value), clickDelta, h("div", { class: "sub" }, n(k.signedIn.value) + " of " + n(k.invited.value) + " signed in")],
+        ["Public downloads", n(k.publicDownloads.value), week(k.publicDownloads), sr ? sparkline(sr.public) : null],
         ["Signed in", n(k.signedIn.value), week(k.signedIn), sr ? sparkline(sr.signins) : null],
         ["Downloaded", n(k.downloaded.value), week(k.downloaded), sr ? sparkline(sr.downloads) : null],
         ["Active 7 d", n(k.active7.value), signed(k.active7.value - k.active7.prev) + " vs prev 7 d", h("div", { class: "sub" }, n(o.active.live) + " live now")],
@@ -784,7 +783,7 @@
           "figure",
           { class: "fig" },
           funnelChart(o.funnel),
-          tableFallback("Beta funnel", ["Step", "People", "Of previous"], o.funnel.map((f, i) => [f.label, n(f.count), i ? pct(f.rate) : "—"])),
+          tableFallback("Beta funnel", ["Step", "People", "Of previous"], o.funnel.map((f, i) => [f.label, n(f.count), i && !f.separate ? pct(f.rate) : "—"])),
           h(
             "div",
             { class: "kv" },
@@ -916,6 +915,75 @@
         ),
       );
     }, 2);
+    state("timeseries", $("dl-chart"), (ts) => {
+      const d = ts.downloads || {};
+      const zero = ts.days.map(() => 0);
+      const series = [
+        { name: "Mac (Apple silicon)", key: "1", values: d["mac-arm"] || zero },
+        { name: "Mac (Intel)", key: "2", values: d["mac-intel"] || zero },
+        { name: "Linux", key: "3", values: d.linux || zero },
+      ];
+      const total = series.reduce((a, x) => a + x.values.reduce((p, q) => p + q, 0), 0);
+      $("dl-meta").textContent = n(total) + " in 30 d · UTC";
+      fill(
+        $("dl-chart"),
+        h(
+          "figure",
+          { class: "fig" },
+          stackChart({
+            label: "Public downloads per day for the last 30 days, stacked by platform",
+            days: ts.days,
+            series,
+            emptyText: "No public downloads in the last 30 days",
+            unit: " downloads",
+          }),
+          tableFallback(
+            "Public downloads per day",
+            ["Day (UTC)", ...series.map((x) => x.name)],
+            ts.days.map((day_, i) => [day(day_), ...series.map((x) => x.values[i])]).filter((r) => r.slice(1).some(Boolean)).reverse(),
+            "Days with no downloads are left out.",
+          ),
+        ),
+      );
+    }, 2);
+    state("overview", $("dl-where"), (o) => {
+      const dl = o.downloads;
+      const names = (() => {
+        try {
+          return new Intl.DisplayNames(["en"], { type: "region" });
+        } catch {
+          return null;
+        }
+      })();
+      const nameOf = (code) => {
+        try {
+          return names?.of(code) || code;
+        } catch {
+          return code;
+        }
+      };
+      const share = (c) => (dl.total ? c / dl.total : 0);
+      const row = (label, c) => [h("span", null, label), h("b", null, n(c) + " · " + pct(share(c))), meter(share(c))];
+      if (!dl.total) return fill($("dl-where"), empty("No public downloads yet. They appear here as people use the download page."));
+      fill(
+        $("dl-where"),
+        h(
+          "div",
+          { class: "kv" },
+          row("Mac (Apple silicon)", dl.byPlatform["mac-arm"] ?? 0),
+          row("Mac (Intel)", dl.byPlatform["mac-intel"] ?? 0),
+          row("Linux (AppImage)", dl.byPlatform.linux ?? 0),
+        ),
+        h("div", { class: "section-h" }, "By country · " + n(dl.byCountry.length) + (dl.byCountry.length === 1 ? " country" : " countries")),
+        h(
+          "div",
+          { class: "kv" },
+          dl.byCountry.slice(0, 12).map((c) => row(nameOf(c.code) + " · " + c.code, c.n)),
+          dl.byCountry.length > 12 ? row("Other countries", dl.byCountry.slice(12).reduce((a, c) => a + c.n, 0)) : null,
+          dl.unknownCountry ? row("Unknown", dl.unknownCountry) : null,
+        ),
+      );
+    });
     state("latest", $("latest"), (ev) => fill($("latest"), ev.rows.length ? ev.rows.map(logLine) : empty("No activity yet. Events appear here as people use their codes.")), 4);
   }
   function meter(frac) {
@@ -1407,7 +1475,7 @@
     ["signin", "Sign-ins", "code_signin,email_verify,email_start"],
     ["fail", "Rejected", "code_fail,admin_login_fail"],
     ["survey", "Surveys", "survey_complete"],
-    ["download", "Downloads", "installer_download"],
+    ["download", "Downloads", "installer_download,download"],
     ["feedback", "Feedback", "feedback"],
     ["logout", "Sign-outs", "logout"],
     ["admin", "Admin", "admin"],
@@ -2292,7 +2360,7 @@
     }
     fill(
       $("tree-funnel"),
-      o.funnel.map((f, i) => item("div", null, f.count == null ? "bad" : "fol", f.label, f.count == null ? "—" : n(f.count) + (i ? " · " + pct(f.rate) : ""))),
+      o.funnel.map((f, i) => item("div", null, f.count == null ? "bad" : "fol", f.label, f.count == null ? "—" : n(f.count) + (i && !f.separate ? " · " + pct(f.rate) : ""))),
     );
     const fails = o.codeFails24h.count;
     fill(
