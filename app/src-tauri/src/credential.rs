@@ -55,27 +55,59 @@ impl Credential {
     /// Writes a private temp file, fsyncs it and renames it over `path`, so
     /// a crash leaves the old login or the new one, never half of one.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let tmp = path.with_extension("tmp");
-        let _ = fs::remove_file(&tmp);
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
         let json = serde_json::to_string(self).map_err(io::Error::other)?;
-        f.write_all(json.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)?;
-        #[cfg(unix)]
-        if let Some(dir) = path.parent() {
-            fs::File::open(dir)?.sync_all()?;
-        }
-        Ok(())
+        write_private(path, json.as_bytes())
     }
+
+    /// Saves the login together with where the running server listens, so
+    /// the SDKs' `Client.desktop()` needs no port. Written on every server
+    /// start, the same atomic way as [`Credential::save`]; a quit leaves
+    /// it, and its stale port just refuses connections.
+    pub fn publish(&self, path: &Path, port: u16, pid: u32, version: &str) -> io::Result<()> {
+        let json = serde_json::to_string(&Published {
+            user: &self.user,
+            password: &self.password,
+            port,
+            pid,
+            version,
+        })
+        .map_err(io::Error::other)?;
+        write_private(path, json.as_bytes())
+    }
+}
+
+/// credential.json as the SDKs read it.
+#[derive(Serialize)]
+struct Published<'a> {
+    user: &'a str,
+    password: &'a str,
+    port: u16,
+    pid: u32,
+    version: &'a str,
+}
+
+/// A mode-0600 temp file in the same folder, fsynced, renamed over `path`,
+/// then the folder fsynced: a reader sees the old file or the new one.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// chmod 600 (unix). On Windows the app-data folder is already per user.
@@ -103,4 +135,49 @@ pub fn make_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ydb-cred-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn publish_adds_the_port_and_load_still_reads_the_login() {
+        let dir = temp_dir("publish");
+        let path = dir.join("credential.json");
+        let cred = Credential::generate().unwrap();
+        cred.save(&path).unwrap();
+        cred.publish(&path, 54321, 99, "0.1.5").unwrap();
+
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["user"], "admin");
+        assert_eq!(v["password"], cred.password.as_str());
+        assert_eq!(v["port"], 54321);
+        assert_eq!(v["pid"], 99);
+        assert_eq!(v["version"], "0.1.5");
+        assert!(!dir.join("credential.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let back = Credential::load(&path).unwrap().unwrap();
+        assert_eq!(back.password, cred.password);
+
+        // a restart on a new port replaces the file whole
+        cred.publish(&path, 40000, 100, "0.1.5").unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["port"], 40000);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

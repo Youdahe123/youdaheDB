@@ -451,6 +451,7 @@ impl Sidecar {
                 continue;
             }
             let mut level = "INFO";
+            let mut serving = None;
             {
                 let mut i = lock(&self.0.inner);
                 if i.generation != gen {
@@ -472,9 +473,35 @@ impl Sidecar {
                     if i.phase == Phase::Starting {
                         i.phase = Phase::Running;
                     }
+                    serving = i
+                        .credential
+                        .clone()
+                        .zip(i.pid)
+                        .map(|(c, pid)| (c, addr.port(), pid));
                 }
             }
             self.log(level, "server", line);
+            if let Some((cred, port, pid)) = serving {
+                self.publish_port(&cred, port, pid);
+            }
+        }
+    }
+
+    /// Rewrites credential.json with the port this server picked, so the
+    /// SDKs' `Client.desktop()` finds it without being told.
+    fn publish_port(&self, cred: &Credential, port: u16, pid: u32) {
+        let path = &self.0.paths.credential;
+        match cred.publish(path, port, pid, env!("CARGO_PKG_VERSION")) {
+            Ok(()) => self.log(
+                "INFO",
+                "app",
+                format!("Client.desktop() will connect to port {port}"),
+            ),
+            Err(e) => self.log(
+                "WARN",
+                "app",
+                format!("can't write the port to {}: {e}", path.display()),
+            ),
         }
     }
 

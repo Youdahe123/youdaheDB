@@ -463,6 +463,29 @@ mod acceptance {
         let guard = Stop(s.clone());
         s.start();
         ready(&s);
+        // credential.json names the port the server picked (Client.desktop())
+        let port = s
+            .snapshot()
+            .addr
+            .unwrap()
+            .rsplit_once(':')
+            .unwrap()
+            .1
+            .to_string();
+        let start = Instant::now();
+        loop {
+            let saved: serde_json::Value = fs::read_to_string(root.join("credential.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            if saved["port"].to_string() == port {
+                assert_eq!(saved["user"], "admin");
+                assert_eq!(saved["pid"], s.snapshot().pid.unwrap());
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{saved}");
+            thread::sleep(Duration::from_millis(20));
+        }
         let db = Db::new(s.clone());
         assert!(db.collections().unwrap().is_empty());
         assert!(s.switch_database("../bad".into(), true).is_err());
