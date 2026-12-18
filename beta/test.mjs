@@ -914,3 +914,32 @@ test("download: the signed-in installer still works beside public downloads", as
   assert.equal(dl.status, 200);
   assert.match(dl.headers.get("content-disposition"), /youdaheDB-0\.1\.4-arm64\.dmg/);
 });
+
+// ── SDK install lines ──
+// web/sdk.js holds the one switch. While the PyPI and npm names aren't
+// claimed, no page may tell anyone to install them by name.
+test("site: no registry install commands while REGISTRIES is false", async () => {
+  const { readdirSync, statSync } = await import("node:fs");
+  const web = new URL("../web/", import.meta.url);
+  const sdk = readFileSync(new URL("sdk.js", web), "utf8");
+  const flag = sdk.match(/var REGISTRIES = (true|false);/)?.[1];
+  assert.ok(flag, "sdk.js declares REGISTRIES");
+  if (flag === "true") return;
+  const banned = /pip3? install youdahedb(?![-\w./])|npm (?:i|install) youdahedb(?![-\w./])/;
+  const hits = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const at = new URL(name, dir);
+      if (statSync(at).isDirectory()) walk(new URL(name + "/", dir));
+      else if (/\.(html|js|mjs|css|md|json|txt)$/.test(name) && banned.test(readFileSync(at, "utf8"))) hits.push(name);
+    }
+  };
+  walk(web);
+  assert.deepEqual(hits, []);
+  // And the pages that show install lines take them from sdk.js.
+  for (const page of ["download.html", "sdk.html"]) {
+    const html = readFileSync(new URL(page, web), "utf8");
+    assert.match(html, /data-install="py"/, page);
+    assert.match(html, /<script src="sdk\.js/, page);
+  }
+});
