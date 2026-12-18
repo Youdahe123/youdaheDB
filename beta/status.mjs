@@ -24,7 +24,9 @@ export const LIMIT = 60; // requests per IP per minute
 const KEEP_GOOD = 24 * 3600; // how long the last good answer can stand in
 const RANK = { up: 0, degraded: 1, down: 2 };
 const SAFE = /^(?!.*\.\.)[0-9A-Za-z][0-9A-Za-z.-]{0,59}$/;
-const RELEASE_API = "https://api.github.com/repos/Youdahe123/youdaheDB/releases/tags/";
+// The release's own SHA256SUMS download, not the GitHub API: the API allows
+// 60 anonymous calls an hour per IP, and cron IPs are shared, so it flaps.
+const RELEASE_FILE = "https://github.com/Youdahe123/youdaheDB/releases/download/";
 export const NAMES = {
   website: "Website",
   downloads: "Downloads API",
@@ -78,12 +80,13 @@ async function check(id, work, now) {
 
 export async function runChecks({ db, fetch: get = fetch, now = () => Date.now() }) {
   // One retry on a network error or a 5xx, if at least 300 ms remain.
-  async function request(url, accept, deadline) {
+  async function request(url, accept, deadline, extra = {}) {
     for (let attempt = 0; ; attempt++) {
       const again = () => attempt === 0 && deadline - Date.now() > 300;
       let r;
       try {
         r = await get(url, {
+          ...extra,
           headers: { "User-Agent": "youdahedb-status", Accept: accept },
           signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         });
@@ -155,13 +158,16 @@ export async function runChecks({ db, fetch: get = fetch, now = () => Date.now()
       async (deadline) => {
         const rel = await known();
         if (!rel) return { status: "degraded", detail: "no current release to check" };
-        const r = await request(RELEASE_API + encodeURIComponent(rel.tag), "application/vnd.github+json", deadline);
+        // A published release redirects its asset to storage; a missing or
+        // draft one is a 404. No body is read.
+        const r = await request(RELEASE_FILE + encodeURIComponent(rel.tag) + "/SHA256SUMS", "*/*", deadline, {
+          method: "HEAD",
+          redirect: "manual",
+        });
         if (r.status === 404) return { status: "down", detail: rel.tag + " not on GitHub" };
         if (r.status === 403 || r.status === 429)
           return { status: "degraded", detail: "GitHub rate limit, not checked" };
-        if (!r.ok) throw Error();
-        const body = await r.json();
-        if (body?.draft) return { status: "degraded", detail: rel.tag + " is a draft" };
+        if (!(r.ok || (r.status >= 300 && r.status < 400))) throw Error();
         return { status: "up", detail: rel.tag + " published" };
       },
       now,
@@ -269,7 +275,8 @@ export async function record({ db, fetch: get = fetch, now = () => Date.now(), r
     list.push(["DELETE FROM status_daily WHERE day < ?", dayOf(at - (DAYS - 1) * 86400)]);
     await db.batch(list);
     return result;
-  } catch {
+  } catch (e) {
+    console.error("status history: run not recorded:", e?.message ?? e);
     return null;
   }
 }
