@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,3 +8,22 @@ description = "Synchronous and asyncio clients for youdaheDB"
 version = "0.1.4"
 requires-python = ">=3.9"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Youdahe Asfaw" }]
+keywords = ["youdahedb", "database", "key-value", "client", "asyncio"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+    "Topic :: Database",
+    "Framework :: AsyncIO",
+]
+
+[project.urls]
+Homepage = "https://youdahedb.dev"
+Repository = "https://github.com/Youdahe123/youdaheDB"
+Issues = "https://github.com/Youdahe123/youdaheDB/issues"
+
+[tool.setuptools]
+packages = ["youdahedb"]
