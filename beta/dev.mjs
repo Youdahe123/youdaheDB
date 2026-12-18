@@ -79,6 +79,7 @@ const types = {
   ".woff2": "font/woff2",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".webm": "video/webm",
   ".json": "application/json",
 };
 createServer(async (req, res) => {
@@ -136,7 +137,7 @@ createServer(async (req, res) => {
     }
     const page = url.pathname === "/" ? "/home.html" : url.pathname;
     if (
-      !/^\/[\w.-]+$|^\/beta-fonts\/[\w.-]+$/.test(page) ||
+      !/^\/(?:(?:beta-fonts|media)\/)?[\w.-]+$/.test(page) ||
       !types[extname(page)]
     ) {
       res.writeHead(404).end();
@@ -147,7 +148,7 @@ createServer(async (req, res) => {
       "Content-Type": types[extname(page)] + "; charset=utf-8",
       "Cache-Control": "no-store",
       "Content-Security-Policy":
-        "default-src 'self'; connect-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'self'; connect-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'self'; base-uri 'none'",
       ...rules.get(page),
     });
     res.end(file);

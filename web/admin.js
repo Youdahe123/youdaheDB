@@ -690,7 +690,7 @@
       draw(svg, W, onMove) {
         svg.setAttribute("viewBox", "0 0 " + W + " " + H);
         svg.setAttribute("height", H);
-        const x0 = 92,
+        const x0 = 110,
           x1 = W - 96;
         const hov = s("rect", { class: "hov", x: 0, width: W, height: rowH, y: 0, visibility: "hidden" });
         svg.append(hov);
