@@ -12,7 +12,7 @@
 (function () {
   'use strict';
   var PYPI = true;
-  var NPM = false;
+  var NPM = true;
   var REGISTRIES = PYPI && NPM;
   var FALLBACK_VERSION = '0.1.5';
   var REPO = 'https://github.com/Youdahe123/youdaheDB';
