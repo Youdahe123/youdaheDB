@@ -70,10 +70,9 @@ test('the TypeScript sample has no top-level await (tsx runs a default project a
 });
 
 test('PORT and VERSION are filled in live, with placeholders until known', () => {
-  assert.equal(code('python', 'Install the Python SDK'),
-    'pip install https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-0.1.3-py3-none-any.whl');
-  assert.equal(T.fill(chapter('node').blocks[0].text, { port: '1', version: '9.8.7' }),
-    'npm install https://github.com/Youdahe123/youdaheDB/releases/download/v9.8.7/youdahedb-9.8.7.tgz');
+  // the SDKs install from PyPI and npm by name
+  assert.equal(code('python', 'Install the Python SDK'), 'pip install youdahedb');
+  assert.equal(T.fill(chapter('node').blocks[0].text, { port: '1', version: '9.8.7' }), 'npm install youdahedb');
   assert.equal(T.fill('Client.desktop({PORT}) v{VERSION}', {}), 'Client.desktop(PORT) v' + T.VERSION_FALLBACK);
   // the fallback version is the app's
   assert.equal(T.VERSION_FALLBACK, conf.version);
