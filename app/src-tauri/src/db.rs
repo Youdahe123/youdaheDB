@@ -463,6 +463,30 @@ mod acceptance {
         let guard = Stop(s.clone());
         s.start();
         ready(&s);
+        // credential.json names the port the server picked (Client.desktop())
+        let port: u64 = s
+            .snapshot()
+            .addr
+            .unwrap()
+            .rsplit_once(':')
+            .unwrap()
+            .1
+            .parse()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            let saved: serde_json::Value = fs::read_to_string(root.join("credential.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            if saved["port"] == port {
+                assert_eq!(saved["user"], "admin");
+                assert_eq!(saved["pid"], s.snapshot().pid.unwrap());
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{saved}");
+            thread::sleep(Duration::from_millis(20));
+        }
         let db = Db::new(s.clone());
         assert!(db.collections().unwrap().is_empty());
         assert!(s.switch_database("../bad".into(), true).is_err());
@@ -542,7 +566,30 @@ mod acceptance {
             db.get_doc("people", "ada").unwrap().value.unwrap(),
             r#"{"age":25}"#
         );
+        // after switching databases the file names the newest server's port
+        let port: u64 = s
+            .snapshot()
+            .addr
+            .unwrap()
+            .rsplit_once(':')
+            .unwrap()
+            .1
+            .parse()
+            .unwrap();
+        let saved = |root: &std::path::Path| -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(root.join("credential.json")).unwrap())
+                .unwrap()
+        };
+        let start = Instant::now();
+        while saved(&root)["port"] != port {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(20));
+        }
+        // a clean stop leaves the login and drops the port
         drop(guard);
+        let after = saved(&root);
+        assert_eq!(after["user"], "admin");
+        assert!(after.get("port").is_none(), "{after}");
         fs::remove_dir_all(root).unwrap();
     }
 }

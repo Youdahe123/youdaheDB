@@ -190,20 +190,77 @@ def _login(sock, user, password):
     r.done()
 
 
-def desktop_options(port):
-    """Use the current user's private desktop login on loopback only."""
-    if not isinstance(port, int) or not 1 <= port <= 65535:
-        raise ValueError("supply the port from desktop Status")
-    base = (
-        Path.home() / "Library/Application Support"
-        if sys.platform == "darwin"
-        else Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    )
-    path = base / "dev.youdahedb.desktop" / "credential.json"
-    with path.open(encoding="utf8") as f:
-        if os.fstat(f.fileno()).st_mode & 0o077:
+NOT_RUNNING = "youdaheDB isn't running — open the app"
+NOT_INSTALLED = "Install or open the youdaheDB app"
+DAMAGED = "the desktop login file is damaged, reopen the app"
+OLD_APP = "Update the youdaheDB app or pass the port from Status"
+_MAX_FILE = 64 * 1024
+
+
+def _desktop_path():
+    """Where the app keeps its login: Tauri's app_data_dir for the app's
+    identifier (%APPDATA% on Windows, Application Support on macOS, the XDG
+    data folder elsewhere)."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library/Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    return base / "dev.youdahedb.desktop" / "credential.json"
+
+
+def _valid_port(port):
+    return isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+
+
+def _read_desktop_file():
+    """The login file as a dict with a valid user and password, or a clear
+    error. Never follows more than 64 KiB of it."""
+    try:
+        f = _desktop_path().open("rb")
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(NOT_INSTALLED) from exc
+    with f:
+        st = os.fstat(f.fileno())
+        # Windows has no mode bits; the app-data folder is per user there
+        if sys.platform != "win32" and st.st_mode & 0o077:
             raise PermissionError("desktop login must be private")
-        data = json.load(f)
+        raw = f.read(_MAX_FILE + 1)
+    if len(raw) > _MAX_FILE:
+        raise ValueError(DAMAGED)
+    try:
+        data = json.loads(raw.decode("utf8"))
+    except ValueError:
+        raise ValueError(DAMAGED) from None
+    if not isinstance(data, dict):
+        raise ValueError(DAMAGED)
+    user, password = data.get("user"), data.get("password")
+    if not (isinstance(user, str) and user and isinstance(password, str) and password):
+        raise ValueError(DAMAGED)
+    return data
+
+
+def _saved_port(data):
+    port = data.get("port")
+    if port is None:
+        raise ValueError(OLD_APP)
+    if not _valid_port(port):
+        raise ValueError(DAMAGED)
+    return port
+
+
+def desktop_options(port=None):
+    """Use the current user's private desktop login on loopback only.
+
+    The app writes the port its server picked to the login file on every
+    start, so `port` is only needed to override it.
+    """
+    if port is not None and not _valid_port(port):
+        raise ValueError("port must be 1-65535")
+    data = _read_desktop_file()
+    if port is None:
+        port = _saved_port(data)
     return dict(
         host="127.0.0.1", port=port, user=data["user"], password=data["password"]
     )
@@ -236,12 +293,17 @@ class Client:
         self._pool = queue.LifoQueue(pool_size)
         self._lock = threading.Lock()
         self._closed = False
+        self._desktop = False
         for _ in range(pool_size):
             self._pool.put(None)
 
     @classmethod
-    def desktop(cls, port):
-        return cls(**desktop_options(port))
+    def desktop(cls, port=None):
+        """The desktop app's local server, with its saved login and port."""
+        client = cls(**desktop_options(port))
+        # "file": the port came from the app, so a restart's new one is found
+        client._desktop = "file" if port is None else "port"
+        return client
 
     def __enter__(self):
         return self
@@ -260,8 +322,36 @@ class Client:
                 if sock:
                     sock.close()
 
+    def _connect(self):
+        try:
+            return socket.create_connection(self._address, self._timeout)
+        except ConnectionRefusedError as exc:
+            if not self._desktop:
+                raise
+            # the app may have restarted on a new port: read it once more
+            if self._desktop == "file" and self._reread():
+                try:
+                    return socket.create_connection(self._address, self._timeout)
+                except ConnectionRefusedError:
+                    pass
+            raise ConnectionRefusedError(NOT_RUNNING) from exc
+
+    def _reread(self):
+        """Takes the app's current port and login; True if the port moved."""
+        try:
+            data = _read_desktop_file()
+            port = _saved_port(data)
+        except (OSError, ValueError):
+            return False
+        with self._lock:
+            if port == self._address[1]:
+                return False
+            self._address = "127.0.0.1", port
+            self._login = data["user"], data["password"]
+        return True
+
     def _open(self):
-        sock = socket.create_connection(self._address, self._timeout)
+        sock = self._connect()
         try:
             if self._tls:
                 sock = self._tls.wrap_socket(sock, server_hostname=self._address[0])
@@ -475,8 +565,10 @@ class AsyncClient:
         self._client = Client(*args, **kwargs)
 
     @classmethod
-    def desktop(cls, port):
-        return cls(**desktop_options(port))
+    def desktop(cls, port=None):
+        client = cls(**desktop_options(port))
+        client._client._desktop = "file" if port is None else "port"
+        return client
 
     async def __aenter__(self):
         return self

@@ -6,7 +6,7 @@ Open a file in your project. Here it's hello.ts.
 
 2
 00:00:02.444 --> 00:00:11.754
-Connect with Client.desktop and the port shown in youdaheDB's Status.
+Connect with Client.desktop. The recording passes a port; yours doesn't need one.
 
 3
 00:00:11.754 --> 00:00:23.264

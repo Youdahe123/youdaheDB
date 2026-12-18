@@ -4,9 +4,16 @@ Python 3.9 or newer. No runtime dependencies. Install the local wheel with
 `python -m pip install youdahedb-0.1.0-py3-none-any.whl`.
 
 Start the standalone server on loopback port 7878, or replace `Client()`
-with `Client.desktop(12345)` using the local server port shown in desktop
-Status. The latter reads your private desktop login and only uses loopback.
-Reconnect when switching local projects or restarting the app.
+with `Client.desktop()` to use the desktop app's local server. It reads your
+private desktop login (mode 0600) and the port the app's server is on, and
+only uses loopback. `Client.desktop(12345)` still works and overrides the
+saved port. If the app isn't open, calls raise `ConnectionRefusedError`
+("youdaheDB isn't running — open the app"); an app older than 0.1.5 doesn't
+save its port, so update it or pass the port from Status. When the app
+restarts on a new port, a refused connection re-reads the file once and
+follows it. No file raises `FileNotFoundError` ("Install or open the youdaheDB
+app"); a malformed or oversized (over 64 KiB) one raises `ValueError`. On
+Windows the file is in `%APPDATA%\dev.youdahedb.desktop`.
 
 ```python
 from youdahedb import Client

@@ -1,6 +1,6 @@
 // The Tutorial screen: short screen recordings of connecting a real project
 // to youdaheDB (ui/tutorial/*.mp4, with captions), the steps to copy with
-// this computer's port and the app's version filled in, and a live check
+// the app's version filled in (Client.desktop() finds the port itself), and a live check
 // that reads tutorial / hello from the local server every 1.5 s while the
 // screen is open.
 //
@@ -9,17 +9,19 @@
 (function () {
   'use strict';
 
-  var VERSION_FALLBACK = '0.1.4';   // tauri.conf.json; used if app.getVersion isn't allowed
+  var VERSION_FALLBACK = '0.1.5';   // tauri.conf.json; used if app.getVersion isn't allowed
+  // under the player: the recordings pass a port, the samples don't
+  var VIDEO_NOTE = 'Your version doesn’t need the port anymore.';
   var DL = 'https://github.com/Youdahe123/youdaheDB/releases/download/v{VERSION}/';
 
   var HELLO_PY = 'from youdahedb import Client\n\n' +
-    'db = Client.desktop({PORT})\n' +
+    'db = Client.desktop()\n' +
     'db.upsert("tutorial", "hello", {"from": "python", "ok": True})\n' +
     'print(db.get_doc("tutorial", "hello"))\n';
   // no top-level await: tsx runs a default (CommonJS) project as CommonJS
   var HELLO_TS = 'import { Client } from "youdahedb";\n\n' +
     'async function main() {\n' +
-    '  const db = Client.desktop({PORT});\n' +
+    '  const db = Client.desktop();\n' +
     '  await db.upsert("tutorial", "hello", { from: "typescript", ok: true });\n' +
     '  console.log(await db.getDoc("tutorial", "hello"));\n' +
     '  db.close();\n' +
@@ -28,7 +30,7 @@
   var PIP = 'pip install ' + DL + 'youdahedb-{VERSION}-py3-none-any.whl';
   var NPM = 'npm install ' + DL + 'youdahedb-{VERSION}.tgz';
   var PROMPT = 'Use the youdaheDB Python SDK (from youdahedb import Client) to save each signup to a ' +
-    '\'signups\' collection. Connect with Client.desktop({PORT}).';
+    '\'signups\' collection. Connect with Client.desktop(), no arguments: it finds the youdaheDB app\'s port and login itself.';
 
   // A chapter: a card (title, one line, duration) and what opens under it,
   // either a recording (`video`, a path without extension under ui/) with
@@ -126,7 +128,7 @@
   }
 
   var T = {
-    CHAPTERS: CHAPTERS, VERSION_FALLBACK: VERSION_FALLBACK,
+    CHAPTERS: CHAPTERS, VERSION_FALLBACK: VERSION_FALLBACK, VIDEO_NOTE: VIDEO_NOTE,
     fill: fill, portOf: portOf, tokens: tokens, classify: classify, sdkName: sdkName, mount: mount
   };
   window.YTut = T;
@@ -201,9 +203,7 @@
         err.append(h('span', null, 'This video couldn’t be loaded. The steps below show the same thing.'));
         video.addEventListener('error', function () { err.hidden = false; }, true);
         box.append(video, err);
-        var cap = h('p', 'tu-vnote', 'The recording uses port 49299. Yours is ' + (vars.port || 'shown in Status') + '.');
-        cap.id = 'tu-vnote';
-        box.append(cap);
+        box.append(h('p', 'tu-vnote', VIDEO_NOTE));
       } else {
         var card = h('div', 'tu-about');
         var hd = h('h3', null, c.title);
@@ -271,9 +271,6 @@
         wrap.append(hd, code);
         box.append(wrap);
       });
-      $('tu-port-note').hidden = !!vars.port || !c.blocks.length;
-      var vn = $('tu-vnote');
-      if (vn) vn.textContent = 'The recording uses port 49299. Yours is ' + (vars.port || 'shown in Status') + '.';
     }
     function pause() { if (video) video.pause(); }
 

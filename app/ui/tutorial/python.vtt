@@ -6,7 +6,7 @@ Open a file in your project. Here it's hello.py.
 
 2
 00:00:02.425 --> 00:00:07.683
-Connect with Client.desktop and the port shown in youdaheDB's Status.
+Connect with Client.desktop. The recording passes a port; yours doesn't need one.
 
 3
 00:00:07.683 --> 00:00:15.142

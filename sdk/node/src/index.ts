@@ -1,4 +1,4 @@
-import { openSync, readFileSync, closeSync, fstatSync } from "node:fs";
+import { openSync, readSync, closeSync, fstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Socket, createConnection } from "node:net";
@@ -275,31 +275,97 @@ class Connection {
   }
 }
 
-export class Client {
-  static desktop(port: number) {
-    const base =
-      process.platform === "darwin"
+export const NOT_RUNNING = "youdaheDB isn't running — open the app";
+export const NOT_INSTALLED = "Install or open the youdaheDB app";
+export const DAMAGED = "the desktop login file is damaged, reopen the app";
+export const OLD_APP = "Update the youdaheDB app or pass the port from Status";
+const MAX_FILE = 64 * 1024;
+
+/**
+ * Where the desktop app keeps its login (and, from 0.1.5, its port): Tauri's
+ * app_data_dir for the app's identifier.
+ */
+export function desktopPath() {
+  const base =
+    process.platform === "win32"
+      ? process.env.APPDATA || join(homedir(), "AppData", "Roaming")
+      : process.platform === "darwin"
         ? join(homedir(), "Library", "Application Support")
         : process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
-    const fd = openSync(
-      join(base, "dev.youdahedb.desktop", "credential.json"),
-      "r",
-    );
-    try {
-      if (fstatSync(fd).mode & 0o077)
-        throw new Error("desktop login must be private");
-      const { user, password } = JSON.parse(readFileSync(fd, "utf8"));
-      if (!user || !password) throw new Error("invalid desktop login");
-      return new Client({
-        host: "127.0.0.1",
-        port: count(port, 65535),
-        user,
-        password,
+  return join(base, "dev.youdahedb.desktop", "credential.json");
+}
+
+const validPort = (p: unknown): p is number =>
+  Number.isSafeInteger(p) && (p as number) >= 1 && (p as number) <= 65535;
+const nonEmpty = (s: unknown): s is string => typeof s === "string" && s !== "";
+
+type Saved = { user: string; password: string; port?: unknown };
+
+/** The login file with a valid user and password, or a clear Error. */
+function readDesktopFile(): Saved {
+  let fd: number;
+  try {
+    fd = openSync(desktopPath(), "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      throw Object.assign(new Error(NOT_INSTALLED, { cause: error }), {
+        code: "ENOENT",
       });
-    } finally {
-      closeSync(fd);
-    }
+    throw error;
   }
+  let text: string;
+  try {
+    const st = fstatSync(fd);
+    // Windows has no mode bits; the app-data folder is per user there
+    if (process.platform !== "win32" && st.mode & 0o077)
+      throw new Error("desktop login must be private");
+    const buf = Buffer.alloc(MAX_FILE + 1);
+    let n = 0;
+    for (let r; n < buf.length && (r = readSync(fd, buf, n, buf.length - n, null)) > 0; )
+      n += r;
+    if (n > MAX_FILE) throw new Error(DAMAGED);
+    text = buf.toString("utf8", 0, n);
+  } finally {
+    closeSync(fd);
+  }
+  let saved: unknown;
+  try {
+    saved = JSON.parse(text);
+  } catch {
+    throw new Error(DAMAGED);
+  }
+  if (typeof saved !== "object" || saved === null || Array.isArray(saved))
+    throw new Error(DAMAGED);
+  const { user, password } = saved as Record<string, unknown>;
+  if (!nonEmpty(user) || !nonEmpty(password)) throw new Error(DAMAGED);
+  return saved as Saved;
+}
+
+function savedPort(saved: Saved) {
+  if (saved.port === undefined || saved.port === null) throw new Error(OLD_APP);
+  if (!validPort(saved.port)) throw new Error(DAMAGED);
+  return saved.port;
+}
+
+export class Client {
+  /**
+   * The desktop app's local server, with its private login and the port
+   * the app saved. Pass `port` only to override it.
+   */
+  static desktop(port?: number) {
+    if (port !== undefined) count(port, 65535);
+    const saved = readDesktopFile();
+    const client = new Client({
+      host: "127.0.0.1",
+      port: port ?? savedPort(saved),
+      user: saved.user,
+      password: saved.password,
+    });
+    // "file": the port came from the app, so a restart's new one is found
+    client.#desktop = port === undefined ? "file" : "port";
+    return client;
+  }
+  #desktop: false | "file" | "port" = false;
   private free: Connection[] = [];
   private waiters = new Set<() => void>();
   private used = 0;
@@ -307,7 +373,7 @@ export class Client {
   private timeout: number;
   private size: number;
   private attempts: number;
-  readonly #options: Options;
+  #options: Options;
   constructor(options: Options = {}) {
     this.#options = { ...options };
     const { user, password } = options;
@@ -344,7 +410,24 @@ export class Client {
     if (this.closed) throw new Error("client closed");
     this.used++;
   }
-  private async open() {
+  /** Takes the app's current port and login; true if the port moved. */
+  #reread() {
+    try {
+      const saved = readDesktopFile();
+      const port = savedPort(saved);
+      if (port === this.#options.port) return false;
+      this.#options = {
+        ...this.#options,
+        port,
+        user: saved.user,
+        password: saved.password,
+      };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  private async open(again = true): Promise<Connection> {
     const {
       host = "127.0.0.1",
       port = 7878,
@@ -366,7 +449,27 @@ export class Client {
     );
     const c = new Connection(socket);
     try {
-      await once(socket, tls ? "secureConnect" : "connect");
+      try {
+        await once(socket, tls ? "secureConnect" : "connect");
+      } catch (error) {
+        if (
+          !this.#desktop ||
+          (error as NodeJS.ErrnoException).code !== "ECONNREFUSED"
+        )
+          throw error;
+        // the app may have restarted on a new port: read it once more
+        if (again && this.#desktop === "file" && this.#reread()) {
+          socket.destroy();
+          try {
+            return await this.open(false);
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code !== "ECONNREFUSED") throw e;
+          }
+        }
+        throw Object.assign(new Error(NOT_RUNNING, { cause: error }), {
+          code: "ECONNREFUSED",
+        });
+      }
       await c.login(user, password);
       return c;
     } catch (error) {

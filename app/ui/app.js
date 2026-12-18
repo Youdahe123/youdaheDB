@@ -1381,6 +1381,64 @@
   }
   drawHistory();
 
+  /* ── links, the update banner, the first launch ── */
+  // a fixed address by name, in the system browser (open_link, intro.rs)
+  function openLink(name) {
+    if (invoke) invoke('open_link', { name: name }).catch(function (e) { console.error(e); });
+  }
+  $('s-feedback').onclick = function () { openLink('feedback'); };
+
+  // Is a newer version on the download page? Asked at most once a day (the
+  // time of the last answer is kept; on launch and every 6 h it looks
+  // whether a day has passed), never when turned off in ⌘K. Offline, or
+  // with no answer, nothing shows. Dismissing hides that version.
+  var UPDATE_EVERY = 6 * 3600 * 1000, UPDATE_GAP = 24 * 3600 * 1000;
+  var UKEY = 'youdahedb.update.dismissed', ULAST = 'youdahedb.update.last',
+    UFOUND = 'youdahedb.update.found', UOFF = 'youdahedb.update.off';
+  function store(k, v) {
+    try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
+    catch (e) { /* no storage: this launch only */ }
+    return null;
+  }
+  function updatesOn() { return store(UOFF) !== '1'; }
+  function showUpdate(version) {
+    if (!version || !updatesOn() || store(UKEY) === version) return;
+    $('upd-msg').textContent = 'youdaheDB v' + version + ' is out';
+    $('upd').dataset.version = version;
+    $('upd').hidden = false;
+  }
+  function checkUpdate() {
+    if (!invoke || !updatesOn()) return;
+    var last = +store(ULAST) || 0;
+    if (Date.now() - last < UPDATE_GAP) { showUpdate(store(UFOUND)); return; }
+    invoke('update_check').then(function (u) {
+      store(ULAST, String(Date.now()));
+      store(UFOUND, u && u.version ? u.version : null);
+      showUpdate(u && u.version);
+    }, function () { /* offline: say nothing, ask again next time */ });
+  }
+  function toggleUpdates() {
+    if (updatesOn()) { store(UOFF, '1'); $('upd').hidden = true; }
+    else { store(UOFF, null); checkUpdate(); }
+  }
+  $('upd-dl').onclick = function () { openLink('download'); };
+  $('upd-x').onclick = function () {
+    $('upd').hidden = true;
+    try { localStorage.setItem(UKEY, $('upd').dataset.version || ''); } catch (e) { /* hidden for this launch */ }
+  };
+
+  // The first launch after install opens the Tutorial once the intro and its
+  // walkthrough have ended (intro.js calls this when the walkthrough is
+  // finished or closed, also after Replay intro).
+  var FIRST_KEY = 'youdahedb.tutorial.shown';
+  function firstLaunch() {
+    try {
+      if (localStorage.getItem(FIRST_KEY)) return;
+      localStorage.setItem(FIRST_KEY, '1');
+    } catch (e) { return; }
+    setView('tutorial');
+  }
+
   /* ── ⌘K: go to a collection or a view ── */
   var pick = 0, picks = [];
   function searchItems(q) {
@@ -1391,6 +1449,8 @@
     [null].concat(S.projects).forEach(function (p) { items.push({ label: p ? p.name : (S.snap ? S.snap.local_name : 'Local'), k: 'project', go: function () { openProject(p); } }); });
     items.push({ label: 'Open tutorial', k: 'help', go: function () { setView('tutorial'); } });
     items.push({ label: 'Replay intro', k: 'help', go: function () { YIntro.replay(); } });
+    items.push({ label: 'Send feedback', k: 'help', go: function () { openLink('feedback'); } });
+    items.push({ label: 'Check for updates: ' + (updatesOn() ? 'on (turn off)' : 'off (turn on)'), k: 'setting', go: toggleUpdates });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
   }
   function drawSearch() {
@@ -1463,6 +1523,6 @@
   drawLogs(true);
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
   // Show the local welcome and intro (intro.js) on every launch, while the server starts.
-  YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke });
-  if (invoke) { loadProjects(); poll(); } else offline();
+  YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke, toured: firstLaunch });
+  if (invoke) { loadProjects(); poll(); checkUpdate(); setInterval(checkUpdate, UPDATE_EVERY); } else offline();
 })();

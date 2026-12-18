@@ -14,6 +14,7 @@ mod db;
 mod intro;
 mod projects;
 mod sidecar;
+mod update;
 
 use tauri::{Manager, RunEvent, State};
 
@@ -125,6 +126,15 @@ async fn data_dir_bytes(s: State<'_, Sidecar>) -> Result<u64, String> {
 fn open_link(name: String) -> Result<(), String> {
     let url = intro::link(&name).ok_or_else(|| format!("no link named {name:?}"))?;
     intro::open_in_browser(url).map_err(|e| format!("couldn't open {url}: {e}"))
+}
+
+/// A newer youdaheDB on the download page, or `None` (also when offline).
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> Result<Option<update::Available>, String> {
+    let current = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || update::check(&current))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /* ── data: documents, indexes, find and key-value reads ── */
@@ -343,6 +353,7 @@ fn main() {
             project_remove,
             data_dir_bytes,
             open_link,
+            update_check,
             graph_save,
             db_sql,
             graph_walk,

@@ -16,7 +16,7 @@
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var app = null;     // set by init(): setView, setLogTab, restart, invoke
+  var app = null;     // set by init(): setView, setLogTab, restart, invoke, toured
   var stage = 0;      // 0 off, 1 closed (reveal), 2 opened, 5 Get Started, 4 in-app walkthrough
   var timers = [];
   var step = 0;
@@ -181,7 +181,7 @@
     { h: 'Coming soon', view: null, at: '#tree-soon', tag: 'coming soon',
       p: '**Graph visualization** (use Query for nodes, edges and traversals) and the **Agent** (questions about your server, in plain words) are on the way. They’ll show up here and in the activity bar when they ship.' },
     { h: 'Connect your code', view: 'tutorial', at: '#tu-player', tag: 'tutorial',
-      p: 'The **Tutorial** screen (`⌘5`, or **Open tutorial** in `⌘K`) shows how to connect a Python or TypeScript project with `Client.desktop(PORT)`, with your port filled in. Its check turns green when your code writes to this database.' }
+      p: 'The **Tutorial** screen (`⌘5`, or **Open tutorial** in `⌘K`) shows how to connect a Python or TypeScript project with `Client.desktop()`: no port needed, it finds this app’s server itself. Its check turns green when your code writes to this database.' }
   ];
   // **bold** and `code` in a step's text, built as DOM (no innerHTML)
   function rich(el, s) {
@@ -236,6 +236,9 @@
     if (!done) return;
     // finishing on the last step stays on the tutorial it opened
     if (was && app) app.setView(step === STEPS.length - 1 ? 'tutorial' : 'data');
+    // finished or closed: app.js may open a screen of its own now (the
+    // first launch's Tutorial), never over a walkthrough step
+    if (was && app && app.toured) app.toured();
   }
 
   /* ── the spotlight follows its element (it moves as data loads) ── */

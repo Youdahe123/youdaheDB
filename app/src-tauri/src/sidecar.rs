@@ -141,6 +141,8 @@ struct Logs {
 
 struct Shared {
     lifecycle: Mutex<()>,
+    // held while credential.json is written, so writes land in order
+    files: Mutex<()>,
     paths: Paths,
     inner: Mutex<Inner>,
     logs: Mutex<Logs>,
@@ -192,6 +194,7 @@ impl Sidecar {
         Sidecar(Arc::new(Shared {
             paths,
             lifecycle: Mutex::new(()),
+            files: Mutex::new(()),
             inner: Mutex::new(Inner {
                 local_name: "local".into(),
                 phase: Phase::Starting,
@@ -407,8 +410,11 @@ impl Sidecar {
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        cred.save(&p.credential)
-            .map_err(|e| format!("can't save the login to {}: {e}", p.credential.display()))?;
+        let saved = {
+            let _files = lock(&self.0.files);
+            cred.save(&p.credential)
+        };
+        saved.map_err(|e| format!("can't save the login to {}: {e}", p.credential.display()))?;
         self.log(
             "INFO",
             "app",
@@ -451,6 +457,7 @@ impl Sidecar {
                 continue;
             }
             let mut level = "INFO";
+            let mut serving = None;
             {
                 let mut i = lock(&self.0.inner);
                 if i.generation != gen {
@@ -472,9 +479,67 @@ impl Sidecar {
                     if i.phase == Phase::Starting {
                         i.phase = Phase::Running;
                     }
+                    serving = i
+                        .credential
+                        .clone()
+                        .zip(i.pid)
+                        .map(|(c, pid)| (c, addr.port(), pid));
                 }
             }
             self.log(level, "server", line);
+            if let Some((cred, port, pid)) = serving {
+                self.publish_port(gen, &cred, port, pid);
+            }
+        }
+    }
+
+    /// Rewrites credential.json with the port this server picked, so the
+    /// SDKs' `Client.desktop()` finds it without being told.
+    /// Skipped if that server is no longer the current one, so an older
+    /// start can't overwrite a newer port.
+    fn publish_port(&self, gen: u64, cred: &Credential, port: u16, pid: u32) {
+        let path = &self.0.paths.credential;
+        let _files = lock(&self.0.files);
+        {
+            let i = lock(&self.0.inner);
+            if i.generation != gen || i.child.is_none() {
+                return;
+            }
+        }
+        match cred.publish(path, port, pid, env!("CARGO_PKG_VERSION")) {
+            Ok(()) => self.log(
+                "INFO",
+                "app",
+                format!("Client.desktop() will connect to port {port}"),
+            ),
+            Err(e) => self.log(
+                "WARN",
+                "app",
+                format!("can't write the port to {}: {e}", path.display()),
+            ),
+        }
+    }
+
+    /// After a clean stop: the login alone again, with no port to a
+    /// server that's gone.
+    fn unpublish_port(&self) {
+        let _files = lock(&self.0.files);
+        let cred = {
+            let i = lock(&self.0.inner);
+            if i.child.is_some() {
+                return;
+            }
+            i.credential.clone()
+        };
+        let path = &self.0.paths.credential;
+        if let Some(cred) = cred {
+            if let Err(e) = cred.save(path) {
+                self.log(
+                    "WARN",
+                    "app",
+                    format!("can't clear the port in {}: {e}", path.display()),
+                );
+            }
         }
     }
 
@@ -503,6 +568,7 @@ impl Sidecar {
             );
         }
         let _ = fs::remove_file(&self.0.paths.pid_file);
+        self.unpublish_port();
         let mut i = lock(&self.0.inner);
         if i.child.is_none() {
             i.phase = Phase::Stopped;

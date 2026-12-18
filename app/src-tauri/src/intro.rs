@@ -1,6 +1,6 @@
-//! Also the welcome screen's links: the window asks for one by name and this
-//! opens its fixed address in the system browser. The webview can't open
-//! any other address this way.
+//! Also the window's links (welcome screen, update banner, feedback): the
+//! window asks for one by name and this opens its fixed address in the
+//! system browser. The webview can't open any other address this way.
 
 use std::io;
 use std::process::{Command, Stdio};
@@ -17,6 +17,9 @@ pub const LINKS: &[(&str, &str)] = &[
         "writeup",
         "https://news.algorythm.org/p/building-a-distributed-database-from",
     ),
+    // the update banner and Send feedback
+    ("download", "https://youdahedb.dev/download.html"),
+    ("feedback", "https://youdahedb.dev/feedback.html"),
 ];
 
 pub fn link(name: &str) -> Option<&'static str> {
