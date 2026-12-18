@@ -41,6 +41,8 @@ fn fetch() -> Option<String> {
     let out = cmd
         // https only, also across redirects; fail on HTTP errors; 10 s cap
         .args([
+            // first: ~/.curlrc can't change what this does
+            "-q",
             "-fsS",
             "--proto",
             "=https",
@@ -69,21 +71,31 @@ pub fn newer(released: &str, current: &str) -> Option<Available> {
         parse(current.trim().trim_start_matches('v'))?,
     );
     (compare(&a, &b) == Ordering::Greater).then(|| Available {
-        version: released.to_string(),
+        version: a.shown.to_string(),
     })
 }
 
 struct Version<'a> {
+    /// MAJOR.MINOR.PATCH[-PRE], what the banner shows: no build metadata
+    shown: &'a str,
     nums: [u64; 3],
     pre: Option<&'a str>,
 }
 
-/// MAJOR.MINOR.PATCH with an optional -PRERELEASE (build metadata dropped).
+/// Strict semver: MAJOR.MINOR.PATCH, an optional -PRERELEASE and +BUILD,
+/// each dot-separated fields of [0-9A-Za-z-]. Anything else is `None`; the
+/// build metadata is checked, then dropped.
 fn parse(v: &str) -> Option<Version<'_>> {
     if v.is_empty() || v.len() > 64 {
         return None;
     }
-    let v = v.split('+').next()?;
+    let ident =
+        |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
+    let v = match v.split_once('+') {
+        Some((v, build)) if build.split('.').all(ident) => v,
+        Some(_) => return None,
+        None => v,
+    };
     let (core, pre) = match v.split_once('-') {
         Some((c, p)) => (c, Some(p)),
         None => (v, None),
@@ -100,14 +112,14 @@ fn parse(v: &str) -> Option<Version<'_>> {
     if parts.next().is_some() {
         return None;
     }
-    if let Some(p) = pre {
-        let ok =
-            |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
-        if !p.split('.').all(ok) {
-            return None;
-        }
+    if pre.is_some_and(|p| !p.split('.').all(ident)) {
+        return None;
     }
-    Some(Version { nums, pre })
+    Some(Version {
+        shown: v,
+        nums,
+        pre,
+    })
 }
 
 /// Semver precedence: numbers first; a pre-release sorts before its release;
@@ -170,6 +182,12 @@ mod tests {
         assert!(is_newer("0.1.6-beta.10", "0.1.6-beta.2"));
         assert!(is_newer("0.1.6-rc.1", "0.1.6-beta.9"));
         assert!(!is_newer("0.1.5+build.7", "0.1.5"));
+        // build metadata is checked, then never shown
+        assert_eq!(newer("0.1.6+build.7", "0.1.5").unwrap().version, "0.1.6");
+        assert_eq!(
+            newer("0.1.6-rc.1+b-2", "0.1.5").unwrap().version,
+            "0.1.6-rc.1"
+        );
     }
 
     #[test]
