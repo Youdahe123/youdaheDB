@@ -89,6 +89,7 @@ pub mod kind {
     pub const GRAPH_NODES: u8 = 0x28;
     /// Version 3: multi-hop traversals (#99, #129).
     pub const GRAPH_TRAVERSE: u8 = 0x29;
+    /// Version 3: one SQL statement over document collections.
     pub const SQL: u8 = 0x30;
     /// Reserved for upgrading the connection to TLS, not yet accepted.
     pub const STARTTLS: u8 = 0x7F;
@@ -139,6 +140,9 @@ impl ErrorCode {
     pub const INVALID_DOCUMENT: ErrorCode = ErrorCode(12);
     /// Version 2: a find on an index that is still being built (#128).
     pub const INDEX_BUILDING: ErrorCode = ErrorCode(13);
+    /// A request that writes, from a read-only user (#129). Nothing ran;
+    /// the connection stays open.
+    pub const READ_ONLY: ErrorCode = ErrorCode(14);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -425,6 +429,60 @@ impl Request {
             _ => 1,
         }
     }
+
+    /// Whether this request changes data. A read-only user's writes are
+    /// refused before they run (#129). Every request is listed, so a new
+    /// one must be classified here before it compiles.
+    pub fn is_write(&self) -> bool {
+        match self {
+            Request::Put { .. }
+            | Request::Delete { .. }
+            | Request::DocInsert { .. }
+            | Request::DocReplace { .. }
+            | Request::DocUpsert { .. }
+            | Request::DocPatch { .. }
+            | Request::DocDelete { .. }
+            | Request::CreateIndex { .. }
+            | Request::DropIndex { .. }
+            | Request::GraphAddNode { .. }
+            | Request::GraphRemoveNode { .. }
+            | Request::GraphAddEdge { .. }
+            | Request::GraphRemoveEdge { .. } => true,
+            // Only a SELECT reads; INSERT, UPDATE, DELETE and CREATE TABLE
+            // write. Anything that does not start with the SELECT keyword,
+            // even a parse error, counts as a write, so a read-only user is
+            // refused before the parser sees it.
+            Request::Sql { statement, .. } => !sql_is_select(statement),
+            Request::Hello { .. }
+            | Request::Auth { .. }
+            | Request::Ping
+            | Request::Get { .. }
+            | Request::Scan { .. }
+            | Request::DocGet { .. }
+            | Request::DocScan { .. }
+            | Request::Collections { .. }
+            | Request::Indexes { .. }
+            | Request::Find { .. }
+            | Request::GraphNode { .. }
+            | Request::GraphEdge { .. }
+            | Request::GraphNeighbours { .. }
+            | Request::Graphs { .. }
+            | Request::GraphNodes { .. }
+            | Request::GraphTraverse { .. } => false,
+        }
+    }
+}
+
+/// True when `statement` starts with the SELECT keyword, read the way the
+/// SQL parser reads it: leading whitespace skipped, case ignored, and the
+/// keyword not followed by an identifier character.
+fn sql_is_select(statement: &str) -> bool {
+    let rest = statement.trim_start().as_bytes();
+    rest.get(..6)
+        .is_some_and(|w| w.eq_ignore_ascii_case(b"SELECT"))
+        && !rest
+            .get(6)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1816,9 +1874,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_select_is_a_sql_read() {
+        let sql = |q: &str| Request::Sql {
+            statement: q.into(),
+            params: "[]".into(),
+        };
+        for q in [
+            "SELECT * FROM t",
+            " \n\tselect id FROM t",
+            "Select\n* FROM t",
+            "SELECT",
+        ] {
+            assert!(!sql(q).is_write(), "{q:?}");
+        }
+        for q in [
+            "INSERT INTO t (id) VALUES (1)",
+            "UPDATE t SET a = 1 WHERE id = 1",
+            "DELETE FROM t WHERE id = 1",
+            "CREATE TABLE t (id TEXT)",
+            "SELECTED",
+            "SELECT_",
+            "SELEC",
+            "",
+            "-- SELECT",
+            "(SELECT * FROM t)",
+        ] {
+            assert!(sql(q).is_write(), "{q:?}");
+        }
+    }
+
+    #[test]
     fn traverse_round_trips_and_its_size_is_counted_exactly() {
         let req = traverse_req();
         assert_eq!(req.since(), 3);
+        assert!(!req.is_write());
         let f = split(&req.encode(9));
         assert_eq!(f.kind, kind::GRAPH_TRAVERSE);
         assert_eq!(Request::decode(f.kind, &f.body).unwrap(), req);

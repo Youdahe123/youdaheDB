@@ -1,8 +1,9 @@
-# Release binaries (#124). On a v* tag: build the server and CLI for every
-# platform, smoke-test each build, build the desktop app's ad-hoc-signed Mac
-# and Linux installers (#132: .dmg, .AppImage; Windows waits for #146), then
-# publish one GitHub Release with every archive, installer and SHA256SUMS. A
-# pull request that changes this file builds and smoke-tests without publishing.
+# Release binaries (#124). On a v* tag: build the server, CLI and MCP server
+# for every platform, smoke-test each build, build the desktop app's
+# ad-hoc-signed Mac and Linux installers (#132: .dmg, .AppImage; Windows waits
+# for #146), then publish one GitHub Release with every archive, installer and
+# SHA256SUMS. A pull request that changes this file builds and smoke-tests
+# without publishing.
 name: Release
 
 on:
@@ -64,7 +65,7 @@ jobs:
       - name: Build
         run: >
           cargo +stable build --release --locked --target ${{ matrix.target }}
-          --bin youdahedb-server --bin youdahedb-cli
+          --bin youdahedb-server --bin youdahedb-cli --bin youdahedb-mcp
 
       - name: Smoke test
         run: .github/release-smoke.sh target/${{ matrix.target }}/release ${{ steps.version.outputs.version }}
@@ -78,7 +79,7 @@ jobs:
           mkdir -p "dist/$name"
           ext=""
           [ "${{ runner.os }}" = Windows ] && ext=".exe"
-          for b in youdahedb-server youdahedb-cli; do
+          for b in youdahedb-server youdahedb-cli youdahedb-mcp; do
             cp "target/${{ matrix.target }}/release/$b$ext" "dist/$name/"
           done
           cp README.md LICENSE "dist/$name/"

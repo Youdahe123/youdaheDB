@@ -17,6 +17,10 @@ path = "src/bin/server.rs"
 name = "youdahedb-cli"
 path = "src/bin/cli.rs"
 
+[[bin]]
+name = "youdahedb-mcp"
+path = "src/bin/mcp.rs"
+
 # cargo-fuzz builds with --cfg fuzzing (checksums pass, see record::crc_matches)
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

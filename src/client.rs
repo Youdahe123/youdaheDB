@@ -317,6 +317,91 @@ impl Options {
     }
 }
 
+/// Most bytes read from a password file (or stdin) looking for its first
+/// line.
+pub const MAX_PASSWORD_FILE: u64 = 64 * 1024;
+
+/// Reads a password from the first line of the file at `path` (a trailing
+/// `\r` dropped), for `youdahedb-cli` and `youdahedb-mcp`, so a password
+/// never has to sit on a command line where `ps` shows it.
+///
+/// Only a regular file is read: opening a FIFO would block forever. That is
+/// checked before opening (so nothing blocks) and again on the open file
+/// (so what's checked is what's read). On unix the file must not be
+/// readable or writable by group or others (`chmod 600`), and must be the
+/// same file (device and inode) before and after opening. At most 64 KiB
+/// is read. The error says what was wrong, naming the file; an empty
+/// password is an error too.
+// a binary helper living in the library: it reads the real file system
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
+pub fn read_password_file(path: &std::path::Path) -> io::Result<String> {
+    let shown = path.display();
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{shown}: {e}"));
+    let not_file = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{shown} is not a regular file"),
+        )
+    };
+    let before = std::fs::metadata(path).map_err(named)?;
+    if !before.is_file() {
+        return Err(not_file());
+    }
+    let f = std::fs::File::open(path).map_err(named)?;
+    let meta = f.metadata().map_err(named)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{shown} changed while being opened"),
+            ));
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{shown} is readable by other users; run `chmod 600 {shown}`"),
+            ));
+        }
+    }
+    if !meta.is_file() {
+        return Err(not_file());
+    }
+    let mut first = Vec::new();
+    io::BufRead::read_until(
+        &mut io::BufReader::new(f.take(MAX_PASSWORD_FILE)),
+        b'\n',
+        &mut first,
+    )
+    .map_err(named)?;
+    let pw = password_line(first, &shown.to_string())?;
+    if pw.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the password in {shown} is empty"),
+        ));
+    }
+    Ok(pw)
+}
+
+/// The first line of `bytes` (read from `from`), without its `\n` or
+/// `\r\n`. Only that line has to be UTF-8: what follows doesn't matter.
+pub fn password_line(mut bytes: Vec<u8>, from: &str) -> io::Result<String> {
+    if let Some(n) = bytes.iter().position(|&b| b == b'\n') {
+        bytes.truncate(n);
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the password in {from} is not UTF-8"),
+        )
+    })
+}
+
 /// One connection, one request at a time. Reconnects (and logs in again)
 /// by itself after a failure.
 pub struct Client {
@@ -934,6 +1019,64 @@ impl Client {
         }
     }
 
+    /// Sends one request as it is and returns the server's success answer;
+    /// an error answer comes back as [`Error::Server`]. For callers that
+    /// build requests themselves (the MCP server, #129). Retried like the
+    /// typed calls, except DOC_INSERT and SQL, which are sent once. Hello and Auth
+    /// are refused: the client logs in by itself.
+    pub fn send(&mut self, req: &Request) -> Result<Response> {
+        let want = match req {
+            Request::Hello { .. } | Request::Auth { .. } => {
+                return Err(Error::InvalidInput(
+                    "Hello and Auth are the client's own; it logs in by itself".into(),
+                ))
+            }
+            Request::Ping => kind::PONG,
+            Request::Get { .. }
+            | Request::DocGet { .. }
+            | Request::DocPatch { .. }
+            | Request::GraphNode { .. }
+            | Request::GraphEdge { .. }
+            | Request::Sql { .. } => kind::VALUE,
+            Request::Put { .. }
+            | Request::Delete { .. }
+            | Request::DocInsert { .. }
+            | Request::DocReplace { .. }
+            | Request::DocUpsert { .. }
+            | Request::DocDelete { .. }
+            | Request::CreateIndex { .. }
+            | Request::DropIndex { .. }
+            | Request::GraphAddNode { .. }
+            | Request::GraphRemoveNode { .. }
+            | Request::GraphAddEdge { .. }
+            | Request::GraphRemoveEdge { .. } => kind::OK,
+            Request::Scan { .. }
+            | Request::DocScan { .. }
+            | Request::Collections { .. }
+            | Request::Indexes { .. }
+            | Request::Find { .. }
+            | Request::GraphNeighbours { .. }
+            | Request::Graphs { .. }
+            | Request::GraphNodes { .. } => kind::ROWS,
+            Request::GraphTraverse { .. } => kind::TRAVERSAL,
+        };
+        let since = req.since();
+        if since > 1 {
+            self.with_retry(|c| c.ensure_connected())?;
+            if self.version < since {
+                return Err(Error::Protocol(format!(
+                    "the server speaks protocol version {}; this request needs version {since}",
+                    self.version
+                )));
+            }
+        }
+        if matches!(req, Request::DocInsert { .. } | Request::Sql { .. }) {
+            self.call_once(req, want)
+        } else {
+            self.call(req, want)
+        }
+    }
+
     // graphs need protocol version 3
     fn need_v3(&mut self) -> Result<()> {
         self.with_retry(|c| c.ensure_connected())?;
@@ -1106,6 +1249,8 @@ impl Client {
                         | ErrorCode::CONFLICT
                         | ErrorCode::NOT_FOUND
                         | ErrorCode::INVALID_DOCUMENT
+                        | ErrorCode::INDEX_BUILDING
+                        | ErrorCode::READ_ONLY
                 ) =>
             {
                 self.in_flight = false

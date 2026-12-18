@@ -53,6 +53,7 @@ pub mod json;
 pub mod log;
 mod lsm;
 mod manifest;
+pub mod mcp;
 mod memtable;
 mod merge;
 pub mod raft;

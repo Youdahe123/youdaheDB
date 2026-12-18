@@ -383,10 +383,44 @@ fn rows(affected: usize, scanned: usize, items: Vec<Value>) -> Result<String> {
     Ok(out)
 }
 
+/// Why [`Engine::sql_as`] didn't run a statement.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SqlError {
+    /// The statement parsed, it writes, and the caller is read-only (#129).
+    /// Nothing ran.
+    ReadOnly,
+    /// Anything else: syntax, parameters, or an error while it ran.
+    Other(String),
+}
+
 impl Engine {
     /// Execute one statement. A mutation addresses one primary key.
     pub fn sql(&self, text: &str, params: &[Value]) -> Result<String> {
-        let Statement { table, action } = parse(text, params)?;
+        self.sql_as(text, params, false).map_err(|e| match e {
+            SqlError::ReadOnly => "read-only".into(),
+            SqlError::Other(e) => e,
+        })
+    }
+
+    /// [`Engine::sql`] for a caller that may be read-only: with `read_only`,
+    /// only a parsed SELECT runs; every other statement is
+    /// [`SqlError::ReadOnly`]. The check is on the parsed statement, not
+    /// its text, so it holds whatever the text looks like.
+    pub fn sql_as(
+        &self,
+        text: &str,
+        params: &[Value],
+        read_only: bool,
+    ) -> std::result::Result<String, SqlError> {
+        let stmt = parse(text, params).map_err(SqlError::Other)?;
+        if read_only && !matches!(stmt.action, Action::Select { .. }) {
+            return Err(SqlError::ReadOnly);
+        }
+        self.run_sql(stmt).map_err(SqlError::Other)
+    }
+
+    fn run_sql(&self, stmt: Statement) -> Result<String> {
+        let Statement { table, action } = stmt;
         let key = format!("\0sql\0{table}");
         if let Action::Create(fields, conditional) = action {
             unique(&fields)?;

@@ -222,7 +222,7 @@ Response body (TRAVERSAL):
 
 **Size.** An answer is at most one response frame. The 4 MiB path-bytes cap keeps it close, but the encoding adds 4 bytes per node and per step, so a walk at every cap can pass the frame by a few KiB. If the paths would take it past that, the server keeps them in order up to the frame and leaves the rest out, with `truncated` 1 and `reason` 4 (size). The answer is charged to the memory budget like a SCAN page: a full frame while the walk runs, then twice the body until it's sent. The walk's own working memory (the nodes it has seen, at most one per visit) isn't charged.
 
-Errors: a missing start node is `NOT_FOUND`; a bad graph name, id, label, filter value or limit is `INVALID_DOCUMENT`.
+Errors: a missing start node is `NOT_FOUND`; a bad graph name, id, label, filter value or limit is `INVALID_DOCUMENT`. A read-only user may traverse.
 
 ## Indexes
 
@@ -264,6 +264,7 @@ Every write keeps index entries in the same atomic batch as its document, so aft
 | 11 | NOT_FOUND | no | version 2: DOC_REPLACE, DOC_PATCH or DOC_DELETE of a document that doesn't exist; DROP_INDEX or FIND with no such index. Version 3: removing a node or edge that doesn't exist, or an edge to a missing node |
 | 12 | INVALID_DOCUMENT | no | version 2: a bad collection name, id, document, patch, index path or find condition. Version 3: a bad graph name, node id, label, properties or neighbours cursor |
 | 13 | INDEX_BUILDING | no | version 2: FIND on an index still being built; retry later |
+| 14 | READ_ONLY | no | the logged-in user is read-only and the request writes: PUT, DELETE, DOC_INSERT, DOC_REPLACE, DOC_UPSERT, DOC_PATCH, DOC_DELETE, CREATE_INDEX, DROP_INDEX, GRAPH_ADD_NODE, GRAPH_REMOVE_NODE, GRAPH_ADD_EDGE, GRAPH_REMOVE_EDGE, and SQL unless the statement starts with the SELECT keyword and parses as a SELECT. Nothing ran |
 
 A client must treat a code it doesn't know as a generic failure: new codes can arrive without a new version.
 

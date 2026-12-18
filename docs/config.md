@@ -117,11 +117,13 @@ format = "text"
 
 ```
 $ printf '%s\n' "$PASSWORD" | youdahedb-server --users-file users --add-user alice
+$ printf '%s\n' "$PASSWORD" | youdahedb-server --users-file users --add-user agent --read-only
 $ youdahedb-server --users-file users --remove-user alice
 ```
 
 - **The password** is the first line of stdin. std can't turn off terminal echo, so pipe it in rather than typing it.
 - **Iterations:** the first `--add-user` creates the file. `--iterations N` sets its count then: 4,096 to 1,000,000, with 100,000 the default. Clients run PBKDF2 at every login and must finish within the 5 s handshake.
+- **Read-only users** ([#129](https://github.com/Youdahe123/youdaheDB/issues/129)): `--read-only` marks the user so. The server refuses every request from it that writes (PUT, DELETE, document writes, index create and drop, graph adds and removes) with `READ_ONLY`, without running it. Use one for AI agents ([mcp.md](mcp.md)). `--add-user` without `--read-only` makes the user read-write, even one that was read-only. In the file, a read-only user's line ends in `:ro`; files from before this still load.
 - **Writes** go to a private temp file, then fsync and rename, so a crash never leaves a half-written file.
 - **The server reads the file once**, at start. Restart it to pick up changes.
 - **It refuses to start** if group or others can read the file (anything other than `chmod 600`). Its verifiers plus one sniffed login are enough to impersonate a user.

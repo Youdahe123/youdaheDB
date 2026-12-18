@@ -450,3 +450,45 @@ fn sql_order_across_pages_and_bound_data() {
         assert!(sql::parse(bad, &[]).is_err(), "{bad}");
     }
 }
+
+// #129: read-only is decided on the parsed statement. Every write the
+// grammar has parses, is refused, and changes nothing; SELECT runs.
+#[test]
+fn sql_read_only_refuses_every_parsed_write_and_runs_select() {
+    use crate::docs::sql::SqlError;
+    let (_env, e) = db(351);
+    e.sql("CREATE TABLE t (id TEXT PRIMARY KEY, name TEXT)", &[])
+        .unwrap();
+    e.sql("INSERT INTO t (id,name) VALUES ('a','Ada')", &[])
+        .unwrap();
+    for w in [
+        "CREATE TABLE u (id TEXT PRIMARY KEY)",
+        "CREATE TABLE IF NOT EXISTS t (id TEXT PRIMARY KEY)",
+        "INSERT INTO t (id,name) VALUES ('b','Bob')",
+        "UPDATE t SET name = 'x' WHERE id = 'a'",
+        "DELETE FROM t WHERE id = 'a'",
+        "  delete from t where id = 'a';",
+    ] {
+        assert_eq!(e.sql_as(w, &[], true), Err(SqlError::ReadOnly), "{w}");
+    }
+    // parameters bind before the check, and the write is still refused
+    assert_eq!(
+        e.sql_as(
+            "INSERT INTO t (id,name) VALUES (?,?)",
+            &[j(r#""c""#), j(r#""C""#)],
+            true
+        ),
+        Err(SqlError::ReadOnly)
+    );
+    // a statement that doesn't parse is a plain error, not a refusal
+    assert!(matches!(
+        e.sql_as("SELECT * FROM t; DELETE FROM t WHERE id = 'a'", &[], true),
+        Err(SqlError::Other(_))
+    ));
+    let rows = j(&e.sql_as("SELECT * FROM t", &[], true).unwrap());
+    assert_eq!(rows.get("rows"), Some(&j(r#"[{"id":"a","name":"Ada"}]"#)));
+    assert!(e.sql_as("SELECT * FROM u", &[], true).is_err());
+    // the same writes run for a read-write caller
+    e.sql_as("UPDATE t SET name = 'x' WHERE id = 'a'", &[], false)
+        .unwrap();
+}
