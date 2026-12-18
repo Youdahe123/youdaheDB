@@ -468,3 +468,11 @@ footer.foot  { view-transition-name: sitefoot }
   .ann-dot{animation:none}
   .ann-msg{transition:none}
 }
+
+/* live status after the footer's Status link (site.js); a square and a word */
+.foot .foot-st{display:inline-flex;align-items:center;gap:6px;margin-left:-12px;
+  font-family:var(--mono);font-size:11px;color:var(--t2)}
+.foot-st i{width:7px;height:7px;flex:none;background:var(--t4)}
+.foot-st[data-state=up] i{background:var(--st-good)}
+.foot-st[data-state=degraded] i{background:var(--st-warn)}
+.foot-st[data-state=down] i{background:var(--st-crit)}

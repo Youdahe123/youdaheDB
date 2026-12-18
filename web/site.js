@@ -163,22 +163,41 @@ function downloadLink() {
   });
 }
 
-/* ── status link in the footer ─────────────────────────────
-   Footers are static per page; this adds the one link they all share,
-   before the right-aligned credit. */
-function statusLink() {
-  document.querySelectorAll('.foot .in').forEach(function (row) {
-    if (row.querySelector('a[href="status.html"]')) return;
-    var sep = document.createElement('span');
-    sep.className = 'sep';
-    sep.textContent = '/';
-    var link = document.createElement('a');
-    link.href = 'status.html';
-    link.textContent = 'Status';
-    var credit = row.querySelector('[style*="margin-left:auto"]');
-    row.insertBefore(sep, credit);
-    row.insertBefore(link, credit);
-  });
+/* ── live status in the footer ────────────────────────────
+   Every footer has a static Status link. Once the page is idle this adds a
+   square + word after it from /api/status (cached a minute on the server,
+   and here per tab). Without JS, or if the call fails, it is just the link. */
+var FOOT_WORDS = { up: 'All systems operational', degraded: 'Degraded', down: 'Outage' };
+function footStatus() {
+  if (/\/status\.html$/.test(location.pathname)) return;
+  var link = document.querySelector('.foot a[href="status.html"]');
+  if (!link || !window.fetch) return;
+  function show(overall) {
+    if (!FOOT_WORDS[overall] || link.nextSibling && link.nextSibling.className === 'foot-st') return;
+    var el = document.createElement('a');
+    el.className = 'foot-st';
+    el.href = 'status.html';
+    el.setAttribute('data-state', overall);
+    el.innerHTML = '<i aria-hidden="true"></i>';
+    el.appendChild(document.createTextNode(FOOT_WORDS[overall]));
+    link.parentNode.insertBefore(el, link.nextSibling);
+  }
+  try {
+    var hit = JSON.parse(sessionStorage.getItem('ydb-status') || 'null');
+    if (hit && Date.now() - hit.at < 60000) return show(hit.overall);
+  } catch (e) {}
+  function load() {
+    fetch('/api/status', { headers: { Accept: 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !FOOT_WORDS[d.overall]) return;
+        try { sessionStorage.setItem('ydb-status', JSON.stringify({ at: Date.now(), overall: d.overall })); } catch (e) {}
+        show(d.overall);
+      })
+      .catch(function () {});
+  }
+  if (window.requestIdleCallback) requestIdleCallback(load, { timeout: 4000 });
+  else setTimeout(load, 1500);
 }
 
 /* ── reveal on scroll ─────────────────────────────────────
@@ -256,7 +275,11 @@ function announce() {
   });
 }
 
-function boot() { announce(); progress(); palette(); downloadLink(); statusLink(); reveal(); }
+function boot() {
+  announce(); progress(); palette(); downloadLink(); reveal();
+  if (document.readyState === 'complete') footStatus();
+  else addEventListener('load', footStatus);
+}
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', boot);
 else boot();
 
