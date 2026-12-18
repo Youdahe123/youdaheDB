@@ -197,14 +197,18 @@ OK
 - **Passwords** come from a `chmod 600` file or `$YOUDAHEDB_PASSWORD`. Never a flag, since anyone on the machine can see a command line in `ps`.
 - **`--help`** has the details.
 
-### From an AI agent
+### Use youdaheDB from Claude
 
-`youdahedb-mcp` ([#129](https://github.com/Youdahe123/youdaheDB/issues/129)) serves youdaheDB to agents as [Model Context Protocol](https://modelcontextprotocol.io) tools over stdio: list collections, get and find documents, scan keys, walk graphs. It logs in as an existing user; give it a read-only one. Writes need `--allow-writes`, and every result is capped. Setup for Claude Code and Claude Desktop is in [docs/mcp.md](docs/mcp.md):
+`youdahedb-mcp` ([#129](https://github.com/Youdahe123/youdaheDB/issues/129)) serves youdaheDB to Claude as [Model Context Protocol](https://modelcontextprotocol.io) tools over stdio: list collections, get and find documents, scan keys, walk graphs. It ships in the release archive next to `youdahedb-server`. It logs in as an existing user, so give it a read-only one and put that password alone in a `chmod 600` file. Writes stay off unless you add `--allow-writes`, and every answer is capped at 64 KiB.
 
 ```
 $ printf '%s\n' "$PASSWORD" | youdahedb-server --users-file users --add-user agent --read-only
-$ claude mcp add youdahedb -- youdahedb-mcp --addr 127.0.0.1:7878 --user agent --password-file ~/.youdahedb/agent.pw
+$ claude mcp add youdahedb -- /usr/local/bin/youdahedb-mcp --addr 127.0.0.1:7878 --user agent --password-file ~/.youdahedb/agent.pw
 ```
+
+For Claude Desktop, put `{"mcpServers":{"youdahedb":{"command":"/usr/local/bin/youdahedb-mcp","args":["--addr","127.0.0.1:7878","--user","agent","--password-file","/Users/you/.youdahedb/agent.pw"]}}}` in `claude_desktop_config.json` (Settings, Developer, Edit Config) and restart it. Use absolute paths, since Desktop doesn't expand `~`.
+
+The desktop app bundles only `youdahedb-server`, not the MCP server, so install `youdahedb-mcp` from the release archive. The app's server picks a new port on every launch, and the status bar shows it; use that for `--addr`. The app's own login (`credential.json` in the app-data folder) is the read-write `admin`, so don't hand it to an agent. Add a read-only user to the app's `users` file with the bundled server instead (`printf '%s\n' "$PASSWORD" | "/Applications/youdaheDB.app/Contents/MacOS/youdahedb-server" --users-file ~/Library/Application\ Support/dev.youdahedb.desktop/users --add-user agent --read-only`), then relaunch the app. [docs/mcp.md](docs/mcp.md) covers every flag and tool.
 
 ### From Rust
 
