@@ -1,4 +1,34 @@
-# Private desktop beta
+# Downloads and the (former) private beta
+
+## Public downloads
+
+The waitlist is over: anyone can download. `/download.html` links to
+`GET /api/download/:platform` (`mac-arm`, `mac-intel`, `linux`, no auth),
+which 302-redirects to the GitHub release asset of the current version
+(`beta_settings.current_version`, the version the admin Releases card picks;
+0.1.4 if that's missing):
+
+- mac-arm: `youdahedb-app-X-aarch64-apple-darwin.dmg`
+- mac-intel: `youdahedb-app-X-x86_64-apple-darwin.dmg`
+- linux: `youdahedb-app-X-x86_64-unknown-linux-gnu.AppImage`
+
+Each GET logs an anonymous `download` event whose detail is
+`<platform> <version> <country>` (Cloudflare's `request.cf.country`, `XX` if
+unknown). No IP, member, email or user agent. 30 requests per IP per 10
+minutes (`beta_limits` keeps only a digest of the IP until the window ends);
+a failing D1 never blocks the redirect. `/api/beta/release` also returns
+`sizes` per platform; publishing a release stores them as `sizes:<version>`
+in `beta_settings`. The admin overview shows the total, a per-day series by
+platform, and platforms and countries.
+
+The signed-in `/api/beta/installer` (KV) still works for old links.
+/access.html keeps only the access-code box (invite codes and the admin
+secret); a valid invite code just goes to /download.html. The email
+passcode and survey routes stay in api.mjs but no page uses them, and the
+Supabase waitlist table stays as it is.
+
+Production: nothing new to migrate. `npx wrangler deploy` picks up the
+`/api/download/*` entry in `run_worker_first`.
 
 ## Review on this Mac
 
