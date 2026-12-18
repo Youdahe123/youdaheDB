@@ -262,9 +262,8 @@
 
   // ── session ──
   function signedOut(message = "") {
-    // There is no login form here: the admin secret goes in the access-code
-    // box on /access.html, which signs in and comes back.
-    if (!message || message === "Signed out.") return location.replace("/access.html");
+    // No session: show the password form here. The access-code box on
+    // /access.html signs in too and comes back.
     document.body.classList.add("out");
     clearInterval(st.timer);
     st.data = {};
@@ -297,7 +296,7 @@
     e.preventDefault();
     const token = $("token").value.trim();
     if (!token) {
-      $("login-err").textContent = "Paste the token first.";
+      $("login-err").textContent = "Enter the admin password first.";
       return;
     }
     $("login-btn").disabled = true;

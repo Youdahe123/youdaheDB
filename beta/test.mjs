@@ -9,6 +9,8 @@ import { fakeReleases } from "./demo.mjs";
 import { FALLBACK } from "./releases.mjs";
 import { canonicalCode, hashCode } from "./codes.mjs";
 import { download } from "./download.mjs";
+import { status, record, buckets, incidents, runChecks } from "./status.mjs";
+import worker from "./worker.mjs";
 
 // `trip`: wait a macrotask before each query, like a D1 round trip, so
 // parallel requests interleave between statements.
@@ -944,4 +946,282 @@ test("site: no registry install command for a registry that's switched off", asy
     assert.match(html, /data-install="py"/, page);
     assert.match(html, /<script src="sdk\.js/, page);
   }
+});
+
+// ── public status ──
+// A fake upstream: every registry on `v` unless overridden. Counts calls.
+function upstream(over = {}) {
+  const calls = [];
+  const fetch = async (url) => {
+    calls.push(url);
+    for (const [part, answer] of Object.entries(over)) if (url.includes(part)) return answer(url);
+    if (url.includes("api.github.com")) return Response.json({ tag_name: "v0.1.6", draft: false });
+    if (url.includes("pypi.org")) return Response.json({ info: { version: "0.1.6" } });
+    if (url.includes("npmjs.org")) return Response.json({ "dist-tags": { latest: "0.1.6" } });
+    throw Error("unexpected " + url);
+  };
+  return { fetch, calls };
+}
+function statusFixture(over) {
+  const { services, sql } = fixture();
+  sql.exec("INSERT INTO beta_releases(version,tag,kv_key,sha256,size) VALUES('0.1.6','v0.1.6','k','" + "0".repeat(64) + "',1)");
+  sql.exec("INSERT INTO beta_settings VALUES('current_version','0.1.6')");
+  const up = upstream(over);
+  const cache = {};
+  const get = async () => (await status(new Request("https://test.invalid/api/status"), { db: services.db, fetch: up.fetch, cache })).json();
+  return { get, up, cache, sql, services };
+}
+test("status: shape, all up, overall is the worst", async () => {
+  const { get, up } = statusFixture();
+  const r = await get();
+  assert.equal(r.overall, "up");
+  assert.equal(r.version, "0.1.6");
+  assert.ok(Number.isFinite(Date.parse(r.checkedAt)));
+  assert.deepEqual(r.checks.map((c) => c.id), ["website", "downloads", "database", "release", "pypi", "npm"]);
+  for (const c of r.checks) {
+    assert.deepEqual(Object.keys(c).sort(), ["days", "detail", "id", "latencyMs", "name", "status", "uptime30d"]);
+    assert.equal(c.days.length, 90);
+    assert.equal(c.uptime30d, null); // no history yet
+    assert.equal(c.status, "up", c.id);
+  }
+  assert.ok(Number.isInteger(r.checks.find((c) => c.id === "database").latencyMs));
+  assert.deepEqual([r.incidents, r.history, r.stale], [[], true, false]);
+  assert.ok(up.calls.some((u) => u.endsWith("/releases/tags/v0.1.6")));
+  // One down beats one degraded.
+  const mixed = await statusFixture({
+    "npmjs.org": () => Response.json({ "dist-tags": { latest: "0.1.5" } }),
+    "api.github.com": () => new Response("{}", { status: 404 }),
+  }).get();
+  assert.equal(mixed.overall, "down");
+  assert.equal(mixed.checks.find((c) => c.id === "release").detail, "v0.1.6 not on GitHub");
+});
+test("status: a registry behind the current release is degraded", async () => {
+  const r = await statusFixture({ "npmjs.org": () => Response.json({ "dist-tags": { latest: "0.1.5" } }) }).get();
+  const npm = r.checks.find((c) => c.id === "npm");
+  assert.equal(npm.status, "degraded");
+  assert.equal(npm.detail, "npm on 0.1.5, latest release 0.1.6");
+  assert.equal(r.overall, "degraded");
+});
+test("status: an upstream that throws is unreachable, and nothing leaks", async () => {
+  const secret = "ECONNRESET at /srv/secret-token-abc";
+  const { get, sql, up } = statusFixture({ "pypi.org": () => { throw Error(secret); } });
+  const r = await get();
+  const pypi = r.checks.find((c) => c.id === "pypi");
+  assert.deepEqual([pypi.status, pypi.detail, pypi.latencyMs], ["down", "unreachable", null]);
+  assert.equal(r.overall, "down");
+  assert.doesNotMatch(JSON.stringify(r), /ECONNRESET|secret|stack|Error/);
+  assert.equal(up.calls.filter((u) => u.includes("pypi.org")).length, 2); // retried once
+  // A broken database is unreachable too, with the same plain words.
+  const broken = { get: async () => { throw Error("D1_ERROR: " + secret); } };
+  const d = await (await status(new Request("https://test.invalid/api/status"), { db: broken, fetch: upstream().fetch, cache: {} })).json();
+  assert.equal(d.checks.find((c) => c.id === "database").detail, "unreachable");
+  assert.equal(d.checks.find((c) => c.id === "downloads").detail, "unreachable");
+  assert.doesNotMatch(JSON.stringify(d), /D1_ERROR|secret/);
+  sql.close?.();
+});
+test("status: the result is cached, so a second call fetches nothing", async () => {
+  const { get, up, cache } = statusFixture();
+  const [a, b] = await Promise.all([get(), get()]);
+  const first = up.calls.length;
+  assert.equal(first, 3);
+  const c = await get();
+  assert.equal(up.calls.length, first);
+  assert.equal(a.checkedAt, c.checkedAt);
+  assert.equal(b.checkedAt, c.checkedAt);
+  cache.at -= 61 * 1000;
+  await get();
+  assert.equal(up.calls.length, first + 3);
+  // Only GET and HEAD.
+  const post = await status(new Request("https://test.invalid/api/status", { method: "POST" }), { db: null, fetch: up.fetch, cache: {} });
+  assert.equal(post.status, 405);
+});
+test("status: routed first by the Worker and wrangler, with the 5-minute cron", () => {
+  const src = readFileSync(new URL("worker.mjs", import.meta.url), "utf8");
+  assert.match(src, /path === "\/api\/status"/);
+  for (const f of ["../wrangler.jsonc", "wrangler.example.jsonc"]) {
+    const conf = readFileSync(new URL(f, import.meta.url), "utf8");
+    assert.match(conf, /"\/api\/status"/, f);
+    assert.match(conf, /"crons":\s*\["\*\/5 \* \* \* \*"\]/, f);
+  }
+  assert.equal(typeof worker.scheduled, "function");
+});
+test("status: the cron writes one row per check, rolls up the day, prunes 90 days", async () => {
+  const { sql, services, up } = statusFixture();
+  const now = Date.now();
+  const at = Math.floor(now / 1000);
+  const old = at - 91 * 86400;
+  const oldDay = new Date(old * 1000).toISOString().slice(0, 10);
+  sql.prepare("INSERT INTO status_checks VALUES(?,?,?,?)").run(old, "npm", "down", null);
+  sql.prepare("INSERT INTO status_checks VALUES(?,?,?,?)").run(at - 86400, "npm", "up", 50);
+  sql.prepare("INSERT INTO status_daily(id,day,down) VALUES(?,?,?)").run("npm", oldDay, 3);
+  const result = await record({ db: services.db, fetch: up.fetch, now: () => now });
+  assert.equal(result.checks.length, 6);
+  const rows = sql.prepare("SELECT id,status,at FROM status_checks WHERE at=? ORDER BY id").all(at);
+  assert.equal(rows.length, 6);
+  assert.ok(rows.every((r) => r.status === "up"));
+  assert.equal(sql.prepare("SELECT count(*) n FROM status_checks WHERE at<?").get(at - 90 * 86400).n, 0);
+  assert.equal(sql.prepare("SELECT count(*) n FROM status_checks").get().n, 7);
+  assert.equal(sql.prepare("SELECT count(*) n FROM status_daily WHERE day=?").get(oldDay).n, 0);
+  await record({ db: services.db, fetch: up.fetch, now: () => now + 300000 });
+  const today = new Date(now).toISOString().slice(0, 10);
+  assert.deepEqual({ ...sql.prepare("SELECT up,degraded,down FROM status_daily WHERE id='npm' AND day=?").get(today) }, { up: 2, degraded: 0, down: 0 });
+  // A broken store or run never throws out of the cron.
+  const broken = { get: async () => { throw Error("x"); }, batch: async () => { throw Error("D1 down"); } };
+  assert.equal(await record({ db: broken, fetch: up.fetch }), null);
+  assert.equal(await record({ db: services.db, run: async () => { throw Error("boom"); } }), null);
+  const d1 = { prepare() { throw Error("binding gone"); }, batch() { throw Error("binding gone"); } };
+  await worker.scheduled({}, { BETA_DB: d1 }, { waitUntil() {} });
+  await worker.scheduled({}, {}, { waitUntil() {} });
+});
+test("status: daily buckets and 30-day uptime, with empty days", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z") / 1000;
+  const rows = [
+    { id: "npm", day: "2026-12-18", up: 100, degraded: 44, down: 0 },
+    { id: "npm", day: "2026-12-17", up: 286, degraded: 0, down: 2 },
+    { id: "npm", day: "2026-10-01", up: 0, degraded: 0, down: 288 }, // older than 30 days
+  ];
+  const b = buckets(rows, now, ["npm", "pypi"]);
+  assert.equal(b.npm.days.length, 90);
+  assert.equal(b.npm.days[0].day, "2026-09-20");
+  assert.deepEqual(b.npm.days.at(-1), { day: "2026-12-18", up: 100, degraded: 44, down: 0 });
+  assert.deepEqual(b.npm.days.at(-3), { day: "2026-12-16", up: 0, degraded: 0, down: 0 });
+  assert.deepEqual(b.npm.days.find((d) => d.day === "2026-10-01").down, 288);
+  // 30 days: 430 available of 432; degraded counts as up.
+  assert.equal(b.npm.uptime30d, Math.round((430 / 432) * 10000) / 100);
+  assert.equal(b.pypi.uptime30d, null);
+  assert.ok(b.pypi.days.every((d) => d.up + d.degraded + d.down === 0));
+});
+test("status: incidents group runs of bad checks", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z") / 1000;
+  const t = now - 3 * 86400;
+  const rows = [
+    { id: "npm", at: t, status: "degraded" },
+    { id: "npm", at: t + 300, status: "down" },
+    { id: "npm", at: t + 900, status: "degraded" }, // one missed run: still the same incident
+    { id: "npm", at: t + 9000, status: "degraded" },
+    { id: "pypi", at: now - 200, status: "down" }, // the latest run: ongoing
+  ];
+  const list = incidents(rows, now);
+  assert.equal(list.length, 3);
+  assert.deepEqual(list[0], { id: "pypi", component: "PyPI", status: "down", start: new Date((now - 200) * 1000).toISOString(), end: null });
+  const first = list.find((i) => i.start === new Date(t * 1000).toISOString());
+  assert.deepEqual([first.component, first.status, first.end], ["npm", "down", new Date((t + 1200) * 1000).toISOString()]);
+  assert.equal(list.find((i) => i.start === new Date((t + 9000) * 1000).toISOString()).status, "degraded");
+  assert.deepEqual(incidents([], now), []);
+});
+test("status: history and incidents come back from /api/status", async () => {
+  const { get, sql } = statusFixture();
+  const at = Math.floor(Date.now() / 1000) - 3600;
+  sql.prepare("INSERT INTO status_daily(id,day,up,down) VALUES(?,?,?,?)").run("pypi", new Date(at * 1000).toISOString().slice(0, 10), 9, 1);
+  sql.prepare("INSERT INTO status_checks VALUES(?,?,?,?)").run(at, "pypi", "down", null);
+  const r = await get();
+  const pypi = r.checks.find((c) => c.id === "pypi");
+  assert.equal(pypi.uptime30d, 90);
+  assert.equal(pypi.days.filter((d) => d.down).length, 1);
+  assert.equal(r.incidents.length, 1);
+  assert.equal(r.incidents[0].component, "PyPI");
+});
+test("status: a failed run serves the last good answer, marked stale", async () => {
+  const { services } = fixture();
+  const cache = {};
+  let broken = false;
+  const s = {
+    db: services.db,
+    cache,
+    fetch: upstream().fetch,
+    run: (x) => (broken ? Promise.reject(Error("boom")) : runChecks(x)),
+  };
+  const get = () => status(new Request("https://test.invalid/api/status"), s);
+  const good = await (await get()).json();
+  assert.equal(good.stale, false);
+  broken = true;
+  cache.at = 0;
+  const r = await get();
+  assert.equal(r.status, 200);
+  const stale = await r.json();
+  assert.equal(stale.stale, true);
+  assert.equal(stale.checkedAt, good.checkedAt);
+  // With nothing good to fall back on: 503, no detail.
+  const none = await status(new Request("https://test.invalid/api/status"), { ...s, cache: {} });
+  assert.equal(none.status, 503);
+  assert.deepEqual(await none.json(), { error: "Status is unavailable." });
+  // The shared cache (Cache API) is read before running anything.
+  const edge = { store: new Map(), async get(k) { return this.store.get(k) ?? null; }, async put(k, v) { this.store.set(k, v); } };
+  edge.store.set("good", JSON.stringify(good));
+  const fromEdge = await (await status(new Request("https://test.invalid/api/status"), { ...s, cache: {}, edge })).json();
+  assert.equal(fromEdge.stale, true);
+  edge.store.set("fresh", JSON.stringify({ ...good, checkedAt: "shared" }));
+  const shared = await (await status(new Request("https://test.invalid/api/status"), { ...s, cache: {}, edge })).json();
+  assert.equal(shared.checkedAt, "shared");
+});
+test("status: 60 per IP per minute, then 429 with Retry-After", async () => {
+  const { services } = fixture();
+  const s = { db: services.db, cache: {}, fetch: upstream().fetch, ip: "203.0.113.9" };
+  const get = () => status(new Request("https://test.invalid/api/status"), s);
+  for (let i = 0; i < 60; i++) assert.equal((await get()).status, 200);
+  const r = await get();
+  assert.equal(r.status, 429);
+  assert.equal(r.headers.get("retry-after"), "60");
+  assert.equal(r.headers.get("access-control-allow-origin"), "*");
+  assert.equal((await status(new Request("https://test.invalid/api/status"), { ...s, ip: "203.0.113.10" })).status, 200);
+});
+test("status: external checks retry once on a network error or a 5xx", async () => {
+  let pypi = 0, npm = 0, gh = 0;
+  const r = await statusFixture({
+    "pypi.org": () => (++pypi === 1 ? Promise.reject(TypeError("fetch failed")) : Response.json({ info: { version: "0.1.6" } })),
+    "npmjs.org": () => (++npm === 1 ? new Response("", { status: 502 }) : Response.json({ "dist-tags": { latest: "0.1.6" } })),
+    "api.github.com": () => (++gh, new Response("", { status: 503 })),
+  }).get();
+  const by = Object.fromEntries(r.checks.map((c) => [c.id, c]));
+  assert.deepEqual([by.pypi.status, pypi], ["up", 2]);
+  assert.deepEqual([by.npm.status, npm], ["up", 2]);
+  assert.deepEqual([by.release.status, by.release.detail, gh], ["down", "unreachable", 2]);
+});
+test("status: public CORS and cache headers, and OPTIONS", async () => {
+  const { services } = fixture();
+  const s = { db: services.db, cache: {}, fetch: upstream().fetch };
+  const r = await status(new Request("https://test.invalid/api/status"), s);
+  assert.equal(r.headers.get("access-control-allow-origin"), "*");
+  assert.equal(r.headers.get("cache-control"), "public, max-age=30");
+  const pre = await status(new Request("https://test.invalid/api/status", { method: "OPTIONS" }), s);
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get("access-control-allow-origin"), "*");
+  assert.match(pre.headers.get("access-control-allow-methods"), /GET/);
+});
+test("site: every deployed page with a footer links to Status without JS", async () => {
+  const { readdirSync } = await import("node:fs");
+  const web = new URL("../web/", import.meta.url);
+  const missing = [];
+  let pages = 0;
+  for (const name of readdirSync(web)) {
+    if (!name.endsWith(".html") || ["admin.html", "console.html"].includes(name)) continue;
+    const foot = readFileSync(new URL(name, web), "utf8").match(/<footer class="foot">[\s\S]*?<\/footer>/)?.[0];
+    if (!foot) continue;
+    pages++;
+    if (!/<a href="status\.html"[^>]*>Status<\/a>/.test(foot)) missing.push(name);
+  }
+  assert.ok(pages >= 15, "found " + pages + " footers");
+  assert.deepEqual(missing, []);
+  // The live indicator comes from site.js, which the admin never loads.
+  assert.doesNotMatch(readFileSync(new URL("admin.html", web), "utf8"), /site\.js/);
+  assert.match(readFileSync(new URL("status.html", web), "utf8"), /<noscript>[\s\S]*href="\/api\/status"[\s\S]*<\/noscript>/);
+});
+test("admin page: no session shows its own password form, no redirect", () => {
+  const web = new URL("../web/", import.meta.url);
+  const js = readFileSync(new URL("admin.js", web), "utf8");
+  const html = readFileSync(new URL("admin.html", web), "utf8");
+  assert.doesNotMatch(js, /location\.(replace|assign)\(["']\/access\.html/);
+  assert.doesNotMatch(js, /location\.href\s*=\s*["']\/access/);
+  assert.match(html, /<label for="token">Admin password<\/label>/);
+  assert.match(html, /id="token"[^>]*type="password"[^>]*autocomplete="current-password"/);
+  assert.match(html, /<meta name="robots" content="noindex,nofollow">/);
+  const headers = readFileSync(new URL("_headers", web), "utf8");
+  assert.match(headers, /\/admin\.html\n(?:  .*\n)*  X-Robots-Tag: noindex, nofollow/);
+  // The status page links to it.
+  assert.match(readFileSync(new URL("status.html", web), "utf8"), /href="\/admin\.html"/);
+});
+test("admin login: the per-IP limit still applies", async () => {
+  const { call, login } = console_(fixture().services);
+  for (let i = 0; i < 5; i++) assert.equal((await call("login", { token: "wrong" })).status, 401);
+  assert.equal((await login()).status, 429);
 });

@@ -64,6 +64,18 @@ const validEmail = (email) =>
 
 // Append to the event history. History is a side effect: a failed write is
 // swallowed so it can never break the request that caused it.
+// One counter per key and window in beta_limits; true once `cap` is passed.
+// Only a digest of the key is stored, and only until the window ends.
+export async function overLimit(db, key, cap, duration, now = Math.floor(Date.now() / 1000)) {
+  await db.run("DELETE FROM beta_limits WHERE expires<=?", now);
+  const hit = await db.get(
+    "INSERT INTO beta_limits VALUES (?,1,?) ON CONFLICT(id) DO UPDATE SET requests=requests+1 RETURNING requests",
+    await digest(key + duration),
+    now + duration,
+  );
+  return hit.requests > cap;
+}
+
 export async function record(db, at, type, member, email, detail) {
   try {
     await db.run(
@@ -188,16 +200,7 @@ export async function beta(request, services) {
       await log("logout", row.member, row.email);
     return reply({ step: "signin" }, "", 0);
   }
-  // One counter per key and window; true once `cap` is passed.
-  async function limited(key, cap, duration) {
-    await db.run("DELETE FROM beta_limits WHERE expires<=?", now);
-    const hit = await db.get(
-      "INSERT INTO beta_limits VALUES (?,1,?) ON CONFLICT(id) DO UPDATE SET requests=requests+1 RETURNING requests",
-      await digest(key + duration),
-      now + duration,
-    );
-    return hit.requests > cap;
-  }
+  const limited = (key, cap, duration) => overLimit(db, key, cap, duration, now);
   const busy = () =>
     error(429, "Too many requests. Please wait and try again.");
   if (path === "code") {

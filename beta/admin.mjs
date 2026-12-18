@@ -155,7 +155,7 @@ async function route(request, services) {
     const given = typeof body.token === "string" ? body.token : "";
     if (given.length > 512 || !(await same(given, token))) {
       await log("admin_login_fail", null, null, "wrong " + (await ipTag()));
-      return error(401, "That token isn't right.");
+      return error(401, "That password isn't right.");
     }
     const session = random();
     await db.run("DELETE FROM admin_sessions WHERE expires<=?", now);

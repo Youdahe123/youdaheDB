@@ -10,8 +10,13 @@
     "run_worker_first": [
       "/api/beta/*",
       "/api/admin/*",
-      "/api/download/*"
+      "/api/download/*",
+      "/api/status"
     ]
+  },
+  // Uptime history for /api/status (beta/status.mjs, migration 0005).
+  "triggers": {
+    "crons": ["*/5 * * * *"]
   },
   "d1_databases": [
     {

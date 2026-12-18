@@ -318,3 +318,31 @@ export async function fakeReleases({ latency = 350 } = {}) {
   }
   return { github, kv, seedCurrent, files };
 }
+
+// DEMO uptime history for the status page preview (STATUS_HISTORY=1 node
+// beta/dev.mjs): 90 days of rollups with a few bad days, and the raw runs of
+// the last 14 days with two short incidents. Fixed pattern, no randomness.
+export function seedStatusHistory(conn, now = Math.floor(Date.now() / 1000)) {
+  const ids = ["website", "downloads", "database", "release", "pypi", "npm"];
+  const day = (s) => new Date(s * 1000).toISOString().slice(0, 10);
+  const daily = conn.prepare("INSERT OR REPLACE INTO status_daily(id,day,up,degraded,down) VALUES(?,?,?,?,?)");
+  const raw = conn.prepare("INSERT INTO status_checks(at,id,status,latency_ms) VALUES(?,?,?,?)");
+  // History starts 70 days ago, so the oldest bars show "no data".
+  const bad = { npm: { 9: ["degraded", 34] }, release: { 3: ["down", 3] }, pypi: { 41: ["down", 6] }, database: { 22: ["degraded", 2] } };
+  conn.exec("BEGIN");
+  for (let ago = 0; ago < 70; ago++) {
+    for (const id of ids) {
+      const [kind, n] = bad[id]?.[ago] ?? [null, 0];
+      const total = ago === 0 ? Math.floor((now % DAY) / 300) + 1 : 288;
+      daily.run(id, day(now - ago * DAY), total - n, kind === "degraded" ? n : 0, kind === "down" ? n : 0);
+    }
+  }
+  // Raw runs for the incidents in the last 14 days (rows that weren't up).
+  for (const [id, days] of Object.entries(bad))
+    for (const [ago, [kind, n]] of Object.entries(days)) {
+      if (ago > 14) continue;
+      const start = Math.floor((now - ago * DAY) / DAY) * DAY + 13 * 3600;
+      for (let i = 0; i < n; i++) raw.run(start + i * 300, id, kind, kind === "down" ? null : 180);
+    }
+  conn.exec("COMMIT");
+}

@@ -6,8 +6,9 @@ import { extname } from "node:path";
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { download } from "./download.mjs";
+import { status, runChecks } from "./status.mjs";
 import { hashCode } from "./codes.mjs";
-import { seedDemo, fakeCloudflare, fakeReleases } from "./demo.mjs";
+import { seedDemo, fakeCloudflare, fakeReleases, seedStatusHistory } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
 conn.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
 // ADMIN_DEMO=1 fills the store with a fake cohort and waitlist. Otherwise the
@@ -71,6 +72,34 @@ const services = {
   installer: async (key) =>
     process.env.BETA_DMG ? readFileSync(process.env.BETA_DMG) : releases.kv.store.get(key) ?? null,
 };
+// /api/status calls GitHub, PyPI and npm only with STATUS_LIVE=1. Otherwise a
+// fake upstream answers: every registry on the current version, and
+// STATUS_FAKE=degraded|down puts npm one version behind or PyPI offline.
+// STATUS_FAKE=stale: one good run, then every run fails (the last good answer
+// is served, marked stale). STATUS_FAKE=error: the endpoint answers 500.
+// STATUS_HISTORY=1 seeds 90 days of DEMO uptime history.
+if (process.env.STATUS_HISTORY === "1") seedStatusHistory(conn);
+const statusCache = {};
+let statusBroken = false;
+const statusServices = () => ({
+  db,
+  cache: statusCache,
+  ip: "loopback",
+  fetch: process.env.STATUS_LIVE === "1" ? fetch : fakeUpstream,
+  run: (s) => (statusBroken ? Promise.reject(Error("fake failure")) : runChecks(s)),
+});
+async function fakeUpstream(url) {
+  await new Promise((r) => setTimeout(r, 40 + Math.random() * 80));
+  const v = db.get("SELECT value FROM beta_settings WHERE key='current_version'")?.value ?? "0.1.4";
+  const behind = v.replace(/\d+$/, (n) => Math.max(0, n - 1));
+  if (url.includes("pypi.org") && process.env.STATUS_FAKE === "down") throw Error("fake outage");
+  const body = url.includes("pypi.org")
+    ? { info: { version: v } }
+    : url.includes("npmjs.org")
+      ? { "dist-tags": { latest: process.env.STATUS_FAKE === "degraded" ? behind : v } }
+      : { tag_name: "v" + v, draft: false };
+  return Response.json(body);
+}
 const types = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -81,6 +110,7 @@ const types = {
   ".png": "image/png",
   ".webm": "video/webm",
   ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
 };
 createServer(async (req, res) => {
   try {
@@ -99,6 +129,20 @@ createServer(async (req, res) => {
         ip: "loopback",
         country: process.env.DL_COUNTRY,
       });
+      res.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
+      return;
+    }
+    if (url.pathname === "/api/status") {
+      if (process.env.STATUS_FAKE === "error") {
+        res.writeHead(500, { "Cache-Control": "no-store" }).end();
+        return;
+      }
+      if (process.env.STATUS_FAKE === "stale" && !statusBroken) {
+        await status(new Request(url), statusServices());
+        statusBroken = true;
+        statusCache.at = 0;
+      }
+      const result = await status(new Request(url, { method: req.method }), statusServices());
       res.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
       return;
     }
@@ -131,8 +175,8 @@ createServer(async (req, res) => {
       res.end();
       return;
     }
-    if (url.pathname === "/download") {
-      res.writeHead(302, { Location: "/download.html" }).end();
+    if (url.pathname === "/download" || url.pathname === "/status") {
+      res.writeHead(302, { Location: url.pathname + ".html" }).end();
       return;
     }
     const page = url.pathname === "/" ? "/home.html" : url.pathname;
