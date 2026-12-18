@@ -16,7 +16,7 @@
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var app = null;     // set by init(): setView, setLogTab, restart, invoke
+  var app = null;     // set by init(): setView, setLogTab, restart, invoke, entered
   var stage = 0;      // 0 off, 1 closed (reveal), 2 opened, 5 Get Started, 4 in-app walkthrough
   var timers = [];
   var step = 0;
@@ -153,11 +153,15 @@
     cine.pause();
     appInert(false);
     stage = 4;
-    if (reduce) { gate.hidden = true; cv.hidden = true; tour(); return; }
+    if (reduce) { gate.hidden = true; cv.hidden = true; tour(); entered(); return; }
     gate.classList.add('gone');
     later(FADE, function () { gate.hidden = true; gate.classList.remove('gone'); cv.hidden = true; });
     tour();
+    entered();
   }
+  // the app is open: app.js may show a screen of its own (the first
+  // launch's Tutorial) over the walkthrough's first step
+  function entered() { if (app && app.entered) app.entered(); }
 
 
   /* ── 4: the in-app walkthrough, a tab in the bottom panel ── */

@@ -100,6 +100,13 @@
 
   <section class="main">
     <div class="tabs" id="tabs" role="tablist"></div>
+    <!-- a newer version on the download page (update_check in update.rs) -->
+    <div class="upd" id="upd" role="status" hidden>
+      <span class="msg" id="upd-msg"></span>
+      <span class="sp"></span>
+      <button class="btn sm pri" id="upd-dl" type="button">Download</button>
+      <button class="x" id="upd-x" type="button" title="Dismiss" aria-label="Dismiss">×</button>
+    </div>
 
     <div class="views">
 
@@ -374,6 +381,7 @@
   <footer class="status" id="status">
     <span id="s-where">◉ local</span><span id="s-phase">starting</span><span id="s-addr"></span>
     <span class="sp"></span><span id="s-coll"></span><span id="s-ping"></span><span id="s-version"></span>
+    <button id="s-feedback" type="button">Send feedback</button>
   </footer>
 </div>
 <div class="spot" id="spot" aria-hidden="true" hidden><span id="spot-l"></span></div>

@@ -1381,6 +1381,44 @@
   }
   drawHistory();
 
+  /* ── links, the update banner, the first launch ── */
+  // a fixed address by name, in the system browser (open_link, intro.rs)
+  function openLink(name) {
+    if (invoke) invoke('open_link', { name: name }).catch(function (e) { console.error(e); });
+  }
+  $('s-feedback').onclick = function () { openLink('feedback'); };
+
+  // Once per launch and every 6 h: is a newer version on the download page?
+  // Offline, or with no answer, nothing shows. Dismissing hides that version.
+  var UPDATE_EVERY = 6 * 3600 * 1000, UKEY = 'youdahedb.update.dismissed';
+  function checkUpdate() {
+    invoke('update_check').then(function (u) {
+      if (!u || !u.version) return;
+      var gone = null;
+      try { gone = localStorage.getItem(UKEY); } catch (e) { /* no storage: show it */ }
+      if (gone === u.version) return;
+      $('upd-msg').textContent = 'youdaheDB v' + u.version + ' is out';
+      $('upd').dataset.version = u.version;
+      $('upd').hidden = false;
+    }, function () { /* offline: say nothing */ });
+  }
+  $('upd-dl').onclick = function () { openLink('download'); };
+  $('upd-x').onclick = function () {
+    $('upd').hidden = true;
+    try { localStorage.setItem(UKEY, $('upd').dataset.version || ''); } catch (e) { /* hidden for this launch */ }
+  };
+
+  // The first launch after install opens the Tutorial once the intro has
+  // ended (intro.js calls this as the app opens, also after Replay intro).
+  var FIRST_KEY = 'youdahedb.tutorial.shown';
+  function firstLaunch() {
+    try {
+      if (localStorage.getItem(FIRST_KEY)) return;
+      localStorage.setItem(FIRST_KEY, '1');
+    } catch (e) { return; }
+    setView('tutorial');
+  }
+
   /* ── ⌘K: go to a collection or a view ── */
   var pick = 0, picks = [];
   function searchItems(q) {
@@ -1391,6 +1429,7 @@
     [null].concat(S.projects).forEach(function (p) { items.push({ label: p ? p.name : (S.snap ? S.snap.local_name : 'Local'), k: 'project', go: function () { openProject(p); } }); });
     items.push({ label: 'Open tutorial', k: 'help', go: function () { setView('tutorial'); } });
     items.push({ label: 'Replay intro', k: 'help', go: function () { YIntro.replay(); } });
+    items.push({ label: 'Send feedback', k: 'help', go: function () { openLink('feedback'); } });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
   }
   function drawSearch() {
@@ -1463,6 +1502,6 @@
   drawLogs(true);
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
   // Show the local welcome and intro (intro.js) on every launch, while the server starts.
-  YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke });
-  if (invoke) { loadProjects(); poll(); } else offline();
+  YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke, entered: firstLaunch });
+  if (invoke) { loadProjects(); poll(); checkUpdate(); setInterval(checkUpdate, UPDATE_EVERY); } else offline();
 })();
