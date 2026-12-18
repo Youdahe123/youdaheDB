@@ -29,7 +29,7 @@
   <nav class="act" id="act" aria-label="Sections" hidden>
     <a href="#overview" data-view="overview" aria-label="Overview" title="Overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></a>
     <a href="#people" data-view="people" aria-label="People" title="People"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></a>
-    <a href="#waitlist" data-view="waitlist" aria-label="Waitlist" title="Waitlist"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M4 6h1M4 12h1M4 18h1"/></svg></a>
+    <a href="#downloads" data-view="downloads" aria-label="Downloads" title="Downloads"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg></a>
     <a href="#feedback" data-view="feedback" aria-label="Feedback" title="Feedback"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="badge" id="fb-badge" hidden></span></a>
     <a href="#activity" data-view="activity" aria-label="Activity" title="Activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 6 16 3-8h4"/></svg></a>
     <a href="#traffic" data-view="traffic" aria-label="Traffic" title="Traffic"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg></a>
@@ -65,7 +65,7 @@
       <div class="tabs" role="tablist" aria-label="Views" id="tabs">
         <button type="button" role="tab" id="t-overview" aria-controls="v-overview" data-view="overview"><span class="ic" aria-hidden="true">◰</span>Overview</button>
         <button type="button" role="tab" id="t-people" aria-controls="v-people" data-view="people"><span class="ic" aria-hidden="true">@</span>People</button>
-        <button type="button" role="tab" id="t-waitlist" aria-controls="v-waitlist" data-view="waitlist"><span class="ic" aria-hidden="true">≡</span>Waitlist</button>
+        <button type="button" role="tab" id="t-downloads" aria-controls="v-downloads" data-view="downloads"><span class="ic" aria-hidden="true">↓</span>Downloads</button>
         <button type="button" role="tab" id="t-feedback" aria-controls="v-feedback" data-view="feedback"><span class="ic" aria-hidden="true">✉</span>Feedback</button>
         <button type="button" role="tab" id="t-activity" aria-controls="v-activity" data-view="activity"><span class="ic" aria-hidden="true">~</span>Activity</button>
         <button type="button" role="tab" id="t-traffic" aria-controls="v-traffic" data-view="traffic"><span class="ic" aria-hidden="true">◍</span>Traffic</button>
@@ -125,21 +125,29 @@
             <span class="sp"></span><span class="meta" id="people-meta"></span>
           </div>
           <div class="body" id="people-body"></div>
+          <details class="oldwl" id="oldwl">
+            <summary><span class="car" aria-hidden="true">▸</span>Old waitlist <span class="meta" id="wl-count"></span></summary>
+            <p class="note">The waitlist closed when public downloads opened. It's kept here, read-only, from Supabase.</p>
+            <div class="toolbar">
+              <div class="chips" id="wl-chips" role="group" aria-label="Filter the waitlist"></div>
+            </div>
+            <div class="split">
+              <div class="body" id="wl-body"></div>
+              <section class="pane side-r" aria-labelledby="h-src">
+                <div class="pane-h"><span class="lbl" id="h-src">Sources</span><span id="src-meta"></span></div>
+                <div id="wl-sources"></div>
+              </section>
+            </div>
+          </details>
         </section>
 
-        <section class="view" id="v-waitlist" role="tabpanel" aria-labelledby="t-waitlist">
-          <h1 class="vh">Waitlist</h1>
+        <section class="view" id="v-downloads" role="tabpanel" aria-labelledby="t-downloads">
+          <h1 class="vh">Downloads</h1>
           <div class="toolbar">
-            <div class="chips" id="wl-chips" role="group" aria-label="Filter the waitlist"></div>
-            <span class="sp"></span><span class="meta" id="wl-count"></span>
+            <div class="chips" id="dl-range" role="group" aria-label="Time range"></div>
+            <span class="sp"></span><span class="meta" id="dl-view-meta"></span>
           </div>
-          <div class="split">
-            <div class="body" id="wl-body"></div>
-            <section class="pane side-r" aria-labelledby="h-src">
-              <div class="pane-h"><span class="lbl" id="h-src">Sources</span><span id="src-meta"></span></div>
-              <div id="wl-sources"></div>
-            </section>
-          </div>
+          <div id="dl-body"></div>
         </section>
 
         <section class="view" id="v-feedback" role="tabpanel" aria-labelledby="t-feedback">

@@ -125,14 +125,23 @@ export async function seedDemo(conn, now = Math.floor(Date.now() / 1000)) {
       created_at: new Date((now - (6 - i * 2) * DAY + jitter(20)) * 1000).toISOString(),
       source: ["GitHub", "Reddit", "X / Twitter"][i],
     });
-  // Public downloads over the last 5 days, once the waitlist ended.
-  const where = ["US", "US", "DE", "GB", "IN", "CA", "FR", "XX"];
-  for (let d = 0; d < 5; d++)
-    for (let k = 0, m = 3 + Math.floor(rand() * 9); k < m; k++) {
+  // Public downloads since the site opened them 24 days ago: a launch spike,
+  // then a slow climb. Each day's builds are the version live that day.
+  const where = [
+    ["US", 30], ["IN", 11], ["DE", 8], ["GB", 7], ["NG", 6], ["CA", 5], ["ET", 4], ["FR", 4], ["BR", 3], ["NL", 3],
+    ["JP", 2], ["SE", 2], ["AU", 2], ["PL", 1.5], ["KE", 1.5], ["SG", 1], ["ES", 1], ["XX", 2],
+  ];
+  const place = () => pick(where, rand);
+  for (let d = 0; d < 24; d++) {
+    const version = d >= 10 ? "0.1.2" : d >= 2 ? "0.1.3" : "0.1.4";
+    const launch = d === 21 ? 3.4 : d === 20 ? 1.9 : 1;
+    for (let k = 0, m = Math.round((4 + (24 - d) * 0.45 + rand() * 6) * launch); k < m; k++) {
       const r = rand();
-      const platform = r < 0.68 ? "mac-arm" : r < 0.82 ? "mac-intel" : "linux";
-      ev.run(now - d * DAY - jitter(20), "download", null, null, platform + " 0.1.4 " + where[Math.floor(rand() * where.length)]);
+      const platform = r < 0.64 ? "mac-arm" : r < 0.8 ? "mac-intel" : "linux";
+      const at = d ? now - d * DAY - jitter(20) : now - jitter(Math.max(0.2, ((now % DAY) / 3600) * 0.9));
+      ev.run(at, "download", null, null, platform + " " + version + " " + place());
     }
+  }
   return { waitlist, cutoff: cutoff * 1000 };
 }
 
@@ -251,6 +260,34 @@ export function fakeCloudflare(now = Math.floor(Date.now() / 1000)) {
   };
 }
 
+// DEMO download counts for a release asset: apps most, then servers, then SDKs.
+function demoCount(tag, name) {
+  let seed = 0;
+  for (const c of tag + name) seed = (seed * 31 + c.charCodeAt(0)) | 0;
+  const r = rng(seed)();
+  const base = /\.(dmg|AppImage)$/.test(name) ? 60 : /\.(tar\.gz|zip)$/.test(name) ? 14 : /\.(whl|tgz)$/.test(name) ? 6 : 3;
+  const age = { "v0.1.2": 2.2, "v0.1.3": 1.4, "v0.1.4": 0.6 }[tag] ?? 1;
+  return Math.round(base * age * (0.5 + r));
+}
+
+// Stand-in for npm's and pypistats' download APIs in the preview.
+// DL_EXTERNAL=pending answers like a brand-new package, =down like an outage.
+export function fakeRegistries(mode = "") {
+  return async (url) => {
+    await new Promise((r) => setTimeout(r, 30));
+    if (mode === "down") throw Error("fake outage");
+    if (mode === "pending")
+      return url.includes("npmjs.org")
+        ? Response.json({ error: "package youdahedb not found" }, { status: 404 })
+        : new Response("Not Found", { status: 404 });
+    if (url.includes("last-week")) return Response.json({ downloads: 37, start: "", end: "", package: "youdahedb" });
+    if (url.includes("last-month")) return Response.json({ downloads: 112, start: "", end: "", package: "youdahedb" });
+    if (url.includes("pypistats.org"))
+      return Response.json({ data: { last_day: 9, last_week: 64, last_month: 203 }, package: "youdahedb", type: "recent_downloads" });
+    return new Response("Not Found", { status: 404 });
+  };
+}
+
 // Offline stand-ins for GitHub and the MAC_BUILDS KV namespace. Releases are
 // the real tags and notes (fixtures/github-releases.json, from `gh release
 // view`); each installer is a zero-filled buffer of the real size with a
@@ -285,7 +322,7 @@ export async function fakeReleases({ latency = 350 } = {}) {
         draft: false,
         body: r.body,
         html_url: "https://github.com/Youdahe123/youdaheDB/releases/tag/" + r.tagName,
-        assets: r.assets.map((a) => ({ name: a.name, size: a.size, browser_download_url: a.url })),
+        assets: r.assets.map((a) => ({ name: a.name, size: a.size, browser_download_url: a.url, download_count: demoCount(r.tagName, a.name) })),
       }));
     },
     async download(url) {

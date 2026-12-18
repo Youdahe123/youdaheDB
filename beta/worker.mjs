@@ -99,6 +99,8 @@ function cloudflare({ CF_API_TOKEN, CF_ZONE_ID, CF_ACCOUNT_ID }) {
 // Releases of the public repo. One object per isolate so its 5-minute cache
 // (in releases.mjs) survives between requests.
 let gh = null;
+// npm, PyPI and GitHub numbers for the Downloads view, 10 minutes per isolate.
+const dlCache = {};
 function github({ GITHUB_TOKEN }) {
   const headers = {
     "User-Agent": "youdahedb-admin",
@@ -168,6 +170,8 @@ export default {
         waitlist: () => (list ??= waitlist(env)),
         cfAnalytics: cloudflare(env),
         github: github(env),
+        fetch: (url, init) => fetch(url, init),
+        dlCache,
         kv: {
           async exists(key) {
             const { keys } = await env.MAC_BUILDS.list({ prefix: key, limit: 1 });

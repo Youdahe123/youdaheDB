@@ -8,7 +8,7 @@ import { admin } from "./admin.mjs";
 import { download } from "./download.mjs";
 import { status, runChecks } from "./status.mjs";
 import { hashCode } from "./codes.mjs";
-import { seedDemo, fakeCloudflare, fakeReleases, seedStatusHistory } from "./demo.mjs";
+import { seedDemo, fakeCloudflare, fakeReleases, fakeRegistries, seedStatusHistory } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
 conn.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
 // ADMIN_DEMO=1 fills the store with a fake cohort and waitlist. Otherwise the
@@ -48,6 +48,10 @@ const adminServices = {
   // DEMO only. Without it the Traffic tab shows its setup card.
   cfAnalytics: demo ? fakeCloudflare() : null,
   github: releases.github,
+  // npm and PyPI stats are always fakes here: numbers in DEMO, otherwise
+  // "not available yet". DL_EXTERNAL=pending|down shows the other states.
+  fetch: fakeRegistries(process.env.DL_EXTERNAL || (demo ? "" : "pending")),
+  dlCache: {},
   kv: releases.kv,
 };
 // The production response headers for static files, from web/_headers.

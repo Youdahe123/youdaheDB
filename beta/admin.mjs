@@ -5,6 +5,7 @@
 import { capped, digest, record } from "./api.mjs";
 import { traffic } from "./traffic.mjs";
 import { listReleases, plan, publish, Refused } from "./releases.mjs";
+import { downloadsReport, WINDOWS } from "./downloads.mjs";
 
 const TTL = 8 * 3600;
 const DAY = 86400;
@@ -200,6 +201,10 @@ async function route(request, services) {
     if (path === "timeseries")
       return json(await timeseries(int(url.searchParams.get("days"), 1, 90, 30)));
     if (path === "people") return json(await people());
+    if (path === "downloads") {
+      const days = Number(url.searchParams.get("days"));
+      return json(await downloadsReport(services, now, WINDOWS.includes(days) ? days : 30));
+    }
     if (path === "releases") return json(await listReleases(services));
     if (path === "traffic")
       return json(await traffic(services.cfAnalytics, url.searchParams.get("days") === "30" ? 30 : 7));
