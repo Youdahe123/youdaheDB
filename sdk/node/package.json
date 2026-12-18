@@ -14,7 +14,8 @@
   },
   "scripts": {
     "build": "tsc",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "test": "tsc && node --test test/*.test.cjs"
   },
   "devDependencies": {
     "@types/node": "^20",

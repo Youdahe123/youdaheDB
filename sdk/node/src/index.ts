@@ -275,31 +275,50 @@ class Connection {
   }
 }
 
+export const NOT_RUNNING = "youdaheDB isn't running — open the app";
+
+/** Where the desktop app keeps its login (and, from 0.1.5, its port). */
+export function desktopPath() {
+  const base =
+    process.platform === "darwin"
+      ? join(homedir(), "Library", "Application Support")
+      : process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+  return join(base, "dev.youdahedb.desktop", "credential.json");
+}
+
 export class Client {
-  static desktop(port: number) {
-    const base =
-      process.platform === "darwin"
-        ? join(homedir(), "Library", "Application Support")
-        : process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
-    const fd = openSync(
-      join(base, "dev.youdahedb.desktop", "credential.json"),
-      "r",
-    );
+  /**
+   * The desktop app's local server, with its private login and the port
+   * the app saved. Pass `port` only to override it.
+   */
+  static desktop(port?: number) {
+    if (port !== undefined) count(port, 65535);
+    const fd = openSync(desktopPath(), "r");
     try {
       if (fstatSync(fd).mode & 0o077)
         throw new Error("desktop login must be private");
-      const { user, password } = JSON.parse(readFileSync(fd, "utf8"));
+      const saved = JSON.parse(readFileSync(fd, "utf8"));
+      const { user, password } = saved;
       if (!user || !password) throw new Error("invalid desktop login");
-      return new Client({
-        host: "127.0.0.1",
-        port: count(port, 65535),
-        user,
-        password,
-      });
+      if (port === undefined) {
+        port = saved.port;
+        if (
+          !Number.isSafeInteger(port) ||
+          (port as number) < 1 ||
+          (port as number) > 65535
+        )
+          throw new Error(
+            "Update the youdaheDB app or pass the port from Status",
+          );
+      }
+      const client = new Client({ host: "127.0.0.1", port, user, password });
+      client.#desktop = true;
+      return client;
     } finally {
       closeSync(fd);
     }
   }
+  #desktop = false;
   private free: Connection[] = [];
   private waiters = new Set<() => void>();
   private used = 0;
@@ -366,7 +385,18 @@ export class Client {
     );
     const c = new Connection(socket);
     try {
-      await once(socket, tls ? "secureConnect" : "connect");
+      try {
+        await once(socket, tls ? "secureConnect" : "connect");
+      } catch (error) {
+        if (
+          this.#desktop &&
+          (error as NodeJS.ErrnoException).code === "ECONNREFUSED"
+        )
+          throw Object.assign(new Error(NOT_RUNNING, { cause: error }), {
+            code: "ECONNREFUSED",
+          });
+        throw error;
+      }
       await c.login(user, password);
       return c;
     } catch (error) {

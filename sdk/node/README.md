@@ -20,10 +20,14 @@ async function main() {
 main().catch(console.error);
 ```
 
-By default the client connects to 127.0.0.1:7878. For a desktop project,
-use `Client.desktop(12345)` with the local port shown in Status. This uses
-the current user's private desktop login on loopback only. Reconnect after
-switching projects or restarting the desktop app.
+By default the client connects to 127.0.0.1:7878. For the desktop app's
+local server, use `Client.desktop()`. It reads the current user's private
+desktop login (mode 0600) and the port the app's server is on, and only uses
+loopback. `Client.desktop(12345)` still works and overrides the saved port.
+If the app isn't open, calls reject with "youdaheDB isn't running — open the
+app" (`code: "ECONNREFUSED"`); an app older than 0.1.5 doesn't save its port,
+so update it or pass the port from Status. Create a new client after switching
+projects or restarting the desktop app.
 
 Reuse one client. Constructor options include host, port, user, password,
 poolSize (4), timeoutMs (10000), attempts (3) and tls. Credentials enable SCRAM.

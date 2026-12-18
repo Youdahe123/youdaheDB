@@ -190,20 +190,40 @@ def _login(sock, user, password):
     r.done()
 
 
-def desktop_options(port):
-    """Use the current user's private desktop login on loopback only."""
-    if not isinstance(port, int) or not 1 <= port <= 65535:
-        raise ValueError("supply the port from desktop Status")
+NOT_RUNNING = "youdaheDB isn't running — open the app"
+
+
+def _desktop_path():
     base = (
         Path.home() / "Library/Application Support"
         if sys.platform == "darwin"
         else Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     )
-    path = base / "dev.youdahedb.desktop" / "credential.json"
-    with path.open(encoding="utf8") as f:
+    return base / "dev.youdahedb.desktop" / "credential.json"
+
+
+def _valid_port(port):
+    return isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+
+
+def desktop_options(port=None):
+    """Use the current user's private desktop login on loopback only.
+
+    The app writes the port its server picked to the login file on every
+    start, so `port` is only needed to override it.
+    """
+    if port is not None and not _valid_port(port):
+        raise ValueError("port must be 1-65535")
+    with _desktop_path().open(encoding="utf8") as f:
         if os.fstat(f.fileno()).st_mode & 0o077:
             raise PermissionError("desktop login must be private")
         data = json.load(f)
+    if port is None:
+        port = data.get("port")
+        if not _valid_port(port):
+            raise ValueError(
+                "Update the youdaheDB app or pass the port from Status"
+            )
     return dict(
         host="127.0.0.1", port=port, user=data["user"], password=data["password"]
     )
@@ -236,12 +256,16 @@ class Client:
         self._pool = queue.LifoQueue(pool_size)
         self._lock = threading.Lock()
         self._closed = False
+        self._desktop = False
         for _ in range(pool_size):
             self._pool.put(None)
 
     @classmethod
-    def desktop(cls, port):
-        return cls(**desktop_options(port))
+    def desktop(cls, port=None):
+        """The desktop app's local server, with its saved login and port."""
+        client = cls(**desktop_options(port))
+        client._desktop = True
+        return client
 
     def __enter__(self):
         return self
@@ -261,7 +285,12 @@ class Client:
                     sock.close()
 
     def _open(self):
-        sock = socket.create_connection(self._address, self._timeout)
+        try:
+            sock = socket.create_connection(self._address, self._timeout)
+        except ConnectionRefusedError as exc:
+            if self._desktop:
+                raise ConnectionRefusedError(NOT_RUNNING) from exc
+            raise
         try:
             if self._tls:
                 sock = self._tls.wrap_socket(sock, server_hostname=self._address[0])
@@ -475,8 +504,10 @@ class AsyncClient:
         self._client = Client(*args, **kwargs)
 
     @classmethod
-    def desktop(cls, port):
-        return cls(**desktop_options(port))
+    def desktop(cls, port=None):
+        client = cls(**desktop_options(port))
+        client._client._desktop = True
+        return client
 
     async def __aenter__(self):
         return self

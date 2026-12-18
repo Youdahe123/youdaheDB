@@ -1,9 +1,9 @@
 import { Client } from "youdahedb";
 
 async function main() {
-  const port = process.env.YDB_DESKTOP_PORT;
-  const db = port
-    ? Client.desktop(Number(port))
+  // YDB_DESKTOP=1 uses the desktop app's server and login
+  const db = process.env.YDB_DESKTOP
+    ? Client.desktop()
     : new Client({ port: Number(process.env.YDB_PORT || 7878) });
   try {
     await db.sql(

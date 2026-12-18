@@ -1,12 +1,11 @@
-"""Run with a standalone server, or set YDB_DESKTOP_PORT from desktop Status."""
+"""Run with a standalone server, or set YDB_DESKTOP=1 to use the desktop app."""
 
 import os
 from youdahedb import Client
 
-port = os.getenv("YDB_DESKTOP_PORT")
 db = (
-    Client.desktop(int(port))
-    if port
+    Client.desktop()
+    if os.getenv("YDB_DESKTOP")
     else Client(port=int(os.getenv("YDB_PORT", "7878")))
 )
 with db:
