@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDKs — youdaheDB</title>
+<meta name="description" content="Python and TypeScript SDKs for youdaheDB: connect to the desktop app or a server, documents, indexes, key-value, graphs and SQL.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script>
+/* theme: applied before paint so the page never flashes the wrong mode */
+(function(){
+  try{
+    var saved = localStorage.getItem('ydb-theme');
+    var light = saved ? saved === 'light'
+      : window.matchMedia('(prefers-color-scheme: light)').matches;
+    document.documentElement.className = light ? 'light' : '';
+  }catch(e){}
+})();
+</script>
+<link rel="stylesheet" href="app.css?v=20261205">
+<style>
+.page{display:grid;grid-template-columns:216px minmax(0,1fr);gap:48px;padding:38px 0 90px}
+.toc{position:sticky;top:82px;align-self:start;max-height:calc(100vh - 110px);overflow-y:auto}
+.toc .grp{margin-bottom:18px}
+.toc .grp > .label{margin-bottom:9px}
+.toc a{display:block;padding:5px 0 5px 13px;color:var(--t3);font-size:12.5px;
+  border-left:1px solid var(--line);transition:.13s}
+.toc a:hover{color:var(--t1)}
+.toc a.on{color:var(--t0);border-left-color:var(--t0)}
+
+.doc h2{margin:0 0 10px;scroll-margin-top:84px}
+.doc h3{margin:30px 0 9px;color:var(--t1);scroll-margin-top:84px}
+.doc section{padding-bottom:44px;margin-bottom:8px;border-bottom:1px solid var(--line-soft)}
+.doc section:last-child{border-bottom:0}
+.doc p{color:var(--t2);max-width:74ch}
+.doc ul{color:var(--t2);max-width:74ch;padding-left:19px;margin:0 0 14px}
+.doc li{margin-bottom:6px}
+.doc .code{margin:16px 0}
+.doc a.ln{color:var(--t1);border-bottom:1px solid var(--t4)}
+h1.big{font-size:36px;margin-bottom:12px}
+.sub{color:var(--t2);font-size:15px;max-width:68ch;margin-bottom:34px}
+.rule{border:1px solid var(--line);border-left:2px solid var(--cat-1);padding:13px 16px;
+  margin:16px 0;background:var(--fill);color:var(--t2);font-size:13px}
+.rule b{color:var(--t1);font-weight:500}
+.ep{display:flex;align-items:baseline;gap:11px;margin:26px 0 8px;flex-wrap:wrap}
+.ep .verb{font-family:var(--mono);font-size:11px;padding:2px 8px;border:1px solid var(--line);color:var(--cat-1)}
+.ep .path{font-family:var(--mono);font-size:14px;color:var(--t0)}
+.ep .ms{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--t4)}
+@media (max-width:880px){ .page{grid-template-columns:minmax(0,1fr);gap:0} .toc{display:none} }
+</style>
+<style>
+.dsteps{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line)}
+.dsteps div{padding:14px;border-right:1px solid var(--line)}.dsteps div:last-child{border-right:0}
+.dsteps span{font-family:var(--mono);font-size:10.5px;color:var(--t3);letter-spacing:.12em}
+.dsteps b{display:block;color:var(--t0);font-weight:500;margin:3px 0}
+.dsteps p{margin:0;font-size:12.5px;color:var(--t2)}
+.dcards{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-top:0;margin-bottom:40px}
+.dcards a{padding:16px;border-right:1px solid var(--line);transition:background .13s}
+.dcards a:last-child{border-right:0}.dcards a:hover{background:var(--fill)}
+.dcards b{display:block;color:var(--t0);font-weight:500;margin-bottom:3px}
+.dcards span{font-size:12.5px;color:var(--t2)}
+@media(max-width:760px){.dsteps,.dcards{grid-template-columns:1fr}.dsteps div,.dcards a{border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+<style>
+.tabs{display:flex;border:1px solid var(--line);border-bottom:0;margin-top:16px}
+.tabs button{padding:8px 14px;font:12px var(--mono);color:var(--t2);cursor:pointer;border-right:1px solid var(--line)}
+.tabs button[aria-selected=true]{color:var(--t0);background:var(--fill-2);box-shadow:inset 0 -1px 0 var(--t0)}
+.tabs button:focus-visible,.code .bar button:focus-visible{outline:1px solid var(--t0);outline-offset:-2px}
+.tabs + .code{margin-top:0}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin:16px 0}
+.pair .code{margin:0}
+.code .bar button{margin-left:auto;font:11px var(--mono);color:var(--t3);cursor:pointer;letter-spacing:0;text-transform:none}
+.code .bar button:hover{color:var(--t1)}
+.code pre code{font-size:12px}
+.code.brk pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.doc table{border-collapse:collapse;width:100%;max-width:74ch;margin:14px 0;font-size:12.5px}
+.doc th,.doc td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line-soft);color:var(--t2);vertical-align:top}
+.doc th{font:10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--t3);font-weight:400}
+.doc td:first-child,.doc td code{font-family:var(--mono);color:var(--t1)}
+@media (max-width:1100px){.pair{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+
+<header class="topnav"><div class="in">
+  <a href="home.html" class="logo"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
+  <nav>
+    <a href="home.html">Overview</a>
+    <a href="start.html">Get started</a>
+    <a href="docs.html">Docs</a>
+    <a href="sdk.html" class="on" aria-current="page">SDKs</a>
+    <a href="agent.html">Agents</a>
+    <a href="media.html">Blog</a>
+    <a href="console.html">Console</a>
+  </nav>
+  <div class="right">
+    <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
+    <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
+    <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
+    <a class="btn primary" href="download.html">Download</a>
+  </div>
+</div></header>
+
+<script>
+(function(){
+  var btn = document.getElementById('theme-toggle');
+  if(!btn) return;
+  var isLight = document.documentElement.classList.contains('light');
+  function apply(light){
+    isLight = light;
+    document.documentElement.classList.toggle('light', light);
+    document.body.classList.toggle('light', light);
+    btn.textContent = light ? 'Dark' : 'Light';
+    btn.setAttribute('aria-pressed', String(light));
+    window.dispatchEvent(new CustomEvent('themechange'));
+  }
+  apply(isLight);
+  btn.addEventListener('click', function(){
+    apply(!isLight);
+    try{ localStorage.setItem('ydb-theme', isLight ? 'light' : 'dark'); }catch(e){}
+  });
+})();
+</script>
+
+<main class="wrap"><div class="page">
+
+  <aside class="toc">
+    <div class="grp"><div class="label">Start</div>
+      <a href="#install" class="on">Install</a>
+      <a href="#desktop">Connect to the desktop app</a>
+      <a href="#server">Connect to a server</a>
+    </div>
+    <div class="grp"><div class="label">Data</div>
+      <a href="#documents">Documents</a>
+      <a href="#find">Find with an index</a>
+      <a href="#kv">Key-value</a>
+      <a href="#graph">Graphs</a>
+      <a href="#sql">SQL</a>
+    </div>
+    <div class="grp"><div class="label">Reference</div>
+      <a href="#errors">Errors</a>
+      <a href="#async">Async</a>
+      <a href="#limits">Limits</a>
+      <a href="#more">More</a>
+    </div>
+  </aside>
+
+  <div class="doc">
+    <div class="label" style="margin-bottom:10px">SDKs</div>
+    <h1 class="big">Python and TypeScript SDKs</h1>
+    <p class="sub">Talk to youdaheDB from your code: documents, indexes, key-value, graphs and SQL, against the desktop app or a server.
+      Both SDKs have the same calls; Python uses <code>snake_case</code>, TypeScript <code>camelCase</code>.</p>
+
+    <section id="install">
+      <h2>Install</h2>
+      <p>Python 3.9 or newer and Node 18 or newer. Neither SDK has runtime dependencies; the TypeScript one ships its own type declarations.
+        The current release is <code data-sdk-version>v0.1.5</code>.</p>
+      <div class="tabs" role="tablist" aria-label="Language">
+        <button type="button" role="tab" id="tab-py" aria-controls="pane-py" aria-selected="true">Python</button>
+        <button type="button" role="tab" id="tab-js" aria-controls="pane-js" aria-selected="false" tabindex="-1">TypeScript</button>
+      </div>
+      <div class="code brk" role="tabpanel" id="pane-py" aria-labelledby="tab-py"><div class="bar"><span>terminal</span><button type="button" data-install-copy="py">Copy</button></div><pre><code data-install="py">pip install https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.5/youdahedb-0.1.5-py3-none-any.whl</code></pre></div>
+      <div class="code brk" role="tabpanel" id="pane-js" aria-labelledby="tab-js" hidden><div class="bar"><span>terminal</span><button type="button" data-install-copy="js">Copy</button></div><pre><code data-install="js">npm i https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.5/youdahedb-0.1.5.tgz</code></pre></div>
+      <p data-registries="off">Until the SDKs are on PyPI and npm, these install the
+        <a class="ln" data-sdk-file="whl" href="https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.5/youdahedb-0.1.5-py3-none-any.whl">wheel</a> and the
+        <a class="ln" data-sdk-file="tgz" href="https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.5/youdahedb-0.1.5.tgz">tgz</a> straight from the GitHub release.</p>
+    </section>
+
+    <section id="desktop">
+      <h2>Connect to the desktop app</h2>
+      <p>With the <a class="ln" href="download.html">desktop app</a> open, <code>Client.desktop()</code> needs no port and no password.
+        It reads the app's saved login (a private file, mode 0600) and the port its server is on, and only ever connects over loopback.
+        If the app restarts on a new port, a refused connection re-reads the file once and follows it.</p>
+      <div class="pair"><div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>from youdahedb import Client
+
+with Client.desktop() as db:
+    db.upsert("people", "ada", {"name": "Ada", "age": 36})
+    print(db.get_doc("people", "ada"))</code></pre></div><div class="code"><div class="bar"><span>typescript</span><button type="button" data-copy-code>Copy</button></div><pre><code>import { Client } from "youdahedb";
+
+const db = Client.desktop();
+try {
+  await db.upsert("people", "ada", { name: "Ada", age: 36 });
+  console.log(await db.getDoc("people", "ada"));
+} finally {
+  db.close();
+}</code></pre></div></div>
+      <h3>When it can't connect</h3>
+      <table>
+        <tr><th>Situation</th><th>Python</th><th>TypeScript</th></tr>
+        <tr><td>App installed but closed</td><td><code>ConnectionRefusedError</code>: “youdaheDB isn't running — open the app”</td><td>rejects with the same message, <code>code: "ECONNREFUSED"</code></td></tr>
+        <tr><td>App never opened</td><td><code>FileNotFoundError</code>: “Install or open the youdaheDB app”</td><td>throws the same, <code>code: "ENOENT"</code></td></tr>
+        <tr><td>App older than 0.1.5</td><td><code>ValueError</code>: “Update the youdaheDB app or pass the port from Status”</td><td>throws the same</td></tr>
+        <tr><td>Login file damaged or over 64 KiB</td><td><code>ValueError</code></td><td>“the desktop login file is damaged, reopen the app”</td></tr>
+      </table>
+      <p>A port still works and overrides the saved one: <code>Client.desktop(12345)</code>, with the port from the app's status bar.</p>
+    </section>
+
+    <section id="server">
+      <h2>Connect to a server</h2>
+      <p>Point the client at a standalone <code>youdahedb-server</code>. The default is <code>127.0.0.1:7878</code>.
+        A user and password turn on SCRAM sign-in. Reuse one client per application: each keeps a small pool of connections
+        and retries reads and idempotent writes after a dropped connection.</p>
+      <div class="pair"><div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>from youdahedb import Client
+
+db = Client(
+    "db.internal", 7878,
+    user="app", password=password,
+    pool_size=4, timeout=10, attempts=3,  # timeout in seconds
+)</code></pre></div><div class="code"><div class="bar"><span>typescript</span><button type="button" data-copy-code>Copy</button></div><pre><code>import { Client } from "youdahedb";
+
+const db = new Client({
+  host: "db.internal", port: 7878,
+  user: "app", password,
+  poolSize: 4, timeoutMs: 10_000, attempts: 3,
+});</code></pre></div></div>
+      <p><b style="color:var(--t1);font-weight:500">TLS:</b> pass <code>tls=True</code> (or your own verifying <code>ssl.SSLContext</code>) in Python,
+        <code>tls: true</code> or <code>tls: { ca, servername }</code> in TypeScript, when you connect through a TLS endpoint.
+        The standalone server itself speaks plain TCP today, so put TLS in front of it for anything off the machine.</p>
+    </section>
+
+    <section id="documents">
+      <h2>Documents</h2>
+      <p>Documents are JSON objects in named collections, addressed by id. Collections need no setup.</p>
+      <div class="pair"><div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>db.insert("people", "alan", {"name": "Alan", "age": 41})  # CONFLICT if it exists
+db.upsert("people", "ada", {"name": "Ada", "age": 36})    # create or overwrite
+db.get_doc("people", "ada")         # {'name': 'Ada', 'age': 36}, or None
+db.patch("people", "ada", {"age": 37, "name": None})
+                                    # merge patch: None removes a field;
+                                    # returns the new document
+db.replace("people", "ada", {"name": "Ada Lovelace"})  # NOT_FOUND if missing
+db.delete_doc("people", "alan")
+
+page = db.docs("people", limit=100)
+for id, doc in page["rows"]:
+    print(id, doc)
+more = db.docs("people", after=page["next"]) if page["next"] else None</code></pre></div><div class="code"><div class="bar"><span>typescript</span><button type="button" data-copy-code>Copy</button></div><pre><code>await db.insert("people", "alan", { name: "Alan", age: 41 }); // CONFLICT if it exists
+await db.upsert("people", "ada", { name: "Ada", age: 36 });   // create or overwrite
+await db.getDoc("people", "ada");     // { name: "Ada", age: 36 }, or null
+await db.patch("people", "ada", { age: 37, name: null });
+                                      // merge patch: null removes a field;
+                                      // resolves to the new document
+await db.replace("people", "ada", { name: "Ada Lovelace" }); // NOT_FOUND if missing
+await db.deleteDoc("people", "alan");
+
+const page = await db.docs("people", { limit: 100 });
+for (const [id, doc] of page.rows) console.log(id, doc);
+const more = page.next ? await db.docs("people", { after: page.next }) : null;</code></pre></div></div>
+    </section>
+
+    <section id="find">
+      <h2>Find with an index</h2>
+      <p>Index a field by its path (<code>age</code>, <code>address.city</code>), then look documents up by value or range instead of
+        scanning the collection. Arrays index each element, so <code>tags = "x"</code> matches <code>["x", "y"]</code>.
+        A find on an index that is still being built fails with <code>INDEX_BUILDING</code>; retry it shortly.</p>
+      <div class="pair"><div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>db.create_index("people", "age")
+
+db.find("people", "age", 36)["rows"]
+db.find_range("people", "age", lower=18, upper=65)["rows"]
+# lower is inclusive and upper exclusive by default:
+# lower_inclusive=True, upper_inclusive=False
+
+db.indexes("people")
+db.drop_index("people", "age")</code></pre></div><div class="code"><div class="bar"><span>typescript</span><button type="button" data-copy-code>Copy</button></div><pre><code>await db.createIndex("people", "age");
+
+(await db.find("people", "age", 36)).rows;
+(await db.findRange("people", "age", { lower: 18, upper: 65 })).rows;
+// lower is inclusive and upper exclusive by default:
+// lowerInclusive: true, upperInclusive: false
+
+await db.indexes("people");
+await db.dropIndex("people", "age");</code></pre></div></div>
+    </section>
+
+    <section id="kv">
+      <h2>Key-value</h2>
+      <p>Plain string keys and values, kept in key order. <code>scan</code> reads <code>[start, end)</code>, up to 1,000 rows a page.</p>
+      <div class="pair"><div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>db.put("user:1", "ada")
+db.get("user:1")                     # 'ada', or None
+db.scan("user:", "user;", limit=100)  # {'rows': [('user:1', 'ada')], 'next': ...}
+db.delete("user:1")</code></pre></div><div class="code"><div class="bar"><span>typescript</span><button type="button" data-copy-code>Copy</button></div><pre><code>await db.put("user:1", "ada");
+await db.get("user:1");                    // "ada", or null
+await db.scan("user:", "user;", 100);      // { rows: [["user:1", "ada"]], next }
+await db.delete("user:1");</code></pre></div></div>
+    </section>
+
+    <section id="graph">
+      <h2>Graphs</h2>
+      <p>Nodes and labelled, directed edges with JSON properties, in named graphs. <code>traverse</code> walks up to 16 hops and
+        returns one path per node it reaches.</p>
+      <div class="pair"><div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>db.add_node("social", "ada", {"name": "Ada"})
+db.add_node("social", "alan", {"name": "Alan"})
+db.add_edge("social", "ada", "knows", "alan", {"since": 1843})
+
+db.neighbours("social", "ada", direction="out", label="knows")["rows"]
+walk = db.traverse("social", "ada", depth=2, direction="out")
+for path in walk["paths"]:
+    print(" → ".join(path["nodes"]))</code></pre></div><div class="code"><div class="bar"><span>typescript</span><button type="button" data-copy-code>Copy</button></div><pre><code>await db.addNode("social", "ada", { name: "Ada" });
+await db.addNode("social", "alan", { name: "Alan" });
+await db.addEdge("social", "ada", "knows", "alan", { since: 1843 });
+
+(await db.neighbours("social", "ada", { direction: "out", label: "knows" })).rows;
+const walk = await db.traverse("social", "ada", 2, { direction: "out" });
+for (const path of walk.paths) console.log(path.nodes.join(" → "));</code></pre></div></div>
+      <p>Also: <code>node</code>, <code>edge</code>, <code>nodes</code>, <code>graphs</code>, <code>remove_edge</code> / <code>removeEdge</code> and
+        <code>remove_node</code> / <code>removeNode</code>.</p>
+    </section>
+
+    <section id="sql">
+      <h2>SQL</h2>
+      <p>SQL runs on the same data. Pass values as positional parameters; they never become identifiers or operators.
+        Each statement returns <code>rows</code>, <code>affected</code> and <code>scanned</code>. SQL scans; use <code>find</code> for indexed lookups.</p>
+      <div class="pair"><div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>db.sql("CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, age INTEGER)")
+db.sql("SELECT id, age FROM people WHERE age &gt;= ? ORDER BY age DESC LIMIT 10", [18])["rows"]</code></pre></div><div class="code"><div class="bar"><span>typescript</span><button type="button" data-copy-code>Copy</button></div><pre><code>await db.sql("CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, age INTEGER)");
+const { rows } = await db.sql&lt;{ id: string; age: number }&gt;(
+  "SELECT id, age FROM people WHERE age &gt;= ? ORDER BY age DESC LIMIT 10", [18]);</code></pre></div></div>
+      <p>SQL statements are never replayed after an ambiguous disconnect, so a lost answer doesn't mean the write failed.</p>
+    </section>
+
+    <section id="errors">
+      <h2>Errors</h2>
+      <p>The server's refusals raise <code>DatabaseError</code> in both SDKs, with a numeric <code>code</code> and a message.
+        Treat a code you don't know as a generic failure.</p>
+      <div class="pair"><div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>from youdahedb import DatabaseError
+
+try:
+    db.insert("people", "ada", {"age": 36})
+except DatabaseError as e:
+    if e.code == 10:  # CONFLICT
+        db.patch("people", "ada", {"age": 36})
+    else:
+        raise</code></pre></div><div class="code"><div class="bar"><span>typescript</span><button type="button" data-copy-code>Copy</button></div><pre><code>import { DatabaseError } from "youdahedb";
+
+try {
+  await db.insert("people", "ada", { age: 36 });
+} catch (e) {
+  if (e instanceof DatabaseError &amp;&amp; e.code === 10) // CONFLICT
+    await db.patch("people", "ada", { age: 36 });
+  else throw e;
+}</code></pre></div></div>
+      <table>
+        <tr><th>Code</th><th>Name</th><th>When</th></tr>
+        <tr><td>10</td><td>CONFLICT</td><td><code>insert</code> of an id that exists</td></tr>
+        <tr><td>11</td><td>NOT_FOUND</td><td><code>replace</code>, <code>patch</code> or <code>delete_doc</code> of a missing document; a find or drop on a missing index; removing a missing node or edge</td></tr>
+        <tr><td>12</td><td>INVALID_DOCUMENT</td><td>a bad collection, id, document, patch, index path, graph name or label</td></tr>
+        <tr><td>13</td><td>INDEX_BUILDING</td><td><code>find</code> on an index still being built; retry later</td></tr>
+        <tr><td>14</td><td>READ_ONLY</td><td>a write from a read-only user, such as an agent's login; nothing ran</td></tr>
+        <tr><td>3</td><td>TOO_LARGE</td><td>a key, value or document over the limits below</td></tr>
+        <tr><td>6</td><td>AUTH_FAILED</td><td>wrong user or password</td></tr>
+        <tr><td>8 / 9</td><td>BUSY / SHUTTING_DOWN</td><td>retried for you, up to <code>attempts</code></td></tr>
+      </table>
+      <p>Network problems surface as the platform's own errors (<code>OSError</code> subclasses in Python, Node's socket errors), and a
+        malformed answer as <code>ProtocolError</code>.</p>
+    </section>
+
+    <section id="async">
+      <h2>Async</h2>
+      <p>The TypeScript client is promise-based throughout. Python has <code>AsyncClient</code> with the same methods and
+        <code>AsyncClient.desktop()</code>; it runs the blocking socket work on worker threads. Cancelling an await does not roll back a write
+        that was already sent.</p>
+      <div class="code"><div class="bar"><span>python</span><button type="button" data-copy-code>Copy</button></div><pre><code>import asyncio
+from youdahedb import AsyncClient
+
+async def main():
+    async with AsyncClient.desktop() as db:
+        await db.upsert("people", "ada", {"age": 36})
+        print(await db.get_doc("people", "ada"))
+
+asyncio.run(main())</code></pre></div>
+    </section>
+
+    <section id="limits">
+      <h2>Limits</h2>
+      <table>
+        <tr><th>What</th><th>Limit</th></tr>
+        <tr><td>Document</td><td>a JSON object, at most 4 MiB once normalized, nested at most 64 deep</td></tr>
+        <tr><td>Document and node id</td><td>1 to 512 bytes of UTF-8, no NUL</td></tr>
+        <tr><td>Key / value</td><td>64 KiB / 4 MiB</td></tr>
+        <tr><td>Index path</td><td>up to 8 dotted names of 1 to 64 characters from <code>A-Z a-z 0-9 _ -</code></td></tr>
+        <tr><td>Page</td><td><code>limit</code> 1 to 1,000 rows, and at most 4 MiB a page</td></tr>
+        <tr><td>Traversal</td><td>depth 1 to 16, up to 1,000 results</td></tr>
+      </table>
+      <p>Node parses numbers with <code>JSON.parse</code>, so store integers beyond <code>Number.MAX_SAFE_INTEGER</code> as strings.</p>
+    </section>
+
+    <section id="more">
+      <h2>More</h2>
+      <ul>
+        <li>Source and READMEs: <a class="ln" href="https://github.com/Youdahe123/youdaheDB/tree/main/sdk/python" target="_blank" rel="noopener">sdk/python</a> and
+          <a class="ln" href="https://github.com/Youdahe123/youdaheDB/tree/main/sdk/node" target="_blank" rel="noopener">sdk/node</a> on GitHub.</li>
+        <li>In the app, the <b style="color:var(--t1);font-weight:500">Tutorial</b> tab has a guided walkthrough.</li>
+        <li>Give Claude read access over MCP: <a class="ln" href="https://github.com/Youdahe123/youdaheDB#use-youdahedb-from-claude" target="_blank" rel="noopener">Use youdaheDB from Claude</a>.
+          Use a read-only user, so the server refuses its writes with <code>READ_ONLY</code>.</li>
+        <li>Something missing or wrong? <a class="ln" href="feedback.html?from=sdk">Send feedback</a>.</li>
+      </ul>
+    </section>
+  </div>
+</div></main>
+
+<footer class="foot"><div class="wrap in">
+  <span class="mono">youdaheDB</span>
+  <span class="sep">/</span><a href="home.html">Overview</a>
+  <span class="sep">/</span><a href="start.html">Get started</a>
+  <span class="sep">/</span><a href="console.html">Console</a>
+  <span class="sep">/</span><a href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
+  <span style="margin-left:auto;color:var(--t4)" class="mono">std-lib only · built by Youdahe Asfaw</span>
+</div></footer>
+
+<script>
+const links = [...document.querySelectorAll(".toc a")];
+const secs  = links.map(a => document.querySelector(a.getAttribute("href")));
+const io = new IntersectionObserver(es => es.forEach(e => {
+  if (e.isIntersecting){ const i = secs.indexOf(e.target);
+    if (i >= 0) links.forEach((a,j) => a.classList.toggle("on", j===i)); }
+}), { rootMargin:"-84px 0px -68% 0px" });
+secs.forEach(s => s && io.observe(s));
+</script>
+<script>
+/* language tabs for the install block */
+(function(){
+  var tabs=[].slice.call(document.querySelectorAll('.tabs [role=tab]'));
+  function pick(t,focus){tabs.forEach(function(x){var on=x===t;x.setAttribute('aria-selected',on);x.tabIndex=on?0:-1;
+    document.getElementById(x.getAttribute('aria-controls')).hidden=!on;});if(focus)t.focus();}
+  tabs.forEach(function(t,i){t.onclick=function(){pick(t)};t.onkeydown=function(e){
+    if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();pick(tabs[(i+(e.key==='ArrowRight'?1:tabs.length-1))%tabs.length],true);}};});
+  /* copy: install lines carry data-copy (sdk.js); examples copy their own text */
+  document.querySelectorAll('.code .bar button').forEach(function(b){b.onclick=async function(){
+    var text=b.dataset.copy||b.closest('.code').querySelector('pre').innerText;
+    try{await navigator.clipboard.writeText(text);b.textContent='Copied';}
+    catch(e){getSelection().selectAllChildren(b.closest('.code').querySelector('pre'));b.textContent='Press ⌘C';}
+    setTimeout(function(){b.textContent='Copy'},2000);};});
+})();
+</script>
+<script src="sdk.js?v=sdk1"></script>
+<script src="site.js?v=sdk1"></script>
+</body>
+</html>
