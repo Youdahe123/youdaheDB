@@ -2,12 +2,28 @@
   "name": "youdahedb",
   "version": "0.1.4",
   "description": "Node.js and TypeScript client for youdaheDB",
+  "keywords": [
+    "youdahedb",
+    "database",
+    "key-value",
+    "client",
+    "typescript"
+  ],
+  "homepage": "https://youdahedb.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Youdahe123/youdaheDB.git",
+    "directory": "sdk/node"
+  },
+  "bugs": {
+    "url": "https://github.com/Youdahe123/youdaheDB/issues"
+  },
   "license": "MIT",
+  "author": "Youdahe Asfaw",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
-    "dist",
-    "src"
+    "dist"
   ],
   "engines": {
     "node": ">=18"

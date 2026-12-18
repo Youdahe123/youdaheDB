@@ -251,8 +251,9 @@ jobs:
           retention-days: 7
 
   # The Python and Node SDKs, attached to the release so the app's tutorial
-  # can install them by URL: youdahedb-VERSION-py3-none-any.whl and
-  # youdahedb-VERSION.tgz. Both must carry the server's version.
+  # can install them by URL: youdahedb-VERSION-py3-none-any.whl, the sdist
+  # youdahedb-VERSION.tar.gz and youdahedb-VERSION.tgz. All must carry the
+  # server's version. The pypi and npm jobs publish these same files.
   sdk:
     name: sdk (python, node)
     runs-on: ubuntu-latest
@@ -284,10 +285,12 @@ jobs:
       - name: Build
         run: |
           mkdir -p dist
-          python3 -m pip wheel --no-deps ./sdk/python -w dist
+          python3 -m pip install -q build
+          python3 -m build ./sdk/python -o dist
           npm ci --prefix sdk/node
           (cd dist && npm pack ../sdk/node)
           test -f "dist/youdahedb-${VERSION}-py3-none-any.whl"
+          test -f "dist/youdahedb-${VERSION}.tar.gz"
           test -f "dist/youdahedb-${VERSION}.tgz"
           ls -l dist
       - name: Install from the built files
@@ -335,3 +338,95 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "youdaheDB $TAG" --generate-notes youdahedb-* SHA256SUMS
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  # Publish the SDKs to PyPI and npm once the GitHub release is out, for a
+  # stable tag only (v1.2.3, not v1.2.3-rc.1). Each registry is opt-in, so a
+  # release never fails because one isn't set up (docs/RELEASING.md):
+  #   PyPI: repo variable PYPI_PUBLISH=true plus a PyPI Trusted Publisher
+  #   npm:  NPM_TOKEN secret, or repo variable NPM_TRUSTED_PUBLISHING=true
+  #         plus an npm trusted publisher
+  sdk-registries:
+    name: sdk registries
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag'
+      && !contains(github.ref_name, '-')
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      pypi: ${{ steps.check.outputs.pypi }}
+      npm: ${{ steps.check.outputs.npm }}
+    steps:
+      - name: Which registries are configured
+        id: check
+        env:
+          PYPI_PUBLISH: ${{ vars.PYPI_PUBLISH }}
+          NPM_TRUSTED: ${{ vars.NPM_TRUSTED_PUBLISHING }}
+          HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+        run: |
+          if [ "$PYPI_PUBLISH" = true ]; then
+            echo "pypi=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::PyPI not configured (repo variable PYPI_PUBLISH isn't true): skipping PyPI publish"
+          fi
+          if [ "$HAS_NPM_TOKEN" = true ]; then
+            echo "npm=token" >> "$GITHUB_OUTPUT"
+          elif [ "$NPM_TRUSTED" = true ]; then
+            echo "npm=oidc" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::npm not configured (no NPM_TOKEN secret, NPM_TRUSTED_PUBLISHING isn't true): skipping npm publish"
+          fi
+
+  pypi:
+    name: publish to PyPI
+    needs: [sdk-registries]
+    if: needs.sdk-registries.outputs.pypi == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/youdahedb/
+    permissions:
+      id-token: write   # Trusted Publishing: no long-lived token
+    steps:
+      # pinned by SHA: these jobs publish
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: sdk
+          path: sdk-dist
+      - name: Wheel and sdist only
+        run: |
+          mkdir pypi-dist
+          mv sdk-dist/youdahedb-*.whl sdk-dist/youdahedb-*.tar.gz pypi-dist/
+          ls -l pypi-dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pypi-dist/
+
+  npm:
+    name: publish to npm
+    needs: [sdk-registries]
+    if: needs.sdk-registries.outputs.npm != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write   # provenance, and trusted publishing when used
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: sdk
+          path: sdk-dist
+      # trusted publishing needs npm 11.5.1+, which Node 24 ships
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Publish
+        env:
+          # empty in OIDC mode: npm then exchanges the job's id-token instead
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          npm --version
+          npm publish "sdk-dist/youdahedb-${TAG#v}.tgz" --provenance --access public
