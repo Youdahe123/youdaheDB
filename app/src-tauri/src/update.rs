@@ -194,4 +194,65 @@ mod tests {
     fn the_url_is_fixed_https() {
         assert!(RELEASE_URL.starts_with("https://youdahedb.dev/"));
     }
+
+    #[test]
+    fn qa_hostile_versions_are_never_shown() {
+        let huge = format!("9.9.9-{}", "a".repeat(1 << 20));
+        for bad in [
+            "../",
+            "../../9.9.9",
+            "9.9.9/../x",
+            "<script>alert(1)</script>",
+            "9.9.9-<script>",
+            "9.9.9 <b>",
+            "9.9.9\n<b>",
+            "99999999999999999999999.0.0",
+            "\u{0663}.0.0",
+            huge.as_str(),
+        ] {
+            assert!(!is_newer(bad, "0.1.5"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn qa_build_metadata_is_validated_or_not_displayed() {
+        // strict semver: build metadata is [0-9A-Za-z-] dot-separated
+        for bad in [
+            "9.9.9+<img src=x onerror=alert(1)>",
+            "9.9.9+../../etc",
+            "9.9.9+",
+        ] {
+            let shown = newer(bad, "0.1.5").map(|a| a.version);
+            assert!(
+                shown.is_none() || shown.as_deref() == Some("9.9.9"),
+                "{bad:?} shown as {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn qa_equal_or_older_never_shows() {
+        for (r, c) in [
+            ("0.1.5", "0.1.5"),
+            ("v0.1.5", "0.1.5"),
+            ("0.1.5", "v0.1.5"),
+            ("0.1.4", "0.1.5"),
+            ("0.0.99", "0.1.5"),
+            ("0.1.5-rc.1", "0.1.5"),
+        ] {
+            assert!(!is_newer(r, c), "{r} vs {c}");
+        }
+    }
+
+    #[test]
+    fn qa_the_body_is_parsed_strictly() {
+        for body in [
+            &b"{}"[..],
+            b"{\"version\":5}",
+            b"<html>",
+            b"{\"version\":null}",
+        ] {
+            assert!(serde_json::from_slice::<Release>(body).is_err());
+        }
+    }
 }
