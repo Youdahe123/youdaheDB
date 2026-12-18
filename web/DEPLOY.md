@@ -90,16 +90,15 @@ grep -c "?v=$NEW" *.html    # every page should report a non-zero count
 ## 3. Before you announce
 
 - [ ] `config.js` filled in, and the `select` curl above returns `[]`
-- [ ] Sandbox passcode changed in `gate.js` (see the comment at the top for how
-      to hash a new one)
 - [ ] A real signup arrives in the Supabase table from the deployed site
 
 ## Known limits
 
-- **The sandbox gate is not security.** It runs in the browser: anyone can read
-  `gate.js`, set the localStorage flag, or fetch `console.html` directly. It
-  keeps casual visitors behind the waitlist and nothing more. If the sandbox
-  ever touches real data, the check has to move server-side.
+- **The console is open.** It runs against sample data in the browser, or
+  against a local server's /api/v1 when one answers. The old browser-side
+  passcode gate (gate.js) was removed when downloads opened; it never
+  protected anything. If the console ever touches hosted data, gate it
+  server-side.
 - **The waitlist form has no CAPTCHA.** A honeypot field and the email format
   check in the RLS policy stop naive bots; a determined one can still POST to
   the endpoint directly. If it gets abused, put a Cloudflare Pages Function in
