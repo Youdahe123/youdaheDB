@@ -264,7 +264,7 @@ Every write keeps index entries in the same atomic batch as its document, so aft
 | 11 | NOT_FOUND | no | version 2: DOC_REPLACE, DOC_PATCH or DOC_DELETE of a document that doesn't exist; DROP_INDEX or FIND with no such index. Version 3: removing a node or edge that doesn't exist, or an edge to a missing node |
 | 12 | INVALID_DOCUMENT | no | version 2: a bad collection name, id, document, patch, index path or find condition. Version 3: a bad graph name, node id, label, properties or neighbours cursor |
 | 13 | INDEX_BUILDING | no | version 2: FIND on an index still being built; retry later |
-| 14 | READ_ONLY | no | the logged-in user is read-only and the request writes: PUT, DELETE, DOC_INSERT, DOC_REPLACE, DOC_UPSERT, DOC_PATCH, DOC_DELETE, CREATE_INDEX, DROP_INDEX, GRAPH_ADD_NODE, GRAPH_REMOVE_NODE, GRAPH_ADD_EDGE, GRAPH_REMOVE_EDGE, and SQL unless the statement starts with the SELECT keyword. Nothing ran |
+| 14 | READ_ONLY | no | the logged-in user is read-only and the request writes: PUT, DELETE, DOC_INSERT, DOC_REPLACE, DOC_UPSERT, DOC_PATCH, DOC_DELETE, CREATE_INDEX, DROP_INDEX, GRAPH_ADD_NODE, GRAPH_REMOVE_NODE, GRAPH_ADD_EDGE, GRAPH_REMOVE_EDGE, and SQL unless the statement starts with the SELECT keyword and parses as a SELECT. Nothing ran |
 
 A client must treat a code it doesn't know as a generic failure: new codes can arrive without a new version.
 

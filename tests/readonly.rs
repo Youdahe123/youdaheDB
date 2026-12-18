@@ -204,6 +204,20 @@ fn a_read_only_user_can_select_but_not_write_through_sql() {
         "junk",
         ro.sql("-- SELECT\nDELETE FROM t WHERE id = 'a'", "[]"),
     );
+    // a SELECT with garbage after it passes the keyword pre-filter and is
+    // then refused cleanly by the parser; the connection stays usable
+    for junk in [
+        "SELECT * FROM t; DELETE FROM t WHERE id = 'a'",
+        "SELECT * FROM t ; garbage",
+        "SELECT",
+    ] {
+        match ro.sql(junk, "[]") {
+            Err(Error::Server { code, .. }) => {
+                assert_eq!(code, ErrorCode::BAD_REQUEST, "{junk}")
+            }
+            other => panic!("{junk}: expected BAD_REQUEST, got {other:?}"),
+        }
+    }
     assert!(ro.is_connected());
 
     let rows = ro.sql("\n  select * FROM t", "[]").unwrap();
