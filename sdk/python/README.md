@@ -9,8 +9,11 @@ private desktop login (mode 0600) and the port the app's server is on, and
 only uses loopback. `Client.desktop(12345)` still works and overrides the
 saved port. If the app isn't open, calls raise `ConnectionRefusedError`
 ("youdaheDB isn't running — open the app"); an app older than 0.1.5 doesn't
-save its port, so update it or pass the port from Status. Create a new client
-after switching local projects or restarting the app.
+save its port, so update it or pass the port from Status. When the app
+restarts on a new port, a refused connection re-reads the file once and
+follows it. No file raises `FileNotFoundError` ("Install or open the youdaheDB
+app"); a malformed or oversized (over 64 KiB) one raises `ValueError`. On
+Windows the file is in `%APPDATA%\dev.youdahedb.desktop`.
 
 ```python
 from youdahedb import Client

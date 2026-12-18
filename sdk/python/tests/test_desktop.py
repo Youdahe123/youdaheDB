@@ -73,6 +73,74 @@ class DesktopTest(unittest.TestCase):
         with self.assertRaisesRegex(ConnectionRefusedError, "open the app"):
             asyncio.run(go())
 
+    def listener(self):
+        """A port that accepts and hangs up; returns (port, hits list)."""
+        import threading
+
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen()
+        hits = []
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                hits.append(1)
+                conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(srv.close)
+        return srv.getsockname()[1], hits
+
+    def test_a_restart_on_a_new_port_is_followed(self):
+        new_port, hits = self.listener()
+        self.write({"user": "admin", "password": "pw", "port": closed_port()})
+        with Client.desktop() as db:
+            # the app restarts: same file, new port
+            self.write({"user": "admin", "password": "pw2", "port": new_port})
+            with self.assertRaises(Exception) as caught:
+                db.ping()  # the stand-in server hangs up, but it was reached
+            self.assertNotIn("open the app", str(caught.exception))
+            self.assertEqual(db._address, ("127.0.0.1", new_port))
+            self.assertEqual(db._login, ("admin", "pw2"))
+        self.assertTrue(hits)
+
+    def test_a_restart_is_followed_by_the_async_client(self):
+        import asyncio
+
+        new_port, hits = self.listener()
+        self.write({"user": "admin", "password": "pw", "port": closed_port()})
+        db = AsyncClient.desktop()
+        self.write({"user": "admin", "password": "pw", "port": new_port})
+
+        async def go():
+            try:
+                await db.ping()
+            except Exception:
+                pass
+            await db.close()
+
+        asyncio.run(go())
+        self.assertEqual(db._client._address, ("127.0.0.1", new_port))
+        self.assertTrue(hits)
+
+    def test_an_explicit_port_is_never_swapped(self):
+        new_port, hits = self.listener()
+        explicit = closed_port()
+        self.write({"user": "admin", "password": "pw", "port": new_port})
+        with Client.desktop(explicit) as db:
+            with self.assertRaisesRegex(ConnectionRefusedError, "open the app"):
+                db.ping()
+            self.assertEqual(db._address, ("127.0.0.1", explicit))
+        self.assertFalse(hits)
+
+    def test_no_file_says_install_or_open_the_app(self):
+        with self.assertRaisesRegex(FileNotFoundError, "Install or open the youdaheDB app"):
+            Client.desktop()
+
     def test_login_must_be_private(self):
         self.write({"user": "admin", "password": "pw", "port": 41234}, mode=0o644)
         with self.assertRaises(PermissionError):

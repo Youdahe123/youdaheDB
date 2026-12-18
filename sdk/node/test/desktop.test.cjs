@@ -86,3 +86,30 @@ test("a bad port argument is refused", () => {
   write({ user: "admin", password: "pw", port: 4000 });
   for (const bad of [0, 70000, 1.5]) assert.throws(() => Client.desktop(bad), RangeError);
 });
+
+test("a restart on a new port is followed", async () => {
+  const l = await listener();
+  write({ user: "admin", password: "pw", port: await closedPort() });
+  const db = Client.desktop();
+  // the app restarts: same file, new port
+  write({ user: "admin", password: "pw2", port: l.port });
+  await assert.rejects(db.ping(), (e) => !/open the app/.test(e.message));
+  db.close();
+  assert.ok(l.hits() >= 1);
+  await l.close();
+});
+
+test("an explicit port is never swapped for the file's", async () => {
+  const l = await listener();
+  write({ user: "admin", password: "pw", port: l.port });
+  const db = Client.desktop(await closedPort());
+  await assert.rejects(db.ping(), /open the app/);
+  db.close();
+  assert.equal(l.hits(), 0);
+  await l.close();
+});
+
+test("no file says install or open the app", () => {
+  fs.rmSync(desktopPath(), { force: true });
+  assert.throws(() => Client.desktop(), (e) => /Install or open the youdaheDB app/.test(e.message) && e.code === "ENOENT");
+});

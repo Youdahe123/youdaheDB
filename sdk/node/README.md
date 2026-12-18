@@ -26,8 +26,11 @@ desktop login (mode 0600) and the port the app's server is on, and only uses
 loopback. `Client.desktop(12345)` still works and overrides the saved port.
 If the app isn't open, calls reject with "youdaheDB isn't running — open the
 app" (`code: "ECONNREFUSED"`); an app older than 0.1.5 doesn't save its port,
-so update it or pass the port from Status. Create a new client after switching
-projects or restarting the desktop app.
+so update it or pass the port from Status. When the app restarts on a new
+port, a refused connection re-reads the file once and follows it. No file
+throws "Install or open the youdaheDB app" (`code: "ENOENT"`); a malformed or
+oversized (over 64 KiB) one throws "the desktop login file is damaged". On
+Windows the file is in `%APPDATA%\dev.youdahedb.desktop`.
 
 Reuse one client. Constructor options include host, port, user, password,
 poolSize (4), timeoutMs (10000), attempts (3) and tls. Credentials enable SCRAM.
