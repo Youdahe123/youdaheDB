@@ -1225,3 +1225,182 @@ test("admin login: the per-IP limit still applies", async () => {
   for (let i = 0; i < 5; i++) assert.equal((await call("login", { token: "wrong" })).status, 401);
   assert.equal((await login()).status, 429);
 });
+
+// ── downloads ──
+import { external, siteDownloads, TTL, assetKind } from "./downloads.mjs";
+const reg = (answers) => {
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push({ url, ua: init?.headers?.["User-Agent"] });
+    const a = answers(url);
+    if (a instanceof Error) throw a;
+    return Response.json(a.body, { status: a.status ?? 200 });
+  };
+  return { fetch, calls };
+};
+const okRegistries = (url) =>
+  url.includes("last-week") ? { body: { downloads: 7 } } : url.includes("last-month") ? { body: { downloads: 30 } } : { body: { data: { last_day: 1, last_week: 5, last_month: 20 } } };
+const ghFake = (list) => ({ calls: 0, async list() { this.calls++; if (list instanceof Error) throw list; return list; } });
+
+test("downloads: windows, deltas, grouping and the daily series", async () => {
+  const { services, sql } = fixture();
+  const now = Math.floor(Date.now() / 1000),
+    day = 86400;
+  const dl = (ago, detail) => event(sql, now - ago, "download", null, null, detail);
+  dl(60, "mac-arm 0.1.4 US");
+  dl(90, "mac-arm 0.1.4 US");
+  dl(2 * 3600, "linux 0.1.4 XX");
+  dl(30 * 3600, "mac-intel 0.1.3 DE"); // previous 24 h
+  dl(3 * day, "mac-arm 0.1.3 US");
+  dl(10 * day, "mac-arm 0.1.2 FR"); // previous 7 d
+  dl(45 * day, "mac-arm 0.1.2 GB"); // previous 30 d
+  dl(200 * day, "linux 0.1.1 GB"); // all time only
+  // 12 countries in the last day: top 10, then "Other countries".
+  for (const [i, c] of ["JP", "KR", "BR", "MX", "NG", "ET", "KE", "IN", "SE", "NO", "PL", "ES"].entries())
+    for (let k = 0; k <= (i < 10 ? 1 : 0); k++) dl(100 + i, "mac-arm 0.1.4 " + c);
+  const { call, login } = console_(services, { github: ghFake([]), fetch: reg(okRegistries).fetch });
+  await login();
+  const d = await (await call("downloads?days=7")).json();
+  assert.deepEqual(d.totals.allTime.value, 8 + 22);
+  assert.deepEqual(d.totals.d1, { value: 25, prev: 1, change: 24 });
+  assert.deepEqual(d.totals.d7, { value: 27, prev: 1, change: 26 });
+  assert.deepEqual(d.totals.d30, { value: 28, prev: 1, change: 27 });
+  assert.equal(d.days, 7);
+  assert.equal(d.series.days.length, 7);
+  assert.equal(d.window.total, 27);
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  assert.equal(sum(Object.values(d.series.byPlatform).flat()), 27);
+  assert.deepEqual(d.byPlatform.map((p) => [p.platform, p.count]), [["mac-arm", 25], ["mac-intel", 1], ["linux", 1]]);
+  assert.deepEqual(d.byVersion.map((v) => [v.version, v.count]), [["0.1.4", 25], ["0.1.3", 2]]);
+  assert.equal(d.byCountry.length, 12);
+  assert.deepEqual(d.byCountry[0], { code: "US", name: "United States", count: 3, share: 3 / 27 });
+  assert.deepEqual(d.byCountry.at(-2), { code: null, name: "Other countries", count: 5, share: 5 / 27, countries: 4, other: true });
+  assert.equal(d.byCountry.at(-1).name, "Unknown");
+  assert.equal(d.window.countries, 14);
+  assert.equal(d.recent.length, 25);
+  assert.deepEqual(Object.keys(d.recent[0]), ["at", "platform", "version", "country", "countryName"]);
+  // Unknown window falls back to 30 days.
+  assert.equal((await (await call("downloads?days=12")).json()).days, 30);
+  assert.equal((await (await call("downloads?days=90")).json()).window.total, 29);
+});
+
+test("downloads: empty data is zeros, not errors", async () => {
+  const { services } = fixture();
+  const d = await siteDownloads(services.db, Math.floor(Date.now() / 1000), 30);
+  assert.deepEqual(d.totals, {
+    allTime: { value: 0, since: null },
+    d1: { value: 0, prev: 0, change: 0 },
+    d7: { value: 0, prev: 0, change: 0 },
+    d30: { value: 0, prev: 0, change: 0 },
+  });
+  assert.deepEqual(d.byVersion, []);
+  assert.deepEqual(d.byCountry, []);
+  assert.deepEqual(d.recent, []);
+  assert.ok(d.byPlatform.every((p) => p.count === 0 && p.share === 0));
+});
+
+test("downloads: needs an admin session", async () => {
+  const { call } = console_(fixture().services);
+  for (const q of ["downloads", "downloads?days=7"]) {
+    const r = await call(q);
+    assert.equal(r.status, 401);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+  }
+});
+
+test("downloads: GitHub assets split into app, server and SDK", async () => {
+  assert.deepEqual(
+    ["a.dmg", "a.AppImage", "a.tar.gz", "a.zip", "a.whl", "a.tgz", "SHA256SUMS", "sql.md"].map(assetKind),
+    ["app", "app", "server", "server", "sdk", "sdk", null, null],
+  );
+  const rel = (tag, date, counts) => ({
+    tag_name: tag, published_at: date, html_url: "https://github.com/x/" + tag,
+    assets: Object.entries(counts).map(([name, download_count]) => ({ name, download_count })),
+  });
+  const list = [
+    rel("v1", "2026-12-01T00:00:00Z", { "a.dmg": 5, "s.tar.gz": 2, "SHA256SUMS": 9 }),
+    rel("v2", "2026-12-10T00:00:00Z", { "a.AppImage": 3, "p.whl": 4, "n.tgz": 1 }),
+    { ...rel("draft", "2026-12-11T00:00:00Z", { "a.dmg": 100 }), draft: true },
+    ...Array.from({ length: 11 }, (_, i) => rel("old" + i, "2025-01-" + String(i + 10) + "T00:00:00Z", { "a.dmg": 1 })),
+  ];
+  const x = await external({ github: ghFake(list), fetch: reg(okRegistries).fetch });
+  assert.equal(x.github.available, true);
+  assert.deepEqual([x.github.app, x.github.server, x.github.sdk, x.github.total], [19, 2, 5, 26]);
+  assert.equal(x.github.releaseCount, 13);
+  assert.equal(x.github.releases.length, 10);
+  assert.deepEqual(x.github.releases[0], { tag: "v2", date: "2026-12-10T00:00:00Z", prerelease: false, app: 3, server: 0, sdk: 5, total: 8, url: "https://github.com/x/v2" });
+  assert.deepEqual([x.npm.lastWeek, x.npm.lastMonth], [7, 30]);
+  assert.deepEqual([x.pypi.lastDay, x.pypi.lastWeek, x.pypi.lastMonth], [1, 5, 20]);
+});
+
+test("downloads: external sources fail soft, new packages read 'not available yet'", async () => {
+  const fresh = reg((url) =>
+    url.includes("npmjs") ? { status: 404, body: { error: "package youdahedb not found" } } : { status: 404, body: null },
+  );
+  const a = await external({ github: ghFake(Error("GitHub answered HTTP 403")), fetch: fresh.fetch });
+  assert.equal(a.github.available, false);
+  assert.match(a.github.reason, /HTTP 403/);
+  assert.equal(a.npm.available, false);
+  assert.equal(a.npm.pending, true);
+  assert.match(a.npm.reason, /^Stats not available yet/);
+  assert.equal(a.pypi.pending, true);
+  assert.ok(fresh.calls.every((c) => c.ua === "youdahedb-admin"));
+  const down = await external({ github: ghFake({ nope: 1 }), fetch: reg(() => Error("offline")).fetch });
+  assert.equal(down.github.available, false);
+  assert.deepEqual([down.npm.available, down.npm.pending, down.pypi.available], [false, undefined, false]);
+  const broken = await external({ github: undefined, fetch: reg(() => ({ status: 500, body: {} })).fetch });
+  assert.match(broken.npm.reason, /HTTP 500/);
+  assert.match(broken.pypi.reason, /HTTP 500/);
+  assert.match(broken.github.reason, /isn't configured/);
+  // Through the endpoint: site numbers still answer 200.
+  const { services } = fixture();
+  const c = console_(services, { github: ghFake(Error("x")), fetch: reg(() => Error("offline")).fetch });
+  await c.login();
+  const r = await c.call("downloads");
+  assert.equal(r.status, 200);
+  const d = await r.json();
+  assert.equal(d.external.npm.available, false);
+  assert.equal(d.totals.allTime.value, 0);
+});
+
+test("downloads: external numbers are cached for 10 minutes", async () => {
+  const gh = ghFake([]);
+  const r = reg(okRegistries);
+  const s = { github: gh, fetch: r.fetch, dlCache: {} };
+  const t0 = 1_800_000_000_000;
+  await Promise.all([external(s, t0), external(s, t0)]);
+  await external(s, t0 + TTL - 1);
+  assert.equal(gh.calls, 1);
+  assert.equal(r.calls.length, 3); // npm week + month, PyPI
+  await external(s, t0 + TTL + 1);
+  assert.equal(gh.calls, 2);
+  assert.equal(r.calls.length, 6);
+  // A failure is retried after a minute, not held for ten.
+  const bad = { github: ghFake(Error("x")), fetch: r.fetch, dlCache: {} };
+  await external(bad, t0);
+  await external(bad, t0 + 30_000);
+  assert.equal(bad.github.calls, 1);
+  await external(bad, t0 + 61_000);
+  assert.equal(bad.github.calls, 2);
+});
+
+test("admin page: Downloads replaces the Waitlist tab; the waitlist lives under People", async () => {
+  const web = new URL("../web/", import.meta.url);
+  const html = readFileSync(new URL("admin.html", web), "utf8");
+  const js = readFileSync(new URL("admin.js", web), "utf8");
+  assert.match(html, /id="t-downloads"[^>]*data-view="downloads"/);
+  assert.match(html, /href="#downloads" data-view="downloads"/);
+  assert.doesNotMatch(html, /id="t-waitlist"|id="v-waitlist"|data-view="waitlist"/);
+  const people = html.slice(html.indexOf('id="v-people"'), html.indexOf('id="v-downloads"'));
+  assert.match(people, /<details class="oldwl" id="oldwl">[\s\S]*Old waitlist[\s\S]*id="wl-body"/);
+  assert.match(js, /VIEWS = \["overview", "people", "downloads"/);
+  assert.match(js, /"#downloads"\]/); // the overview's download tile links here
+  // The API still serves the waitlist.
+  const { services } = fixture();
+  const list = [{ id: "w1", email: "w1@example.com", created_at: "2026-11-01T00:00:00Z", source: "GitHub" }];
+  const c = console_(services, { waitlist: async () => list });
+  await c.login();
+  const w = await (await c.call("waitlist")).json();
+  assert.equal(w.total, 1);
+  assert.equal(w.rows[0].email, "w1@example.com");
+});
