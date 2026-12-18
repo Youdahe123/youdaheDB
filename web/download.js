@@ -1,6 +1,15 @@
 // The public download page. Every button is a plain link to
 // /api/download/:platform, so it works before (and without) this script.
 const $ = (id) => document.getElementById(id);
+// Old invite emails link here with ?code=…; nothing needs it now, so drop it
+// from the address bar and history.
+{
+  const q = new URLSearchParams(location.search);
+  if (q.has("code")) {
+    q.delete("code");
+    history.replaceState(null, "", location.pathname + (q.size ? "?" + q : "") + location.hash);
+  }
+}
 const REPO = "https://github.com/Youdahe123/youdaheDB";
 const LABEL = {
   "mac-arm": "Download for Mac (Apple silicon)",
