@@ -21,8 +21,8 @@
 })();
 </script>
 <link rel="stylesheet" href="app.css?v=20261205">
-<link rel="stylesheet" href="beta.css?v=open1">
-<script type="module" src="download.js?v=open1"></script>
+<link rel="stylesheet" href="beta.css?v=sdk1">
+<script type="module" src="download.js?v=sdk1"></script>
 </head>
 <body>
 
@@ -32,6 +32,7 @@
     <a href="home.html">Overview</a>
     <a href="start.html">Get started</a>
     <a href="docs.html">Docs</a>
+    <a href="sdk.html">SDKs</a>
     <a href="agent.html">Agents</a>
     <a href="media.html">Blog</a>
     <a href="console.html">Console</a>
@@ -90,17 +91,16 @@
       </div>
       <div class="fields dl-next">
         <h2>Next: connect your code</h2>
-        <p>Talk to your databases from Python or JavaScript.</p>
-        <div class="dl-cmd"><code>pip install youdahedb</code><button type="button" data-copy="pip install youdahedb">Copy</button></div>
-        <div class="dl-cmd"><code>npm i youdahedb</code><button type="button" data-copy="npm i youdahedb">Copy</button></div>
-        <p class="dl-small">The SDKs publish to PyPI and npm with this release. Not there yet? Install the
-          <a id="sdk-whl" href="https://github.com/Youdahe123/youdaheDB/releases/latest">wheel</a> or the
-          <a id="sdk-tgz" href="https://github.com/Youdahe123/youdaheDB/releases/latest">tgz</a> from the GitHub release.</p>
+        <p>Talk to your databases from Python or JavaScript. The app's login is picked up for you: <code>Client.desktop()</code>.</p>
+        <div class="dl-cmd"><code data-install="py">pip install https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.5/youdahedb-0.1.5-py3-none-any.whl</code><button type="button" data-install-copy="py">Copy</button></div>
+        <div class="dl-cmd"><code data-install="js">npm i https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.5/youdahedb-0.1.5.tgz</code><button type="button" data-install-copy="js">Copy</button></div>
+        <p class="dl-small"><span data-registries="off">These install from the GitHub release until the SDKs are on PyPI and npm. </span><a href="sdk.html">SDK guide →</a></p>
       </div>
     </section>
     <div class="note"><a href="/feedback.html?from=download">Send feedback ↗</a><a id="dl-all" href="https://github.com/Youdahe123/youdaheDB/releases/latest">All files and SHA256SUMS ↗</a></div>
   </div>
 </main>
-<script src="site.js?v=open1"></script>
+<script src="sdk.js?v=sdk1"></script>
+<script src="site.js?v=sdk1"></script>
 </body>
 </html>

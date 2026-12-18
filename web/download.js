@@ -61,9 +61,6 @@ fetch("/api/beta/release")
     if (!r || !/^[0-9A-Za-z.-]{1,40}$/.test(r.version)) return;
     sizes = r.sizes || { "mac-arm": r.size };
     $("dl-version").textContent = "v" + r.version + " · Mac · Linux";
-    const base = REPO + "/releases/download/v" + r.version + "/";
-    $("sdk-whl").href = base + "youdahedb-" + r.version + "-py3-none-any.whl";
-    $("sdk-tgz").href = base + "youdahedb-" + r.version + ".tgz";
     $("dl-all").href = REPO + "/releases/tag/v" + r.version;
     paintSizes();
   })
@@ -78,7 +75,8 @@ document.querySelectorAll("a[data-platform]").forEach((a) =>
   }),
 );
 $("open-steps").onclick = openSteps;
-document.querySelectorAll("[data-copy]").forEach((b) => {
+// Install lines and their copy text come from sdk.js; read at click time.
+document.querySelectorAll("[data-install-copy]").forEach((b) => {
   b.onclick = async () => {
     try {
       await navigator.clipboard.writeText(b.dataset.copy);

@@ -91,8 +91,8 @@
 .dl-next h2{font:500 15px/1.4 var(--sans);color:var(--t0);margin:0 0 4px}
 .dl-next>p{margin-bottom:14px}
 .dl-cmd{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--fill);padding:8px 10px;margin-top:7px}
-.dl-cmd code{flex:1;font-size:12.5px;color:var(--t0);user-select:all}
-.dl-cmd button{font:11.5px var(--mono);color:var(--t1);border:1px solid var(--line);background:none;padding:3px 10px}
+.dl-cmd code{flex:1;min-width:0;font-size:12px;line-height:1.55;color:var(--t0);user-select:all;overflow-wrap:anywhere}
+.dl-cmd button{align-self:flex-start;font:11.5px var(--mono);color:var(--t1);border:1px solid var(--line);background:none;padding:3px 10px}
 .dl-cmd button:hover{color:var(--t0);border-color:var(--t4)}
 .beta-flow .dl-small{font:11px/1.7 var(--mono);color:var(--t2);margin-top:12px}
 @media(max-width:600px){.dl-alts{grid-template-columns:1fr}}
