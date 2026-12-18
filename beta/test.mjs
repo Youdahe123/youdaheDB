@@ -9,6 +9,7 @@ import { fakeReleases } from "./demo.mjs";
 import { FALLBACK } from "./releases.mjs";
 import { canonicalCode, hashCode } from "./codes.mjs";
 import { download } from "./download.mjs";
+import { status } from "./status.mjs";
 
 // `trip`: wait a macrotask before each query, like a D1 round trip, so
 // parallel requests interleave between statements.
@@ -944,4 +945,113 @@ test("site: no registry install command for a registry that's switched off", asy
     assert.match(html, /data-install="py"/, page);
     assert.match(html, /<script src="sdk\.js/, page);
   }
+});
+
+// ── public status ──
+// A fake upstream: every registry on `v` unless overridden. Counts calls.
+function upstream(over = {}) {
+  const calls = [];
+  const fetch = async (url) => {
+    calls.push(url);
+    for (const [part, answer] of Object.entries(over)) if (url.includes(part)) return answer(url);
+    if (url.includes("api.github.com")) return Response.json({ tag_name: "v0.1.6", draft: false });
+    if (url.includes("pypi.org")) return Response.json({ info: { version: "0.1.6" } });
+    if (url.includes("npmjs.org")) return Response.json({ "dist-tags": { latest: "0.1.6" } });
+    throw Error("unexpected " + url);
+  };
+  return { fetch, calls };
+}
+function statusFixture(over) {
+  const { services, sql } = fixture();
+  sql.exec("INSERT INTO beta_releases(version,tag,kv_key,sha256,size) VALUES('0.1.6','v0.1.6','k','" + "0".repeat(64) + "',1)");
+  sql.exec("INSERT INTO beta_settings VALUES('current_version','0.1.6')");
+  const up = upstream(over);
+  const cache = {};
+  const get = async () => (await status(new Request("https://test.invalid/api/status"), { db: services.db, fetch: up.fetch, cache })).json();
+  return { get, up, cache, sql };
+}
+test("status: shape, all up, overall is the worst", async () => {
+  const { get, up } = statusFixture();
+  const r = await get();
+  assert.equal(r.overall, "up");
+  assert.equal(r.version, "0.1.6");
+  assert.ok(Number.isFinite(Date.parse(r.checkedAt)));
+  assert.deepEqual(r.checks.map((c) => c.id), ["website", "downloads", "database", "release", "pypi", "npm"]);
+  for (const c of r.checks) {
+    assert.deepEqual(Object.keys(c).sort(), ["detail", "id", "latencyMs", "name", "status"]);
+    assert.equal(c.status, "up", c.id);
+  }
+  assert.ok(Number.isInteger(r.checks.find((c) => c.id === "database").latencyMs));
+  assert.ok(up.calls.some((u) => u.endsWith("/releases/tags/v0.1.6")));
+  // One down beats one degraded.
+  const mixed = await statusFixture({
+    "npmjs.org": () => Response.json({ "dist-tags": { latest: "0.1.5" } }),
+    "api.github.com": () => new Response("{}", { status: 404 }),
+  }).get();
+  assert.equal(mixed.overall, "down");
+  assert.equal(mixed.checks.find((c) => c.id === "release").detail, "v0.1.6 not on GitHub");
+});
+test("status: a registry behind the current release is degraded", async () => {
+  const r = await statusFixture({ "npmjs.org": () => Response.json({ "dist-tags": { latest: "0.1.5" } }) }).get();
+  const npm = r.checks.find((c) => c.id === "npm");
+  assert.equal(npm.status, "degraded");
+  assert.equal(npm.detail, "npm on 0.1.5, latest release 0.1.6");
+  assert.equal(r.overall, "degraded");
+});
+test("status: an upstream that throws is unreachable, and nothing leaks", async () => {
+  const secret = "ECONNRESET at /srv/secret-token-abc";
+  const { get, sql } = statusFixture({ "pypi.org": () => { throw Error(secret); } });
+  const r = await get();
+  const pypi = r.checks.find((c) => c.id === "pypi");
+  assert.deepEqual([pypi.status, pypi.detail, pypi.latencyMs], ["down", "unreachable", null]);
+  assert.equal(r.overall, "down");
+  assert.doesNotMatch(JSON.stringify(r), /ECONNRESET|secret|stack|Error/);
+  // A broken database is unreachable too, with the same plain words.
+  const broken = { get: async () => { throw Error("D1_ERROR: " + secret); } };
+  const d = await (await status(new Request("https://test.invalid/api/status"), { db: broken, fetch: upstream().fetch, cache: {} })).json();
+  assert.equal(d.checks.find((c) => c.id === "database").detail, "unreachable");
+  assert.equal(d.checks.find((c) => c.id === "downloads").detail, "unreachable");
+  assert.doesNotMatch(JSON.stringify(d), /D1_ERROR|secret/);
+  sql.close?.();
+});
+test("status: the result is cached, so a second call fetches nothing", async () => {
+  const { get, up, cache } = statusFixture();
+  const [a, b] = await Promise.all([get(), get()]);
+  const first = up.calls.length;
+  assert.equal(first, 3);
+  const c = await get();
+  assert.equal(up.calls.length, first);
+  assert.equal(a.checkedAt, c.checkedAt);
+  assert.equal(b.checkedAt, c.checkedAt);
+  cache.at -= 61 * 1000;
+  await get();
+  assert.equal(up.calls.length, first + 3);
+  // Only GET and HEAD.
+  const post = await status(new Request("https://test.invalid/api/status", { method: "POST" }), { db: null, fetch: up.fetch, cache: {} });
+  assert.equal(post.status, 405);
+});
+test("status: routed first by the Worker and wrangler", () => {
+  const worker = readFileSync(new URL("worker.mjs", import.meta.url), "utf8");
+  assert.match(worker, /path === "\/api\/status"/);
+  for (const f of ["../wrangler.jsonc", "wrangler.example.jsonc"])
+    assert.match(readFileSync(new URL(f, import.meta.url), "utf8"), /"\/api\/status"/, f);
+});
+test("admin page: no session shows its own password form, no redirect", () => {
+  const web = new URL("../web/", import.meta.url);
+  const js = readFileSync(new URL("admin.js", web), "utf8");
+  const html = readFileSync(new URL("admin.html", web), "utf8");
+  assert.doesNotMatch(js, /location\.(replace|assign)\(["']\/access\.html/);
+  assert.doesNotMatch(js, /location\.href\s*=\s*["']\/access/);
+  assert.match(html, /<label for="token">Admin password<\/label>/);
+  assert.match(html, /id="token"[^>]*type="password"[^>]*autocomplete="current-password"/);
+  assert.match(html, /<meta name="robots" content="noindex,nofollow">/);
+  const headers = readFileSync(new URL("_headers", web), "utf8");
+  assert.match(headers, /\/admin\.html\n(?:  .*\n)*  X-Robots-Tag: noindex, nofollow/);
+  // The status page links to it.
+  assert.match(readFileSync(new URL("status.html", web), "utf8"), /href="\/admin\.html"/);
+});
+test("admin login: the per-IP limit still applies", async () => {
+  const { call, login } = console_(fixture().services);
+  for (let i = 0; i < 5; i++) assert.equal((await call("login", { token: "wrong" })).status, 401);
+  assert.equal((await login()).status, 429);
 });

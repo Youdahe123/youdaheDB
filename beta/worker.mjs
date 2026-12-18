@@ -1,6 +1,10 @@
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { download } from "./download.mjs";
+import { status } from "./status.mjs";
+
+// The public status result, cached per isolate for a minute (status.mjs).
+const statusCache = {};
 
 const d1 = (BETA_DB) => ({
   get: (sql, ...params) =>
@@ -146,6 +150,8 @@ export default {
         },
       });
     }
+    if (path === "/api/status")
+      return status(request, { db: env.BETA_DB ? d1(env.BETA_DB) : null, cache: statusCache });
     // Public installer links. Without D1 they still redirect (to the
     // fallback version), they just aren't counted.
     if (path.startsWith("/api/download/")) {

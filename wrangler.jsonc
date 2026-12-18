@@ -10,7 +10,8 @@
     "run_worker_first": [
       "/api/beta/*",
       "/api/admin/*",
-      "/api/download/*"
+      "/api/download/*",
+      "/api/status"
     ]
   },
   "d1_databases": [

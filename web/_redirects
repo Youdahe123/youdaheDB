@@ -13,3 +13,4 @@
 /download    /download.html 302
 /console.html /download.html 301
 /console      /download.html 301
+/status       /status.html 302

@@ -36,6 +36,7 @@ function palette() {
     { label:'Download',     hint:'Mac · Linux',  href:'download.html' },
     { label:'Docs',         hint:'docs.html',    href:'docs.html' },
     { label:'SDKs',         hint:'Python · TypeScript', href:'sdk.html' },
+    { label:'Status',       hint:'status.html',  href:'status.html' },
     { label:'GitHub · repo', hint:'external',    href:'https://github.com/Youdahe123/rust-db' }
   ];
 
@@ -162,6 +163,24 @@ function downloadLink() {
   });
 }
 
+/* ── status link in the footer ─────────────────────────────
+   Footers are static per page; this adds the one link they all share,
+   before the right-aligned credit. */
+function statusLink() {
+  document.querySelectorAll('.foot .in').forEach(function (row) {
+    if (row.querySelector('a[href="status.html"]')) return;
+    var sep = document.createElement('span');
+    sep.className = 'sep';
+    sep.textContent = '/';
+    var link = document.createElement('a');
+    link.href = 'status.html';
+    link.textContent = 'Status';
+    var credit = row.querySelector('[style*="margin-left:auto"]');
+    row.insertBefore(sep, credit);
+    row.insertBefore(link, credit);
+  });
+}
+
 /* ── reveal on scroll ─────────────────────────────────────
    Deliberately conservative: content must never be left invisible because an
    observer did not fire. Anything already on screen is shown immediately with
@@ -201,7 +220,7 @@ function announce() {
   /* console locks the viewport (body overflow:hidden over a 100vh shell), so an
      extra row of chrome pushes its bottom edge off screen; download is where
      the bar points anyway. */
-  if (page === 'console' || page === 'access' || page === 'download' || document.querySelector('.beta-flow')) return;
+  if (page === 'console' || page === 'access' || page === 'download' || page === 'status' || document.querySelector('.beta-flow')) return;
   if (document.querySelector('.shell')) return;
   /* a new key: dismissing the old waitlist bar doesn't hide this one */
   try { if (localStorage.getItem('ydb-ann-open') === 'off') return; } catch (e) {}
@@ -237,7 +256,7 @@ function announce() {
   });
 }
 
-function boot() { announce(); progress(); palette(); downloadLink(); reveal(); }
+function boot() { announce(); progress(); palette(); downloadLink(); statusLink(); reveal(); }
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', boot);
 else boot();
 
