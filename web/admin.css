@@ -110,10 +110,16 @@ a.it:hover,button.it:hover{background:var(--hl);color:var(--t1)}
 .kpi .d em{font-style:normal;color:var(--t3)}
 .kpi svg{display:block;width:100%;height:30px;margin-top:6px}
 .kpi .sub{height:30px;margin-top:6px;font-family:var(--mono);font-size:10.5px;color:var(--t3);display:flex;align-items:flex-end}
+.kpi .sub .el{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+a.kpi{display:block;color:inherit}
+a.kpi:hover{background:var(--hl)}
+a.kpi:hover h2{color:var(--t1)}
 .spark{fill:none;stroke:var(--blue);stroke-width:1.25}
 .spark-a{fill:var(--blue);opacity:.12}
 .grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-bottom:1px solid var(--line)}
 .grid2 > .pane + .pane{border-left:1px solid var(--line)}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid var(--line)}
+.grid3 > .pane + .pane{border-left:1px solid var(--line)}
 .pane{min-width:0}
 .panel{border-bottom:1px solid var(--line)}
 .ptabs{display:flex;gap:18px;padding:0 14px;height:30px;align-items:center;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3);border-bottom:1px solid var(--line2)}
@@ -121,6 +127,7 @@ a.it:hover,button.it:hover{background:var(--hl);color:var(--t1)}
 .ptabs .sp{flex:1}
 .ptabs a{letter-spacing:0;text-transform:none;font-family:var(--mono);font-size:11px;color:var(--t2)}
 .ptabs a:hover{color:var(--t0)}
+.ptabs .meta{letter-spacing:0;text-transform:none;font-family:var(--mono);font-size:11px;color:var(--t3)}
 
 /* charts */
 .fig{margin:0;padding:8px 12px 6px;position:relative}
@@ -298,6 +305,16 @@ table{width:100%;border-collapse:collapse}
 .setup ol{margin:0;padding-left:18px;display:grid;gap:6px;color:var(--t1);line-height:1.5}
 .setup code{font-family:var(--mono);font-size:11px;background:var(--bg3);padding:1px 4px;color:var(--t1)}
 
+/* old waitlist: a closed disclosure at the foot of People */
+.oldwl{border-top:1px solid var(--line);margin-top:18px}
+.oldwl > summary{list-style:none;display:flex;align-items:center;gap:6px;padding:9px 12px;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--t3);cursor:pointer;border-bottom:1px solid var(--line2)}
+.oldwl > summary::-webkit-details-marker{display:none}
+.oldwl > summary:hover{color:var(--t1);background:var(--hl)}
+.oldwl > summary .car{display:inline-block;width:10px;letter-spacing:0}
+.oldwl[open] > summary .car{transform:rotate(90deg)}
+.oldwl > summary .meta{margin-left:auto;letter-spacing:0;text-transform:none;font-family:var(--mono);font-size:11px}
+.oldwl > .note{margin:0;padding:8px 12px 0;font-size:11.5px;color:var(--t2)}
+
 /* waitlist split */
 .split{display:grid;grid-template-columns:minmax(0,1fr) 270px;min-height:100%}
 .split .body{border-right:1px solid var(--line);min-width:0}
@@ -379,8 +396,8 @@ table{width:100%;border-collapse:collapse}
 }
 @media(max-width:1100px){
   .app{grid-template-columns:44px 190px minmax(0,1fr)}
-  .grid2{grid-template-columns:minmax(0,1fr)}
-  .grid2 > .pane + .pane{border-left:0;border-top:1px solid var(--line)}
+  .grid2,.grid3{grid-template-columns:minmax(0,1fr)}
+  .grid2 > .pane + .pane,.grid3 > .pane + .pane{border-left:0;border-top:1px solid var(--line)}
   .split,.mapgrid,.relgrid{grid-template-columns:minmax(0,1fr)}
   .relgrid > .pane + .pane{border-left:0;border-top:1px solid var(--line)}
   .mapgrid > .cpane{border-left:0;border-top:1px solid var(--line)}

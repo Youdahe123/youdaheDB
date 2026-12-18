@@ -4,7 +4,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const SVGNS = "http://www.w3.org/2000/svg";
-  const VIEWS = ["overview", "people", "waitlist", "feedback", "activity", "traffic"];
+  const VIEWS = ["overview", "people", "downloads", "feedback", "activity", "traffic"];
   // Cloudflare numbers are cached for 5 minutes on the server; poll no faster.
   const SLOW = { traffic: 300000, traffic7: 300000 };
   const REFRESH = 30000;
@@ -140,7 +140,8 @@
     skew: 0,
     q: {},
     people: { filter: "all", sort: { key: "lastSeen", dir: -1 } },
-    wl: { filter: "all", sort: { key: "joined", dir: -1 } },
+    wl: { filter: "all", sort: { key: "joined", dir: -1 }, open: false },
+    dl: { days: 30, sort: { key: "date", dir: -1 } },
     fb: { kind: "", status: "" },
     ev: { group: "all", rows: [], more: false, key: "" },
     tr: { days: 7, sel: null },
@@ -188,6 +189,7 @@
     releases: () => api("releases"),
     people: () => api("people"),
     waitlist: () => api("waitlist"),
+    downloads: () => api("downloads?days=" + st.dl.days),
     feedback: () => api("feedback"),
     events: () => api("events?limit=100" + (groupTypes() ? "&type=" + groupTypes() : "")),
     traffic: () => api("traffic?days=" + st.tr.days),
@@ -196,13 +198,15 @@
   const needs = {
     overview: ["releases", "overview", "timeseries", "latest", "traffic7"],
     people: ["overview", "people"],
-    waitlist: ["overview", "waitlist"],
+    downloads: ["overview", "downloads"],
     feedback: ["overview", "feedback"],
     activity: ["overview", "events"],
     traffic: ["overview", "traffic"],
   };
 
-  async function load(view = st.view, keys = needs[view], force = false) {
+  // The old waitlist (Supabase) loads only while its disclosure is open.
+  const need = (view) => (view === "people" && st.wl.open ? [...needs.people, "waitlist"] : needs[view]);
+  async function load(view = st.view, keys = need(view), force = false) {
     if (document.body.classList.contains("out")) return;
     if (!force)
       keys = keys.filter((k) => !(SLOW[k] && st.data[k] && Date.now() - (st.fetched[k] || 0) < SLOW[k]));
@@ -323,6 +327,8 @@
   function parse() {
     const [v, m] = location.hash.slice(1).split("/");
     if (v === "releases") return { view: "overview", member: null, release: true };
+    // The waitlist tab became the "Old waitlist" section of People.
+    if (v === "waitlist") return { view: "people", member: null, waitlist: true };
     let member = null;
     try {
       member = m ? decodeURIComponent(m) : null;
@@ -331,7 +337,12 @@
   }
   function route() {
     if (document.body.classList.contains("out")) return;
-    const { view, member, release } = parse();
+    const { view, member, release, waitlist } = parse();
+    if (waitlist) {
+      st.wl.open = true;
+      $("oldwl").open = true;
+      history.replaceState(null, "", "#people");
+    }
     const changed = view !== st.view || !st.routed;
     st.routed = true;
     st.view = view;
@@ -348,7 +359,7 @@
     document.title = view[0].toUpperCase() + view.slice(1) + " · Admin · youdaheDB beta";
     $("search").value = st.q[view] || "";
     $("search").placeholder =
-      view === "overview" ? "Find a person" : view === "activity" ? "Filter loaded events" : view === "traffic" ? "Filter countries and paths" : "Filter " + view;
+      view === "overview" ? "Find a person" : view === "activity" ? "Filter loaded events" : view === "traffic" ? "Filter countries and paths" : view === "downloads" ? "Filter versions, countries and releases" : "Filter " + view;
     const was = st.member;
     st.member = member;
     if (member) renderDrawer();
@@ -356,6 +367,7 @@
     renderSide();
     if (changed) load(view);
     else render(view);
+    if (waitlist) requestAnimationFrame(() => $("oldwl").scrollIntoView({ block: "start" }));
     if (release)
       requestAnimationFrame(() => {
         $("rel-card").scrollIntoView({ block: "start" });
@@ -381,7 +393,7 @@
     go("#" + VIEWS[j]);
     $("t-" + VIEWS[j]).focus();
   });
-  $("refresh").addEventListener("click", () => load(st.view, needs[st.view], true));
+  $("refresh").addEventListener("click", () => load(st.view, need(st.view), true));
   for (const g of document.querySelectorAll(".grp"))
     g.addEventListener("click", () =>
       g.setAttribute("aria-expanded", g.getAttribute("aria-expanded") === "false"),
@@ -403,7 +415,7 @@
         $("search").value = "";
         $("search").dispatchEvent(new Event("input"));
       } else if (st.member) go("#people");
-    } else if (e.key === "r" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) load(st.view, needs[st.view], true);
+    } else if (e.key === "r" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) load(st.view, need(st.view), true);
   });
   $("search").addEventListener("input", () => {
     const v = $("search").value.slice(0, 100);
@@ -757,7 +769,7 @@
       const week = (x) => [signed(x.last) + " this week", h("em", null, " · " + signed(x.prev) + " prev")];
       const tiles = [
         ["Invited", n(k.invited.value), week(k.invited), h("div", { class: "sub" }, o.codes.revoked + " revoked")],
-        ["Public downloads", n(k.publicDownloads.value), week(k.publicDownloads), sr ? sparkline(sr.public) : null],
+        ["Public downloads", n(k.publicDownloads.value), week(k.publicDownloads), sr ? sparkline(sr.public) : null, "#downloads"],
         ["Signed in", n(k.signedIn.value), week(k.signedIn), sr ? sparkline(sr.signins) : null],
         ["Downloaded", n(k.downloaded.value), week(k.downloaded), sr ? sparkline(sr.downloads) : null],
         ["Active 7 d", n(k.active7.value), signed(k.active7.value - k.active7.prev) + " vs prev 7 d", h("div", { class: "sub" }, n(o.active.live) + " live now")],
@@ -766,8 +778,14 @@
       ];
       fill(
         $("kpis"),
-        tiles.map(([label, value, delta, extra]) =>
-          h("div", { class: "kpi" }, h("h2", null, label, h("b", null, value)), h("div", { class: "d" }, delta), extra),
+        tiles.map(([label, value, delta, extra, href]) =>
+          h(
+            href ? "a" : "div",
+            { class: href ? "kpi go" : "kpi", href, title: href ? "Open the Downloads view" : null },
+            h("h2", null, label, h("b", null, value)),
+            h("div", { class: "d" }, delta),
+            extra,
+          ),
         ),
       );
     } else if (st.errors.overview) fill($("kpis"), failure(st.errors.overview));
@@ -1089,6 +1107,7 @@
 
   // ── people ──
   function renderPeople() {
+    if (st.wl.open) renderWaitlist();
     const body = $("people-body");
     state("people", body, (d) => {
       const q = st.q.people || "";
@@ -1306,12 +1325,19 @@
   }
   $("d-close").addEventListener("click", () => go("#people"));
 
-  // ── waitlist ──
+  // ── old waitlist (under People) ──
+  $("oldwl").addEventListener("toggle", () => {
+    st.wl.open = $("oldwl").open;
+    if (st.wl.open && st.view === "people") {
+      if (st.data.waitlist) renderWaitlist();
+      load("people", ["waitlist"]);
+    }
+  });
   function renderWaitlist() {
     const body = $("wl-body");
     state("waitlist", body, (d) => {
       const f = st.wl.filter;
-      const q = st.q.waitlist || "";
+      const q = st.q.people || "";
       const count = (fn) => d.rows.filter(fn).length;
       const pick = {
         all: () => true,
@@ -1389,6 +1415,191 @@
         }),
       );
     });
+  }
+
+  // ── downloads ──
+  const PLATFORM = { "mac-arm": "Mac (Apple silicon)", "mac-intel": "Mac (Intel)", linux: "Linux (AppImage)", other: "Other" };
+  const PKEY = { "mac-arm": "1", "mac-intel": "2", linux: "3", other: "4" };
+  // "+12 · +8% vs prev 7 d", or plain words when there's nothing to compare.
+  const change = (w, span) =>
+    w.prev
+      ? [signed(w.change), h("em", null, " · " + signed(Math.round((w.change / w.prev) * 100)) + "% vs prev " + span)]
+      : [signed(w.change), h("em", null, " · none the " + span + " before")];
+  function renderDownloads() {
+    const body = $("dl-body");
+    chips(
+      $("dl-range"),
+      [7, 30, 90].map((d) => [d, d + " d"]),
+      st.dl.days,
+      (v) => {
+        if (v === st.dl.days) return;
+        st.dl.days = v;
+        delete st.data.downloads;
+        delete st.errors.downloads;
+        load("downloads", ["downloads"], true);
+      },
+    );
+    $("dl-view-meta").textContent = "";
+    state("downloads", body, (d) => drawDownloads(body, d), 8);
+  }
+  function drawDownloads(body, d) {
+    const T = d.totals,
+      X = d.external || {};
+    const span = d.days + " d";
+    const q = st.q.downloads || "";
+    const per = (v, days) => (v / days).toFixed(v / days < 10 ? 1 : 0) + " a day";
+    const sub = (text) => h("div", { class: "sub" }, h("span", { class: "el", title: text || null }, text));
+    const na = (src, what) => (src?.pending ? "stats not available yet" : src?.reason ? "unavailable" : what);
+    const gh = X.github,
+      npm = X.npm,
+      pypi = X.pypi;
+    const windowTotal = d.series.days.map((_, i) => Object.values(d.series.byPlatform).reduce((a, v) => a + v[i], 0));
+    $("dl-view-meta").textContent = n(d.window.total) + " in " + span + " · UTC";
+    const tiles = [
+      ["Downloads, all time", n(T.allTime.value), T.allTime.since ? ["since ", h("em", null, stamp(T.allTime.since))] : "none yet", sparkline(windowTotal)],
+      ["Last 30 d", n(T.d30.value), change(T.d30, "30 d"), sub(per(T.d30.value, 30))],
+      ["Last 7 d", n(T.d7.value), change(T.d7, "7 d"), sub(per(T.d7.value, 7))],
+      ["Last 24 h", n(T.d1.value), change(T.d1, "24 h"), sub(d.recent[0] ? "last one " + ago(d.recent[0].at) : "none yet")],
+      [
+        "App downloads, GitHub",
+        gh?.available ? n(gh.app) : "—",
+        gh?.available ? [n(gh.total) + " all files"] : na(gh),
+        sub(gh?.available ? ".dmg, .AppImage · " + n(gh.releaseCount) + " releases" : gh?.reason || ""),
+      ],
+      [
+        "pip installs, 30 d",
+        pypi?.available ? n(pypi.lastMonth) : "—",
+        pypi?.available ? [n(pypi.lastWeek) + " in 7 d", h("em", null, " · " + n(pypi.lastDay) + " today")] : na(pypi),
+        sub(pypi?.available ? "pypistats.org" : pypi?.pending ? "PyPI counts after a day or two" : pypi?.reason || ""),
+      ],
+      [
+        "npm installs, 30 d",
+        npm?.available ? n(npm.lastMonth) : "—",
+        npm?.available ? [n(npm.lastWeek) + " in 7 d"] : na(npm),
+        sub(npm?.available ? "api.npmjs.org" : npm?.pending ? "npm counts after a day or two" : npm?.reason || ""),
+      ],
+    ];
+    const series = [...Object.keys(PLATFORM)]
+      .filter((p) => d.series.byPlatform[p])
+      .map((p) => ({ name: PLATFORM[p], key: PKEY[p], values: d.series.byPlatform[p] }));
+    const share = (rows, label, count) =>
+      rows.length
+        ? h(
+            "div",
+            { class: "kv" },
+            rows.map((r) => [
+              h("span", null, label(r)),
+              h("b", null, n(r[count]) + " · " + pct(r.share)),
+              meter(r.share),
+            ]),
+          )
+        : empty("No downloads in the last " + span + ".");
+    const versions = d.byVersion.filter((v) => matches(q, v.version));
+    const countries = d.byCountry.filter((c) => matches(q, c.name, c.code));
+    const releases = gh?.available ? gh.releases.filter((r) => matches(q, r.tag)) : [];
+    const recent = d.recent.filter((r) => matches(q, r.platform, PLATFORM[r.platform], r.version, r.country, r.countryName));
+    const pane = (id, title, meta, ...kids) =>
+      h("section", { class: "pane", "aria-labelledby": id }, h("div", { class: "pane-h" }, h("span", { class: "lbl", id }, title), h("span", null, meta)), kids);
+    fill(
+      body,
+      h("div", { class: "kpis k7" }, tiles.map(([label, value, delta, extra]) => h("div", { class: "kpi" }, h("h2", null, label, h("b", null, value)), h("div", { class: "d" }, delta), extra))),
+      h(
+        "section",
+        { class: "panel", "aria-labelledby": "h-dlday" },
+        h("div", { class: "pane-h" }, h("span", { class: "lbl", id: "h-dlday" }, "Downloads per day"), h("span", null, "by platform · last " + span + " · UTC")),
+        h(
+          "figure",
+          { class: "fig" },
+          stackChart({
+            label: "Site downloads per day for the last " + span + ", stacked by platform",
+            days: d.series.days,
+            series,
+            emptyText: "No downloads in the last " + span,
+            unit: " downloads",
+          }),
+          tableFallback(
+            "Site downloads per day",
+            ["Day (UTC)", ...series.map((x) => x.name)],
+            d.series.days.map((x, i) => [day(x), ...series.map((s_) => s_.values[i])]).filter((r) => r.slice(1).some(Boolean)).reverse(),
+            "Days with no downloads are left out.",
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "grid3" },
+        pane("h-dlp", "Platform", n(d.window.total) + " · " + span, d.window.total ? share(d.byPlatform, (r) => PLATFORM[r.platform], "count") : empty("No downloads in the last " + span + ".")),
+        pane("h-dlv", "Version", d.byVersion.length + (d.byVersion.length === 1 ? " version" : " versions"), versions.length || !d.byVersion.length ? share(versions, (r) => (r.version === "unknown" ? "Unknown" : "v" + r.version), "count") : empty("No version matches the filter.")),
+        pane(
+          "h-dlc",
+          "Top countries",
+          n(d.window.countries) + (d.window.countries === 1 ? " country" : " countries"),
+          countries.length || !d.byCountry.length
+            ? share(countries, (r) => (r.code ? r.name + " · " + r.code : r.other ? r.name + " · " + r.countries : r.name), "count")
+            : empty("No country matches the filter."),
+        ),
+      ),
+      h(
+        "section",
+        { class: "panel", "aria-labelledby": "h-ghr" },
+        h(
+          "div",
+          { class: "pane-h" },
+          h("span", { class: "lbl", id: "h-ghr" }, "Releases on GitHub"),
+          h("span", null, gh?.available ? "asset downloads · last " + Math.min(10, gh.releaseCount) + " releases · checked " + ago(gh.fetchedAt) : "asset downloads"),
+        ),
+        !gh?.available
+          ? notYet("GitHub release numbers aren't available", gh?.reason || "Not loaded.")
+          : !gh.releases.length
+            ? empty("No releases on GitHub yet.")
+            : !releases.length
+              ? empty("No release matches the filter.")
+              : table({
+                  caption: "Download counts per GitHub release. App: .dmg and .AppImage. Server: .tar.gz and .zip. SDK: .whl and .tgz. Checksums and docs aren't counted.",
+                  rows: releases,
+                  sort: st.dl.sort,
+                  onSort: (k) => {
+                    toggleSort(st.dl, k, k === "tag" ? 1 : -1);
+                    render("downloads");
+                  },
+                  cols: [
+                    { key: "tag", label: "Release", cell: (r) => (r.url ? link(r.url, r.tag) : r.tag) },
+                    { key: "date", label: "Published", cls: "dim", sort: (r) => Date.parse(r.date) || 0, cell: (r) => (r.date ? stamp(Date.parse(r.date) / 1000) : "—") },
+                    { key: "app", label: "App", num: true, cell: (r) => n(r.app) },
+                    { key: "server", label: "Server", num: true, cell: (r) => n(r.server) },
+                    { key: "sdk", label: "SDK files", num: true, cell: (r) => n(r.sdk) },
+                    { key: "total", label: "Total", num: true, cell: (r) => n(r.total) },
+                  ],
+                }),
+      ),
+      h(
+        "section",
+        { class: "panel", "aria-labelledby": "h-dlr" },
+        h("div", { class: "ptabs" }, h("b", { id: "h-dlr" }, "Recent downloads"), h("span", { class: "sp" }), h("span", { class: "meta" }, "last " + d.recent.length + " · anonymous")),
+        h(
+          "div",
+          { class: "logs" },
+          !d.recent.length
+            ? empty("No downloads yet. They appear here as people use the download page.")
+            : !recent.length
+              ? empty("No download matches the filter.")
+              : recent.map((r) =>
+                  h(
+                    "div",
+                    { class: "ln-r" },
+                    h("span", { class: "ts", title: new Date(r.at * 1000).toISOString() }, stamp(r.at)),
+                    h("span", { class: "ty" }, "download"),
+                    h("span", { class: "who" }, PLATFORM[r.platform]),
+                    h("span", { class: "src" }, (r.version ? "v" + r.version : "unknown version") + " · " + (r.country ? r.countryName + " (" + r.country + ")" : "unknown country")),
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+  // A calm "not yet / unavailable" box, not an error: the rest still works.
+  function notYet(title, text) {
+    return h("div", { class: "stbox" }, h("h3", null, h("i", { "aria-hidden": "true" }), title), h("p", { text }));
   }
 
   // ── feedback ──
@@ -2333,7 +2544,7 @@
     const counts = {
       overview: "",
       people: o ? n(o.funnel[1].count) : "",
-      waitlist: o ? n(o.funnel[0].count) : "",
+      downloads: o ? n(o.downloads.total) : "",
       feedback: o ? (o.feedback.new ? o.feedback.new + " new" : n(o.feedback.total)) : "",
       activity: o ? n(o.active.d1) + " today" : "",
       traffic: st.data.traffic7?.configured === false ? "setup" : st.data.traffic7?.totals ? compact(st.data.traffic7.totals.requests) + " 7 d" : "",
@@ -2376,7 +2587,7 @@
 
   function render(view) {
     if (view !== st.view) return;
-    ({ overview: renderOverview, people: renderPeople, waitlist: renderWaitlist, feedback: renderFeedback, activity: renderActivity, traffic: renderTraffic })[view]();
+    ({ overview: renderOverview, people: renderPeople, downloads: renderDownloads, feedback: renderFeedback, activity: renderActivity, traffic: renderTraffic })[view]();
   }
 
   // ── boot ──
