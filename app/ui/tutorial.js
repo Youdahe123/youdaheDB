@@ -12,7 +12,6 @@
   var VERSION_FALLBACK = '0.1.6';   // tauri.conf.json; used if app.getVersion isn't allowed
   // under the player: the recordings pass a port, the samples don't
   var VIDEO_NOTE = 'Your version doesn’t need the port anymore.';
-  var DL = 'https://github.com/Youdahe123/youdaheDB/releases/download/v{VERSION}/';
 
   var HELLO_PY = 'from youdahedb import Client\n\n' +
     'db = Client.desktop()\n' +
@@ -27,8 +26,8 @@
     '  db.close();\n' +
     '}\n' +
     'main();\n';
-  var PIP = 'pip install ' + DL + 'youdahedb-{VERSION}-py3-none-any.whl';
-  var NPM = 'npm install ' + DL + 'youdahedb-{VERSION}.tgz';
+  var PIP = 'pip install youdahedb';
+  var NPM = 'npm install youdahedb';
   var PROMPT = 'Use the youdaheDB Python SDK (from youdahedb import Client) to save each signup to a ' +
     '\'signups\' collection. Connect with Client.desktop(), no arguments: it finds the youdaheDB app\'s port and login itself.';
 
