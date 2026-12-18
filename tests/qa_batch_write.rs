@@ -22,6 +22,7 @@ use std::thread;
 use std::time::Duration;
 
 use youdaheDB::env::{Env, EnvFile, EnvLock, EnvRef, EnvThread, MemEnv, ThreadBody};
+use youdaheDB::log::Logger;
 use youdaheDB::{Engine, WriteBatch};
 
 const DIR: &str = "/db";
@@ -239,6 +240,10 @@ impl Env for QaEnv {
     }
     fn now(&self) -> Duration {
         self.mem.now()
+    }
+
+    fn logger(&self) -> &Logger {
+        self.mem.logger()
     }
     fn next_u64(&self) -> u64 {
         self.mem.next_u64()

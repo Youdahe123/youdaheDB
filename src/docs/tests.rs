@@ -378,3 +378,75 @@ fn shape_counts_like_the_parser() {
         assert_eq!(j(text).shape(), want, "{text}");
     }
 }
+
+#[test]
+fn sql_documents_and_schema_reopen() {
+    let (env, e) = db(349);
+    let sql = |q: &str| j(&e.sql(q, &[]).unwrap());
+    sql("create table people (id INTEGER PRIMARY KEY, name TEXT, age INT, active BOOLEAN)");
+    sql("INSERT INTO people (id,name,age,active) VALUES (1,'A''da',40,true);");
+    sql("INSERT INTO people (id,name,age,active) VALUES (2,'Bob',4,false)");
+    assert_eq!(
+        sql("SeLeCt name FROM people WHERE age >= 4 AND active = true ORDER BY age LIMIT 1")
+            .get("rows"),
+        Some(&j(r#"[{"name":"A'da"}]"#))
+    );
+    assert!(e.sql("UPDATE people SET id=0 WHERE id=1", &[]).is_err());
+    assert!(e.sql("DELETE FROM people", &[]).is_err());
+    sql("update people set age=null, active=false where id=1");
+    assert_eq!(
+        e.doc_get("people", "1").unwrap().unwrap().get("age"),
+        Some(&Value::Null)
+    );
+    drop(e);
+    let env: EnvRef = env;
+    let e = Engine::open_with_env(&env, "db").unwrap();
+    assert!(e
+        .sql("UPDATE people SET age='bad' WHERE id=1", &[])
+        .is_err());
+    assert_eq!(
+        j(
+            &e.sql("select id from people order by age desc limit 1", &[])
+                .unwrap()
+        )
+        .get("rows"),
+        Some(&j(r#"[{"id":2}]"#))
+    );
+    e.sql("delete from people where id=?", &[j("1")]).unwrap();
+    assert!(e.doc_get("people", "1").unwrap().is_none());
+}
+
+#[test]
+fn sql_order_across_pages_and_bound_data() {
+    let (_m, e) = db(350);
+    for i in 0..600 {
+        e.doc_insert("items", &format!("r{i:04}"), &j(&format!(r#"{{"n":{i}}}"#)))
+            .unwrap();
+    }
+    let r = j(&e
+        .sql("SELECT n FROM items ORDER BY n DESC LIMIT ?", &[j("2")])
+        .unwrap());
+    assert_eq!(r.get("rows"), Some(&j(r#"[{"n":599},{"n":598}]"#)));
+    assert_eq!(r.get("scanned"), Some(&j("600")));
+    let r = j(&e
+        .sql(
+            "select id from items where id = ?",
+            &[Value::String("x' OR 1=1".into())],
+        )
+        .unwrap());
+    assert_eq!(r.get("rows"), Some(&j("[]")));
+    assert!(e
+        .sql("select id\nfrom items where n = ", &[])
+        .unwrap_err()
+        .contains("line 2, column"));
+    for bad in [
+        "",
+        "SELECT 🦀",
+        "UPDATE items SET n=1",
+        "select * from items; delete from items",
+        "SELECT id FROM items WHERE id = ?",
+        "SELECT * FROM items LIMIT 1001",
+    ] {
+        assert!(sql::parse(bad, &[]).is_err(), "{bad}");
+    }
+}

@@ -301,3 +301,11 @@ Neither version has **encryption**.
 So by default the server only listens on a loopback address and refuses to start on any other. `--allow-plaintext-remote` overrides that.
 
 To reach it from another machine, put it behind an encrypted tunnel ([stunnel](https://www.stunnel.org/), [spiped](https://www.tarsnap.com/spiped.html), WireGuard or SSH) and keep it bound to loopback. Use a users file as well.
+
+## SQL extension
+
+Protocol v3 kind `0x30` carries a statement string (64 KiB maximum) followed
+by a JSON array string for positional parameters. Success is a present VALUE
+containing the [SQL result](sql.md) as JSON. Invalid syntax and execution
+errors return BAD_REQUEST. Earlier v3 servers reject the new kind. A client
+must not replay a statement after losing its response.

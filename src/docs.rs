@@ -21,6 +21,7 @@ use crate::engine::{Engine, WriteBatch};
 
 pub mod enc;
 pub mod index;
+pub mod sql;
 
 use crate::json::{self, Limits, Value};
 pub use index::{Cond, FindPage, IndexDef, IndexState};

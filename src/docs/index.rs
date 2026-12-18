@@ -3,6 +3,7 @@
 //! - definition: `\0x\0<coll>\0<gen>` → `{"path":..,"state":..,"reason":..}`
 //! - backfill cursor: `\0x\0<coll>\0<gen>\0after` → the last id indexed
 //! - entry: `\0i\0<coll>\0<gen>\0<enc(value)><id>` → `""`
+//! - generation high-water mark: `\0xg\0<coll>` → the highest allocated gen
 //!
 //! `gen` (16 hex digits) is new for every index, so a dropped index's
 //! entries, still being cleaned up, never mix with a new index on the same
@@ -21,6 +22,7 @@ use super::{check_collection, coll_key, doc_key, load, lock, DocError, DocResult
 use crate::engine::{Engine, WriteBatch};
 use crate::env::EnvRef;
 use crate::json::{self, Limits, Value};
+use crate::log::log_warn;
 
 /// Most indexes on one collection.
 pub const MAX_INDEXES: usize = 16;
@@ -51,6 +53,7 @@ const DROP_BATCH: usize = 1_000;
 
 const DEF: &str = "\0x\0";
 const ENTRY: &str = "\0i\0";
+const GEN: &str = "\0xg\0";
 
 /// Where an index is in its life.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +132,7 @@ impl IndexDef {
 pub(crate) struct Indexes {
     // every collection's definitions; replaced whole, never edited in place
     defs: std::sync::Mutex<BTreeMap<String, Arc<Vec<IndexDef>>>>,
+    generations: std::sync::Mutex<BTreeMap<String, u64>>,
     jobs: std::sync::Mutex<Jobs>,
     wake: std::sync::Condvar,
 }
@@ -210,6 +214,10 @@ fn def_key(coll: &str, gen: u64) -> String {
 
 fn cursor_key(coll: &str, gen: u64) -> String {
     format!("{DEF}{coll}\0{gen:016x}\0after")
+}
+
+fn generation_key(coll: &str) -> String {
+    format!("{GEN}{coll}")
 }
 
 fn entry_prefix(coll: &str, gen: u64) -> String {
@@ -411,7 +419,37 @@ impl Engine {
             work |= matches!(def.state, IndexState::Building | IndexState::Dropping);
             all.entry(coll.to_string()).or_default().push(def);
         }
+        let scan = self.scan_range_system(Some(GEN), Some("\0xg\u{1}"))?;
+        let rows: Vec<(String, String)> = scan.iter()?.collect::<io::Result<_>>()?;
+        drop(scan);
+        let mut generations = BTreeMap::new();
+        for (key, value) in rows {
+            let coll = &key[GEN.len()..];
+            check_collection(coll).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("bad index generation key: {e}"),
+                )
+            })?;
+            if value.len() != 16 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "bad index generation value",
+                ));
+            }
+            let gen = u64::from_str_radix(&value, 16)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad index generation"))?;
+            generations.insert(coll.to_string(), gen);
+        }
+        for (coll, defs) in &all {
+            let max = defs.iter().map(|def| def.gen).max().unwrap_or(0);
+            generations
+                .entry(coll.clone())
+                .and_modify(|gen| *gen = (*gen).max(max))
+                .or_insert(max);
+        }
         *self.doc_locks().defs() = all.into_iter().map(|(c, d)| (c, Arc::new(d))).collect();
+        *lock(&self.doc_locks().indexes.generations) = generations;
         let me = self.detached();
         let t = env.spawn("youdahedb-index", Box::new(move || me.jobs_thread()))?;
         self.set_jobs_thread(t);
@@ -446,15 +484,27 @@ impl Engine {
                 "a collection has at most {MAX_INDEXES} indexes"
             )));
         }
-        let gen = current.iter().map(|d| d.gen + 1).max().unwrap_or(1);
+        let mut generations = lock(&locks.indexes.generations);
+        let last = generations
+            .get(coll)
+            .copied()
+            .unwrap_or(0)
+            .max(current.iter().map(|d| d.gen).max().unwrap_or(0));
+        let gen = last
+            .checked_add(1)
+            .ok_or_else(|| DocError::Invalid("index generation space exhausted".into()))?;
         let def = IndexDef {
             path: path.to_string(),
             gen,
             state: IndexState::Building,
         };
         let mut batch = WriteBatch::new();
+        batch.put(&generation_key(coll), &format!("{gen:016x}"));
         batch.put(&def_key(coll, gen), &def.to_json());
         batch.put(&coll_key(coll), "{}");
+        // Reserve before writing: an I/O error can leave the batch's outcome
+        // unknown, and reusing this generation could mix index entries.
+        generations.insert(coll.to_string(), gen);
         self.write_system(batch)?;
         let mut next = current.to_vec();
         next.push(def);
@@ -768,7 +818,7 @@ impl Engine {
                         self.fail(&coll, def.gen, format!("backfill stopped: {e}"));
                     } else {
                         // tried again on the next wake or open
-                        eprintln!("dropping an index on {coll:?}: {e}");
+                        log_warn!(self.env(), "dropping an index on {coll:?}: {e}");
                     }
                 }
             }

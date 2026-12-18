@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private beta — youdaheDB</title>
+<script>
+/* theme: applied before paint so the page never flashes the wrong mode */
+(function(){
+  try{
+    var saved = localStorage.getItem('ydb-theme');
+    var light = saved ? saved === 'light'
+      : window.matchMedia('(prefers-color-scheme: light)').matches;
+    document.documentElement.className = light ? 'light' : '';
+  }catch(e){}
+})();
+</script>
+<link rel="stylesheet" href="app.css?v=20261205">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="beta.css">
+<script type="module" src="download.js"></script>
+</head>
+<body>
+
+<header class="topnav"><div class="in">
+  <a href="home.html" class="logo" aria-label="youdaheDB home"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
+  <nav>
+    <a href="home.html">Overview</a>
+    <a href="access.html?next=console.html">Get started</a>
+    <a href="docs.html">Docs</a>
+    <a href="agent.html">Agents</a>
+    <a href="media.html">Blog</a>
+    <a href="access.html?next=console.html">Console</a>
+    <a href="access.html?next=console.html" data-download class="on" aria-current="page">Download</a>
+  </nav>
+  <div class="right">
+    <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
+    <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
+    <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
+    <a class="btn primary" href="/console.html">Open sandbox</a>
+  </div>
+</div></header>
+
+<script>
+(function(){
+  var btn = document.getElementById('theme-toggle');
+  if(!btn) return;
+  var isLight = document.documentElement.classList.contains('light');
+  function apply(light){
+    isLight = light;
+    document.documentElement.classList.toggle('light', light);
+    document.body.classList.toggle('light', light);
+    btn.textContent = light ? 'Dark' : 'Light';
+    btn.setAttribute('aria-pressed', String(light));
+    window.dispatchEvent(new CustomEvent('themechange'));
+  }
+  apply(isLight);
+  btn.addEventListener('click', function(){
+    apply(!isLight);
+    try{ localStorage.setItem('ydb-theme', isLight ? 'light' : 'dark'); }catch(e){}
+  });
+})();
+</script>
+
+<main class="wrap">
+  <div class="beta-flow">
+    <section aria-label="Private beta access">
+      <div class="meta"><span>Private beta</span><div id="progress" aria-label="Progress"></div></div>
+      <div id="screen" aria-live="polite"><p>Opening the sandbox…</p></div>
+      <p role="alert" id="error" hidden></p>
+    </section>
+    <div class="note"><span>Mac only · Apple silicon</span><a href="mailto:hello@youdahedb.dev">Need help? ↗</a></div>
+
+  </div>
+</main>
+<script src="site.js?v=beta1"></script>
+</body>
+</html>

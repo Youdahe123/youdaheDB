@@ -1,0 +1,10 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "youdahedb"
+description = "Synchronous and asyncio clients for youdaheDB"
+version = "0.1.4"
+requires-python = ">=3.9"
+readme = "README.md"

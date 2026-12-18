@@ -1,0 +1,207 @@
+[
+ {
+  "tagName": "v0.1.4",
+  "name": "youdaheDB v0.1.4",
+  "publishedAt": "2026-12-17T08:25:15Z",
+  "isPrerelease": false,
+  "url": "https://github.com/Youdahe123/youdaheDB/releases/tag/v0.1.4",
+  "body": "## What's Changed\n* v0.1.4: Tutorial tab with real walkthrough videos, SDK release assets by @Youdahe123 in https://github.com/Youdahe123/youdaheDB/pull/171\n\n\n**Full Changelog**: https://github.com/Youdahe123/youdaheDB/compare/v0.1.3...v0.1.4",
+  "assets": [
+   {
+    "name": "SHA256SUMS",
+    "size": 1085,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/SHA256SUMS"
+   },
+   {
+    "name": "youdahedb-0.1.4-aarch64-apple-darwin.tar.gz",
+    "size": 976106,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-0.1.4-aarch64-apple-darwin.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.4-aarch64-unknown-linux-musl.tar.gz",
+    "size": 1156003,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-0.1.4-aarch64-unknown-linux-musl.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.4-py3-none-any.whl",
+    "size": 6706,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-0.1.4-py3-none-any.whl"
+   },
+   {
+    "name": "youdahedb-0.1.4-x86_64-apple-darwin.tar.gz",
+    "size": 1024815,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-0.1.4-x86_64-apple-darwin.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.4-x86_64-pc-windows-msvc.zip",
+    "size": 764049,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-0.1.4-x86_64-pc-windows-msvc.zip"
+   },
+   {
+    "name": "youdahedb-0.1.4-x86_64-unknown-linux-musl.tar.gz",
+    "size": 1201893,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-0.1.4-x86_64-unknown-linux-musl.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.4.tgz",
+    "size": 9363,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-0.1.4.tgz"
+   },
+   {
+    "name": "youdahedb-app-0.1.4-aarch64-apple-darwin.dmg",
+    "size": 4455859,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-app-0.1.4-aarch64-apple-darwin.dmg"
+   },
+   {
+    "name": "youdahedb-app-0.1.4-x86_64-apple-darwin.dmg",
+    "size": 4767304,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-app-0.1.4-x86_64-apple-darwin.dmg"
+   },
+   {
+    "name": "youdahedb-app-0.1.4-x86_64-unknown-linux-gnu.AppImage",
+    "size": 83085816,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.4/youdahedb-app-0.1.4-x86_64-unknown-linux-gnu.AppImage"
+   }
+  ]
+ },
+ {
+  "tagName": "v0.1.3",
+  "name": "youdaheDB v0.1.3",
+  "publishedAt": "2026-12-17T07:44:23Z",
+  "isPrerelease": false,
+  "url": "https://github.com/Youdahe123/youdaheDB/releases/tag/v0.1.3",
+  "body": "## What's Changed\n* log: structured logging, part 1 (#47) by @josephshinkle in https://github.com/Youdahe123/youdaheDB/pull/167\n* Audit fixes: logging EPIPE, beta passcode race, SQL, site and app errors, Mac signing by @Youdahe123 in https://github.com/Youdahe123/youdaheDB/pull/169\n* app: compress, vanish, then the welcome line; release 0.1.3 by @Youdahe123 in https://github.com/Youdahe123/youdaheDB/pull/170\n\n## New Contributors\n* @josephshinkle made their first contribution in https://github.com/Youdahe123/youdaheDB/pull/167\n\n**Full Changelog**: https://github.com/Youdahe123/youdaheDB/compare/v0.1.2...v0.1.3",
+  "assets": [
+   {
+    "name": "SHA256SUMS",
+    "size": 900,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/SHA256SUMS"
+   },
+   {
+    "name": "youdahedb-0.1.3-aarch64-apple-darwin.tar.gz",
+    "size": 976029,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-0.1.3-aarch64-apple-darwin.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.3-aarch64-unknown-linux-musl.tar.gz",
+    "size": 1155490,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-0.1.3-aarch64-unknown-linux-musl.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.3-x86_64-apple-darwin.tar.gz",
+    "size": 1024831,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-0.1.3-x86_64-apple-darwin.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.3-x86_64-pc-windows-msvc.zip",
+    "size": 764025,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-0.1.3-x86_64-pc-windows-msvc.zip"
+   },
+   {
+    "name": "youdahedb-0.1.3-x86_64-unknown-linux-musl.tar.gz",
+    "size": 1201922,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-0.1.3-x86_64-unknown-linux-musl.tar.gz"
+   },
+   {
+    "name": "youdahedb-app-0.1.3-aarch64-apple-darwin.dmg",
+    "size": 4005183,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-app-0.1.3-aarch64-apple-darwin.dmg"
+   },
+   {
+    "name": "youdahedb-app-0.1.3-x86_64-apple-darwin.dmg",
+    "size": 4310297,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-app-0.1.3-x86_64-apple-darwin.dmg"
+   },
+   {
+    "name": "youdahedb-app-0.1.3-x86_64-unknown-linux-gnu.AppImage",
+    "size": 82643448,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.3/youdahedb-app-0.1.3-x86_64-unknown-linux-gnu.AppImage"
+   }
+  ]
+ },
+ {
+  "tagName": "v0.1.2",
+  "name": "youdaheDB v0.1.2",
+  "publishedAt": "2026-12-14T21:08:01Z",
+  "isPrerelease": false,
+  "url": "https://github.com/Youdahe123/youdaheDB/releases/tag/v0.1.2",
+  "body": "**Full Changelog**: https://github.com/Youdahe123/youdaheDB/compare/v0.1.1...v0.1.2",
+  "assets": [
+   {
+    "name": "SHA256SUMS",
+    "size": 900,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/SHA256SUMS"
+   },
+   {
+    "name": "youdahedb-0.1.2-aarch64-apple-darwin.tar.gz",
+    "size": 971070,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-0.1.2-aarch64-apple-darwin.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.2-aarch64-unknown-linux-musl.tar.gz",
+    "size": 1150452,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-0.1.2-aarch64-unknown-linux-musl.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.2-x86_64-apple-darwin.tar.gz",
+    "size": 1019764,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-0.1.2-x86_64-apple-darwin.tar.gz"
+   },
+   {
+    "name": "youdahedb-0.1.2-x86_64-pc-windows-msvc.zip",
+    "size": 757976,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-0.1.2-x86_64-pc-windows-msvc.zip"
+   },
+   {
+    "name": "youdahedb-0.1.2-x86_64-unknown-linux-musl.tar.gz",
+    "size": 1196589,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-0.1.2-x86_64-unknown-linux-musl.tar.gz"
+   },
+   {
+    "name": "youdahedb-app-0.1.2-aarch64-apple-darwin.dmg",
+    "size": 4000234,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-app-0.1.2-aarch64-apple-darwin.dmg"
+   },
+   {
+    "name": "youdahedb-app-0.1.2-x86_64-apple-darwin.dmg",
+    "size": 4304143,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-app-0.1.2-x86_64-apple-darwin.dmg"
+   },
+   {
+    "name": "youdahedb-app-0.1.2-x86_64-unknown-linux-gnu.AppImage",
+    "size": 82643448,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-app-0.1.2-x86_64-unknown-linux-gnu.AppImage"
+   }
+  ]
+ },
+ {
+  "tagName": "desktop-0.1.0-beta.1",
+  "name": "youdaheDB v0.1.0 — Desktop beta 1",
+  "publishedAt": "2026-12-14T19:22:13Z",
+  "isPrerelease": true,
+  "url": "https://github.com/Youdahe123/youdaheDB/releases/tag/desktop-0.1.0-beta.1",
+  "body": "Build and query local projects on Apple silicon Macs. This beta adds SQL queries over document collections, Python and TypeScript clients, and a fix for the welcome animation in packaged builds.\n\nThe Mac installer remains private. This release includes the source, both SDKs, the SQL guide and SHA-256 checksums. Use test data and keep backups. Cloud hosting is planned for a future release.\n\n[Open the sandbox or join the waitlist](https://youdahedb.dev/access.html?next=console.html)",
+  "assets": [
+   {
+    "name": "SHA256SUMS",
+    "size": 258,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/desktop-0.1.0-beta.1/SHA256SUMS"
+   },
+   {
+    "name": "sql.md",
+    "size": 2413,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/desktop-0.1.0-beta.1/sql.md"
+   },
+   {
+    "name": "youdahedb-0.1.0-py3-none-any.whl",
+    "size": 6707,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/desktop-0.1.0-beta.1/youdahedb-0.1.0-py3-none-any.whl"
+   },
+   {
+    "name": "youdahedb-0.1.0.tgz",
+    "size": 9351,
+    "url": "https://github.com/Youdahe123/youdaheDB/releases/download/desktop-0.1.0-beta.1/youdahedb-0.1.0.tgz"
+   }
+  ]
+ }
+]

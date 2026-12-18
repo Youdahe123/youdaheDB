@@ -1,0 +1,498 @@
+"""Native youdaheDB v3 client. Each checked-out socket serves one request at a time."""
+
+import asyncio
+import base64
+import functools
+import hashlib
+import hmac
+import json
+import os
+import sys
+from pathlib import Path
+import queue
+import re
+import secrets
+import socket
+import ssl
+import struct
+import threading
+import time
+
+
+class DatabaseError(Exception):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
+
+
+class ProtocolError(Exception):
+    pass
+
+
+def _u(n):
+    return struct.pack("<I", n)
+
+
+def _s(text):
+    data = text.encode("utf-8")
+    return _u(len(data)) + data
+
+
+def _opt(text):
+    return b"\x00" if text is None else b"\x01" + _s(text)
+
+
+def _json(value):
+    return json.dumps(value, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
+
+
+def _strings(*args):
+    return b"".join(map(_s, args))
+
+
+def _page(after, limit):
+    if not 1 <= limit <= 1000:
+        raise ValueError("limit must be 1 to 1000")
+    return _opt(after) + _u(limit)
+
+
+class _Reader:
+    def __init__(self, data):
+        self.data = data
+        self.pos = 0
+
+    def take(self, n):
+        start = self.pos
+        self.pos += n
+        if self.pos > len(self.data):
+            raise ProtocolError("truncated response")
+        return self.data[start : self.pos]
+
+    def num(self, n=4):
+        return int.from_bytes(self.take(n), "little")
+
+    def string(self):
+        return self.take(self.num()).decode("utf-8")
+
+    def optional(self):
+        flag = self.num(1)
+        if flag > 1:
+            raise ProtocolError("invalid presence flag")
+        return self.string() if flag else None
+
+    def done(self):
+        if self.pos != len(self.data):
+            raise ProtocolError("unexpected trailing bytes")
+
+    def traversal(self):
+        truncated, reason = self.num(1), self.num(1)
+        has_depth, depth = self.num(1), self.num()
+        stopped_at = depth if has_depth else None
+        result = dict(
+            truncated=bool(truncated),
+            reason=reason,
+            stopped_at=stopped_at,
+            visits=self.num(8),
+            max_visits=self.num(),
+            max_results=self.num(),
+            timeout_ms=self.num(),
+            max_result_bytes=self.num(),
+        )
+        result["hops"] = [
+            dict(
+                rows=self.num(),
+                bytes=self.num(8),
+                new_nodes=self.num(),
+                filtered=self.num(),
+                elapsed_us=self.num(8),
+            )
+            for _ in range(self.num())
+        ]
+        result["paths"] = []
+        for _ in range(self.num()):
+            n = self.num()
+            if not 1 <= n <= 17:
+                raise ProtocolError("invalid path length")
+            nodes = [self.string() for _ in range(n)]
+            steps = [
+                dict(label=self.string(), direction=self.num(1)) for _ in range(n - 1)
+            ]
+            result["paths"].append(dict(nodes=nodes, steps=steps))
+        return result
+
+
+def _send(sock, kind, request_id, body):
+    if len(body) > 4259840 + 250:
+        raise ValueError("request exceeds the server frame limit")
+    sock.sendall(struct.pack("<IBBI", len(body) + 6, kind, 0, request_id) + body)
+
+
+def _receive(sock, kind, request_id, handshake=False):
+    def exact(n):
+        buf = bytearray()
+        while len(buf) < n:
+            part = sock.recv(n - len(buf))
+            if not part:
+                raise ConnectionError("connection closed")
+            buf.extend(part)
+        return buf
+
+    size, response, flags, rid = struct.unpack("<IBBI", exact(10))
+    if not 6 <= size <= (4096 if handshake else 4326400) or flags:
+        raise ProtocolError("invalid frame")
+    r = _Reader(exact(size - 6))
+    if response == 255:
+        raise DatabaseError(r.num(2), r.string())
+    if rid != request_id or response != kind:
+        raise ProtocolError("unexpected response")
+    return r
+
+
+def _login(sock, user, password):
+    hello = struct.pack("<4sHHI", b"YDB\0", 3, 3, 0)
+    _send(sock, 1, 1, hello + _s("SCRAM-SHA-256" if user else "NONE"))
+    if user:
+        nonce = secrets.token_hex(24)
+        first = f"n={user},r={nonce}"
+        _send(sock, 7, 2, _s("n,," + first))
+        r = _receive(sock, 135, 2, True)
+        challenge = r.string()
+        r.done()
+        m = re.fullmatch(
+            r"r=([!-+\x2d-~]{19,288}),s=([A-Za-z0-9+/=]+),i=([0-9]{1,8})", challenge
+        )
+        if (
+            not m
+            or not m[1].startswith(nonce)
+            or len(m[1]) <= len(nonce)
+            or not 4096 <= int(m[3]) <= 1000000
+        ):
+            raise ProtocolError("invalid SCRAM challenge")
+        salt = base64.b64decode(m[2], validate=True)
+        salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, int(m[3]))
+        final = "c=biws,r=" + m[1]
+        auth = f"{first},{challenge},{final}".encode()
+        key = hmac.digest(salted, b"Client Key", "sha256")
+        sig = hmac.digest(hashlib.sha256(key).digest(), auth, "sha256")
+        proof = bytes(a ^ b for a, b in zip(key, sig))
+        _send(sock, 7, 3, _s(final + ",p=" + base64.b64encode(proof).decode()))
+        server = hmac.digest(salted, b"Server Key", "sha256")
+        expected = hmac.digest(server, auth, "sha256")
+        r = _receive(sock, 135, 3, True)
+        if not hmac.compare_digest(
+            r.string().encode(), b"v=" + base64.b64encode(expected)
+        ):
+            raise ProtocolError("server signature mismatch")
+        r.done()
+    r = _receive(sock, 129, 1, True)
+    if r.num(2) != 3 or r.num() != 0:
+        raise ProtocolError("expected protocol v3")
+    r.done()
+
+
+def desktop_options(port):
+    """Use the current user's private desktop login on loopback only."""
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("supply the port from desktop Status")
+    base = (
+        Path.home() / "Library/Application Support"
+        if sys.platform == "darwin"
+        else Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    )
+    path = base / "dev.youdahedb.desktop" / "credential.json"
+    with path.open(encoding="utf8") as f:
+        if os.fstat(f.fileno()).st_mode & 0o077:
+            raise PermissionError("desktop login must be private")
+        data = json.load(f)
+    return dict(
+        host="127.0.0.1", port=port, user=data["user"], password=data["password"]
+    )
+
+
+class Client:
+    def __init__(
+        self,
+        host="127.0.0.1",
+        port=7878,
+        *,
+        user=None,
+        password=None,
+        tls=False,
+        pool_size=4,
+        timeout=10,
+        attempts=3,
+    ):
+        if pool_size < 1 or timeout <= 0 or not 1 <= attempts <= 10:
+            raise ValueError("invalid pool size, timeout or attempts")
+        if (user is None) != (password is None) or (
+            user is not None
+            and not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}", user)
+        ):
+            raise ValueError("supply a valid user and password together")
+        self._address = host, port
+        self._login = user, password
+        self._tls = ssl.create_default_context() if tls is True else tls
+        self._timeout, self._attempts = timeout, attempts
+        self._pool = queue.LifoQueue(pool_size)
+        self._lock = threading.Lock()
+        self._closed = False
+        for _ in range(pool_size):
+            self._pool.put(None)
+
+    @classmethod
+    def desktop(cls, port):
+        return cls(**desktop_options(port))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            while True:
+                try:
+                    sock = self._pool.get_nowait()
+                except queue.Empty:
+                    break
+                if sock:
+                    sock.close()
+
+    def _open(self):
+        sock = socket.create_connection(self._address, self._timeout)
+        try:
+            if self._tls:
+                sock = self._tls.wrap_socket(sock, server_hostname=self._address[0])
+            _login(sock, *self._login)
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+
+    def _call(self, kind, data=b"", want=132):
+        if self._closed:
+            raise RuntimeError("client closed")
+        try:
+            sock = self._pool.get(timeout=self._timeout)
+        except queue.Empty:
+            raise TimeoutError("pool checkout timed out") from None
+        try:
+            for attempt in range(self._attempts):
+                sent = False
+                try:
+                    if self._closed:
+                        raise RuntimeError("client closed")
+                    if not sock:
+                        sock = self._open()
+                    sent = True
+                    _send(sock, kind, 4, data)
+                    r = _receive(sock, want, 4)
+                    value = None
+                    if want == 131:
+                        value = r.optional()
+                        if value is not None and kind != 3:
+                            value = json.loads(value)
+                    elif want == 134:
+                        items = []
+                        for _ in range(r.num()):
+                            key, raw = r.string(), r.string()
+                            items.append(
+                                (
+                                    key,
+                                    (
+                                        raw
+                                        if kind == 6
+                                        else json.loads(raw) if raw else None
+                                    ),
+                                )
+                            )
+                        value = dict(rows=items, next=r.optional())
+                    elif want == 136:
+                        value = r.traversal()
+                    r.done()
+                    return value
+                except (DatabaseError, OSError, ProtocolError, ValueError) as exc:
+                    if sock:
+                        sock.close()
+                        sock = None
+                    retry = isinstance(exc, OSError) and not isinstance(
+                        exc, ssl.SSLError
+                    )
+                    if isinstance(exc, DatabaseError):
+                        retry = exc.code in (8, 9)
+                    if (
+                        not retry
+                        or attempt + 1 == self._attempts
+                        or (sent and kind in (16, 24, 25, 48))
+                    ):
+                        raise
+                    time.sleep(min(0.05 * 2**attempt, 1))
+        finally:
+            with self._lock:
+                if self._closed:
+                    if sock:
+                        sock.close()
+                else:
+                    self._pool.put_nowait(sock)
+
+    def ping(self):
+        self._call(2, want=130)
+        return True
+
+    def sql(self, statement, params=()):
+        return self._call(48, _strings(statement, _json(params)), 131)
+
+    def get(self, key):
+        return self._call(3, _s(key), 131)
+
+    def put(self, key, value):
+        self._call(4, _strings(key, value))
+
+    def delete(self, key):
+        self._call(5, _s(key))
+
+    def scan(self, start=None, end=None, limit=100):
+        if not 1 <= limit <= 1000:
+            raise ValueError("limit must be 1 to 1000")
+        return self._call(6, _opt(start) + _opt(end) + _u(limit), 134)
+
+    def insert(self, collection, id, doc):
+        self._call(16, _strings(collection, id, _json(doc)))
+
+    def get_doc(self, collection, id):
+        return self._call(17, _strings(collection, id), 131)
+
+    def replace(self, collection, id, doc):
+        self._call(18, _strings(collection, id, _json(doc)))
+
+    def upsert(self, collection, id, doc):
+        self._call(19, _strings(collection, id, _json(doc)))
+
+    def patch(self, collection, id, doc):
+        return self._call(20, _strings(collection, id, _json(doc)), 131)
+
+    def delete_doc(self, collection, id):
+        self._call(21, _strings(collection, id))
+
+    def docs(self, collection, after=None, limit=100):
+        return self._call(22, _s(collection) + _page(after, limit), 134)
+
+    def collections(self, after=None, limit=100):
+        return self._call(23, _page(after, limit), 134)
+
+    def create_index(self, collection, path):
+        self._call(24, _strings(collection, path))
+
+    def drop_index(self, collection, path):
+        self._call(25, _strings(collection, path))
+
+    def indexes(self, collection):
+        return self._call(26, _s(collection), 134)
+
+    def find(self, collection, path, value, after=None, limit=100):
+        return self._call(
+            27,
+            _strings(collection, path) + b"\0" + _s(_json(value)) + _page(after, limit),
+            134,
+        )
+
+    def find_range(
+        self,
+        collection,
+        path,
+        *,
+        lower=None,
+        upper=None,
+        lower_inclusive=True,
+        upper_inclusive=False,
+        after=None,
+        limit=100,
+    ):
+        body = _strings(collection, path) + b"\1"
+        for v, flag in [(lower, lower_inclusive), (upper, upper_inclusive)]:
+            body += _opt(None if v is None else _json(v)) + bytes([int(flag)])
+        return self._call(27, body + _page(after, limit), 134)
+
+    def add_node(self, graph, id, props=None):
+        self._call(32, _strings(graph, id, _json({} if props is None else props)))
+
+    def node(self, graph, id):
+        return self._call(33, _strings(graph, id), 131)
+
+    def remove_node(self, graph, id):
+        self._call(34, _strings(graph, id))
+
+    def add_edge(self, graph, src, label, dst, props=None):
+        self._call(
+            35, _strings(graph, src, label, dst, _json({} if props is None else props))
+        )
+
+    def edge(self, graph, src, label, dst):
+        return self._call(36, _strings(graph, src, label, dst), 131)
+
+    def remove_edge(self, graph, src, label, dst):
+        self._call(37, _strings(graph, src, label, dst))
+
+    def neighbours(self, graph, id, direction="out", label=None, after=None, limit=100):
+        body = (
+            _strings(graph, id) + bytes([("out", "in").index(direction)]) + _opt(label)
+        )
+        return self._call(38, body + _page(after, limit), 134)
+
+    def graphs(self, after=None, limit=100):
+        return self._call(39, _page(after, limit), 134)
+
+    def nodes(self, graph, after=None, limit=100):
+        return self._call(40, _s(graph) + _page(after, limit), 134)
+
+    def traverse(
+        self,
+        graph,
+        start,
+        depth=1,
+        *,
+        direction="out",
+        label=None,
+        mode="bfs",
+        limit=100,
+    ):
+        if not 1 <= depth <= 16 or not 1 <= limit <= 1000:
+            raise ValueError("invalid depth or limit")
+        hop = bytes([("out", "in", "both").index(direction)]) + _opt(label)
+        body = _strings(graph, start) + bytes([depth]) + hop * depth
+        body += (
+            bytes([("khop", "bfs").index(mode), 0]) + _u(0) + _u(limit) + _u(0) + _u(0)
+        )
+        return self._call(41, body, 136)
+
+
+class AsyncClient:
+    """Same API as Client, with bounded socket work off the event loop."""
+
+    def __init__(self, *args, **kwargs):
+        self._client = Client(*args, **kwargs)
+
+    @classmethod
+    def desktop(cls, port):
+        return cls(**desktop_options(port))
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        await self.close()
+
+
+def _async(method):
+    @functools.wraps(method)
+    async def wrapped(self, *args, **kwargs):
+        return await asyncio.to_thread(method, self._client, *args, **kwargs)
+
+    return wrapped
+
+
+for _name, _method in vars(Client).items():
+    if not _name.startswith("_") and _name != "desktop":
+        setattr(AsyncClient, _name, _async(_method))

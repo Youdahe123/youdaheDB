@@ -12,11 +12,13 @@
 
 </div>
 
-<img src="docs/img/stats.png" alt="3 regions, one cluster · 1 Raft group per range · 3 consistency levels · 0 external crates" width="100%">
+**[Download the desktop app](https://youdahedb.dev/download.html)** · [Desktop guide](app/README.md) · [Wire protocol](docs/protocol.md) · [Graph traversals](docs/graph.md)
 
-A horizontally scalable database engine inspired by CockroachDB and Google Spanner, built from the bottom up. The custom Log-Structured Merge Tree storage engine is built and tested today. Designed and next: Raft-based consensus for fault-tolerant replication, a SQL-compatible query layer with latency-aware multi-region routing, ACID transactions via two-phase commit and optimistic concurrency control, and automatic resharding using consistent hashing — with configurable strong, eventual, and causal consistency.
+youdaheDB v0.1 is a local database for JSON documents, secondary indexes, key-value data and graphs. The desktop app starts a private server on your computer. You can create a project, edit documents and explore connections without an account.
 
-Built layer by layer, in the open, with zero external crates.
+The Rust engine uses only the standard library. The desktop app uses Tauri. Distributed SQL, replicated ranges, PostgreSQL compatibility and hosted Cloud are roadmap goals. The cluster illustrations below show that design.
+
+<img src="docs/img/stats.png" alt="Target distributed architecture" width="100%">
 
 > *Many engineers use databases every day. Few ever look inside one.*
 
@@ -32,7 +34,7 @@ Built layer by layer, in the open, with zero external crates.
 
 <img src="docs/img/stack.png" alt="Five layers, one database: storage, sharding, consensus, transactions, SQL" width="100%">
 
-<sub>Screens show the youdaheDB v1 target. The storage engine ships today; every other layer is being built in the open, one at a time. See <a href="#status">Status</a>.</sub>
+<sub>Cluster screens illustrate the longer-term design. See <a href="#status">Status</a>.</sub>
 
 ---
 
@@ -84,15 +86,21 @@ Five layers, each owning one concern in the data lifecycle. The storage layer is
 
 ## Install
 
+Use the [Python SDK](sdk/python/README.md), [Node.js and TypeScript SDK](sdk/node/README.md) or [SQL queries](docs/sql.md) with your desktop project or a standalone local server. See [building the SDKs](sdk/README.md).
+
+For the desktop app, use the [downloads page](https://youdahedb.dev/download.html) to sign in for the private Apple silicon Mac beta. Open **Projects**, enter a name and choose **Create local project**. In **Data**, choose **New document** to create your first collection. The [desktop guide](app/README.md) includes a two-node traversal example and instructions for building from source.
+
+### Standalone server and CLI
+
 No Rust needed: every [release](https://github.com/Youdahe123/youdaheDB/releases) has the server and the CLI for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64, fully static) and Windows.
 
 ```
 # pick your platform from the release page, e.g. Apple Silicon:
-curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.0/youdahedb-0.1.0-aarch64-apple-darwin.tar.gz
-curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.0/SHA256SUMS
+curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-0.1.2-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS     # Linux: sha256sum --ignore-missing -c SHA256SUMS
-tar xzf youdahedb-0.1.0-aarch64-apple-darwin.tar.gz
-cd youdahedb-0.1.0-aarch64-apple-darwin
+tar xzf youdahedb-0.1.2-aarch64-apple-darwin.tar.gz
+cd youdahedb-0.1.2-aarch64-apple-darwin
 
 ./youdahedb-server &
 ./youdahedb-cli put greeting "hello world"

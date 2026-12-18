@@ -24,6 +24,7 @@ use std::time::Duration;
 use crate::crypto::base64_encode;
 use crate::engine::Engine;
 use crate::env::{EnvListener, EnvRef, EnvStream, EnvThread};
+use crate::log::{log_error, panic_message};
 use crate::scram::{ServerSession, MECHANISM};
 use crate::users::UsersFile;
 use crate::wire::{
@@ -394,8 +395,12 @@ fn serve(shared: &Arc<Shared>, id: u64, stream: Box<dyn EnvStream>, slot: Option
     // engine call that held the engine's lock poisons it, and every later
     // request then gets an engine error.
     let outcome = catch_unwind(AssertUnwindSafe(|| conn.run(shared)));
-    if outcome.is_err() {
-        eprintln!("youdaheDB server: a connection panicked and was closed");
+    if let Err(panic) = outcome {
+        let msg = panic_message(&*panic);
+        log_error!(
+            shared.env,
+            "youdaheDB server: a connection panicked and was closed: {msg}"
+        );
     }
     let _ = conn.stream.shutdown();
     // a panic mid-login gives its slot back here
@@ -976,6 +981,22 @@ fn execute(shared: &Shared, req: Request) -> (Response, Option<Reserved<'_>>) {
             ErrorCode::BAD_REQUEST,
             "Auth only during the handshake, between Hello and Welcome",
         )),
+        Request::Sql { statement, params } => {
+            let Some(mut reserved) = shared.reserve(2 * MAX_RESPONSE_FRAME as usize) else {
+                return (busy(), None);
+            };
+            let result = match crate::json::parse(&params, Default::default()) {
+                Ok(crate::json::Value::Array(values)) => db.sql(&statement, &values),
+                _ => Err("SQL parameters must be a JSON array".into()),
+            };
+            return match result {
+                Ok(v) => {
+                    reserved.shrink_to(2 * (v.len() + 64));
+                    (Response::Value(Some(v)), Some(reserved))
+                }
+                Err(e) => (error(WireError::new(ErrorCode::BAD_REQUEST, e)), None),
+            };
+        }
         Request::Ping => Response::Pong,
         Request::Get { key } => match db.get(&key) {
             Ok(Some(v)) => {

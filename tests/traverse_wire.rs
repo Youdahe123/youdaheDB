@@ -245,3 +245,64 @@ fn an_answer_too_big_for_one_frame_is_cut_and_marked_size() {
     // and the connection is fine afterwards
     c.ping().unwrap();
 }
+
+#[test]
+#[ignore = "desktop release acceptance: writes 100k documents"]
+fn desktop_paging() {
+    use youdaheDB::client::FindCond;
+    let r = start();
+    let mut c = Client::connect(r.server.local_addr()).unwrap();
+    for n in 0..100_000 {
+        r.engine
+            .doc_insert(
+                "people",
+                &format!("{n:06}"),
+                &obj(&format!(r#"{{"group":{}}}"#, n % 10)),
+            )
+            .unwrap();
+    }
+    c.create_index("people", "group").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    for stride in [1, 10] {
+        let mut after = None;
+        let mut n = 0;
+        let mut slowest = Duration::ZERO;
+        loop {
+            let start = std::time::Instant::now();
+            let page = if stride == 1 {
+                c.doc_page("people", after.as_deref(), 100).unwrap()
+            } else {
+                match c.find_page(
+                    "people",
+                    "group",
+                    &FindCond::Eq("0".into()),
+                    after.as_deref(),
+                    100,
+                ) {
+                    Err(Error::Server {
+                        code: ErrorCode::INDEX_BUILDING,
+                        ..
+                    }) if start < deadline => {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    result => result.unwrap(),
+                }
+            };
+            slowest = slowest.max(start.elapsed());
+            assert!(page.rows.len() <= 100);
+            for (id, _) in page.rows {
+                assert_eq!(id, format!("{n:06}"));
+                n += stride;
+            }
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(n, 100_000);
+        eprintln!("stride={stride} slowest page {slowest:?}");
+    }
+    assert!(c.insert("people", "invalid", "{").is_err());
+    assert_eq!(c.get_doc("people", "invalid").unwrap(), None);
+}

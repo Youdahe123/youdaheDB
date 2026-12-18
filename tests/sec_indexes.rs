@@ -24,6 +24,7 @@ use youdaheDB::env::{
     std_env, Env, EnvFile, EnvListener, EnvLock, EnvRef, EnvStream, EnvThread, MemEnv, ThreadBody,
 };
 use youdaheDB::json::{self, Limits, Value};
+use youdaheDB::log::Logger;
 use youdaheDB::server::{Server, ServerConfig};
 use youdaheDB::wire::{self, kind, ErrorCode, Request, Response, MAX_FRAME, MAX_RESPONSE_FRAME};
 use youdaheDB::Engine;
@@ -209,6 +210,10 @@ impl Env for GateEnv {
     }
     fn now(&self) -> Duration {
         self.inner.now()
+    }
+
+    fn logger(&self) -> &Logger {
+        self.inner.logger()
     }
     fn next_u64(&self) -> u64 {
         self.inner.next_u64()
@@ -626,18 +631,29 @@ fn write_amplification_limits_are_invalid_document_never_engine() {
 
 #[test]
 fn a_document_failing_a_building_index_leaves_ready_ones_working() {
-    let e = mem_engine(8);
-    e.create_index("c", "r").unwrap();
-    settle(&e, "c");
-    for i in 0..300 {
-        e.doc_insert(
-            "c",
-            &format!("d{i:04}"),
-            &j(&format!("{{\"r\":{i},\"b\":{i}}}")),
-        )
-        .unwrap();
+    let rig = common::Rig::new(8);
+    {
+        let e = rig.open();
+        e.create_index("c", "r").unwrap();
+        settle(&e, "c");
+        for i in 0..300 {
+            e.doc_insert(
+                "c",
+                &format!("d{i:04}"),
+                &j(&format!("{{\"r\":{i},\"b\":{i}}}")),
+            )
+            .unwrap();
+        }
     }
+    let gate = Arc::new(Gate::default());
+    let env: EnvRef = Arc::new(GateEnv {
+        inner: rig.env.clone(),
+        gate: gate.clone(),
+    });
+    let e = Engine::open_with_env(&env, common::DIR).unwrap();
+    let _release = Release(gate.clone(), rig.hooks.clone());
     e.create_index("c", "b").unwrap();
+    assert_eq!(state(&e, "c", "b"), IndexState::Building);
     // over the cap for b only once r's entry counts: r is ready, so b fails
     let vs: Vec<String> = (0..2000).map(|i| i.to_string()).collect();
     e.doc_insert(
@@ -646,6 +662,7 @@ fn a_document_failing_a_building_index_leaves_ready_ones_working() {
         &j(&format!("{{\"r\":1,\"b\":[{}]}}", vs.join(","))),
     )
     .unwrap();
+    gate.open();
     settle(&e, "c");
     assert!(matches!(state(&e, "c", "b"), IndexState::Failed(_)));
     assert!(matches!(

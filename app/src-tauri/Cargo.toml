@@ -1,0 +1,38 @@
+# The desktop app (#132). A package of its own, outside the engine crate, so
+# the engine at the repo root keeps zero dependencies.
+[package]
+name = "youdahedb-app"
+version = "0.1.4"
+license = "MIT"
+description = "youdaheDB desktop app: the server and its console in one window"
+repository = "https://github.com/Youdahe123/youdaheDB"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+# its own workspace root: never a member of the engine's
+[workspace]
+
+[[bin]]
+name = "youdahedb-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.3"
+# the engine, for its client (health pings, remote connect)
+youdaheDB = { path = "../.." }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# SIGTERM / SIGINT / SIGHUP to the app quit it the normal way, which stops the server
+signal-hook = "0.3"
+
+# a debug build still logs in quickly: SCRAM runs 100,000 PBKDF2 rounds
+[profile.dev.package.youdaheDB]
+opt-level = 3

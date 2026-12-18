@@ -32,9 +32,10 @@ function progress() {
 function palette() {
   var PAGES = [
     { label:'Overview',     hint:'home.html',    href:'home.html' },
-    { label:'Get started',  hint:'start.html',   href:'start.html' },
+    { label:'Get started',  hint:'start.html',   href:'access.html?next=console.html' },
+    { label:'Download',     hint:'private Mac beta · sandbox sign-in', href:'access.html?next=console.html' },
     { label:'Docs',         hint:'docs.html',    href:'docs.html' },
-    { label:'Console',      hint:'console.html', href:'console.html' },
+    { label:'Console',      hint:'console.html', href:'access.html?next=console.html' },
     { label:'GitHub · repo', hint:'external',    href:'https://github.com/Youdahe123/rust-db' }
   ];
 
@@ -149,6 +150,21 @@ function palette() {
   document.querySelectorAll('[data-palette]').forEach(function (b) { b.onclick = show; });
 }
 
+/* ── download link ───────────────────────────────────────── */
+function downloadLink() {
+  document.querySelectorAll('a[href="access.html?next=start.html"],a[href="download.html"]').forEach(function (link) {
+    link.href = 'access.html?next=console.html';
+  });
+  document.querySelectorAll('.topnav nav').forEach(function (nav) {
+    if (nav.querySelector('[data-download]')) return;
+    var link = document.createElement('a');
+    link.href = 'access.html?next=console.html';
+    link.textContent = 'Download';
+    if (/\/download\.html$/.test(location.pathname)) link.className = 'on';
+    nav.appendChild(link);
+  });
+}
+
 /* ── reveal on scroll ─────────────────────────────────────
    Deliberately conservative: content must never be left invisible because an
    observer did not fire. Anything already on screen is shown immediately with
@@ -187,7 +203,7 @@ function announce() {
   var page = (location.pathname.split('/').pop() || 'home').replace(/\.html$/, '');
   /* console locks the viewport (body overflow:hidden over a 100vh shell), so an
      extra row of chrome pushes its bottom edge off screen. access IS the waitlist. */
-  if (page === 'console' || page === 'access') return;
+  if (page === 'console' || page === 'access' || document.querySelector('.beta-flow')) return;
   if (document.querySelector('.shell')) return;
   try { if (localStorage.getItem('ydb-ann') === 'off') return; } catch (e) {}
 
@@ -317,7 +333,7 @@ function announce() {
   });
 }
 
-function boot() { announce(); progress(); palette(); reveal(); }
+function boot() { announce(); progress(); palette(); downloadLink(); reveal(); }
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', boot);
 else boot();
 

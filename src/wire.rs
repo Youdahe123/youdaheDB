@@ -89,6 +89,8 @@ pub mod kind {
     pub const GRAPH_NODES: u8 = 0x28;
     /// Version 3: multi-hop traversals (#99, #129).
     pub const GRAPH_TRAVERSE: u8 = 0x29;
+    /// Version 3: one SQL statement over document collections.
+    pub const SQL: u8 = 0x30;
     /// Reserved for upgrading the connection to TLS, not yet accepted.
     pub const STARTTLS: u8 = 0x7F;
 
@@ -145,6 +147,10 @@ impl ErrorCode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    Sql {
+        statement: String,
+        params: String,
+    },
     /// Opens every connection. `mechanism` names how the client will
     /// authenticate; `"NONE"` without a users file, `"SCRAM-SHA-256"` with one.
     Hello {
@@ -418,7 +424,8 @@ impl Request {
             | Request::GraphNeighbours { .. }
             | Request::Graphs { .. }
             | Request::GraphNodes { .. }
-            | Request::GraphTraverse { .. } => 3,
+            | Request::GraphTraverse { .. }
+            | Request::Sql { .. } => 3,
             _ => 1,
         }
     }
@@ -441,6 +448,11 @@ impl Request {
             | Request::GraphRemoveNode { .. }
             | Request::GraphAddEdge { .. }
             | Request::GraphRemoveEdge { .. } => true,
+            // Only a SELECT reads; INSERT, UPDATE, DELETE and CREATE TABLE
+            // write. Anything that does not start with the SELECT keyword,
+            // even a parse error, counts as a write, so a read-only user is
+            // refused before the parser sees it.
+            Request::Sql { statement, .. } => !sql_is_select(statement),
             Request::Hello { .. }
             | Request::Auth { .. }
             | Request::Ping
@@ -459,6 +471,17 @@ impl Request {
             | Request::GraphTraverse { .. } => false,
         }
     }
+}
+
+/// True when `statement` starts with the SELECT keyword, read the way the
+/// SQL parser reads it: leading whitespace skipped, case ignored, and the
+/// keyword not followed by an identifier character.
+fn sql_is_select(statement: &str) -> bool {
+    let rest = statement.trim_start().as_bytes();
+    rest.get(..6).is_some_and(|w| w.eq_ignore_ascii_case(b"SELECT"))
+        && !rest
+            .get(6)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -737,6 +760,11 @@ impl Request {
                 w.u32(*capabilities);
                 w.str(mechanism);
             }
+            Request::Sql { statement, params } => {
+                w = Writer::frame(kind::SQL, id);
+                w.str(statement);
+                w.str(params);
+            }
             Request::Ping => w = Writer::frame(kind::PING, id),
             Request::Get { key } => {
                 w = Writer::frame(kind::GET, id);
@@ -998,6 +1026,10 @@ impl Request {
                     mechanism: r.str("mechanism")?,
                 }
             }
+            kind::SQL => Request::Sql {
+                statement: r.key()?,
+                params: r.json("params")?,
+            },
             kind::PING => Request::Ping,
             kind::GET => Request::Get { key: r.key()? },
             kind::PUT => {

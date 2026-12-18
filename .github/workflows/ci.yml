@@ -57,3 +57,17 @@ jobs:
       - name: Format check
         if: matrix.rust == '1.89.0'
         run: cargo +${{ matrix.rust }} fmt --check
+
+  sdks:
+    name: Python and TypeScript protocol conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release --locked --bin youdahedb-server
+      - run: npm ci --prefix sdk/node
+      - run: npm run build --prefix sdk/node
+      - run: node --test app/scripts/*.test.cjs
+      - run: PYTHONPATH=sdk/python python3 sdk/conformance.py
+      - run: python3 -m pip wheel --no-deps ./sdk/python
+      - run: npm pack ./sdk/node

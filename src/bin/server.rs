@@ -15,6 +15,15 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::io::Read;
+
+// stderr may be closed (a dead log pipe): a warning that can't be written
+// is dropped, never a reason to die
+macro_rules! eprintln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
 use std::path::Path;
 
 use youdaheDB::config::{Config, MAX_CONFIG_FILE};
@@ -26,7 +35,8 @@ use youdaheDB::Engine;
 const USAGE: &str =
     "usage: youdahedb-server [--version] [--config FILE] [--print-config] [--dir PATH] \
 [--listen IP:PORT] [--max-connections N] [--memory-budget SIZE] [--memtable-size SIZE] \
-[--compaction-rate SIZE|unlimited] [--allow-plaintext-remote] [--users-file PATH]
+[--compaction-rate SIZE|unlimited] [--allow-plaintext-remote] [--users-file PATH] \
+[--log-level LEVEL]
        youdahedb-server --users-file PATH --add-user NAME [--read-only] [--iterations N]   (password on stdin)
        youdahedb-server --users-file PATH --remove-user NAME";
 
@@ -39,6 +49,7 @@ const FLAGS: &[(&str, &str)] = &[
     ("--memtable-size", "storage.memtable_size"),
     ("--compaction-rate", "compaction.rate_limit_per_sec"),
     ("--users-file", "server.users_file"),
+    ("--log-level", "log.level"),
 ];
 
 enum UserAction {

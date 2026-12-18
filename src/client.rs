@@ -451,6 +451,19 @@ impl Client {
         }
     }
 
+    /// Interrupts I/O on this connection only. Use one attempt and discard
+    /// the client after cancelling. Already dispatched work may finish.
+    pub fn interrupt_handle(&self) -> std::io::Result<impl FnOnce() + Send + 'static> {
+        let stream = self
+            .stream
+            .as_ref()
+            .ok_or(std::io::ErrorKind::NotConnected)?
+            .try_clone()?;
+        Ok(move || {
+            let _ = stream.shutdown();
+        })
+    }
+
     /// The protocol version of the open connection, 0 when not connected.
     /// Documents need version 2, graphs version 3.
     pub fn protocol_version(&self) -> u16 {
@@ -458,6 +471,26 @@ impl Client {
             self.version
         } else {
             0
+        }
+    }
+
+    /// Execute one SQL statement with a JSON array of positional parameters.
+    /// Never replay an ambiguous write after disconnection.
+    pub fn sql(&mut self, statement: &str, params: &str) -> Result<String> {
+        if statement.len() > 65536 {
+            return Err(Error::InvalidInput("SQL exceeds 64 KiB".into()));
+        }
+        check_json(params)?;
+        self.need_v3()?;
+        match self.call_once(
+            &Request::Sql {
+                statement: statement.into(),
+                params: params.into(),
+            },
+            kind::VALUE,
+        )? {
+            Response::Value(Some(v)) => Ok(v),
+            _ => Err(Error::Protocol("expected SQL result".into())),
         }
     }
 
@@ -989,7 +1022,7 @@ impl Client {
     /// Sends one request as it is and returns the server's success answer;
     /// an error answer comes back as [`Error::Server`]. For callers that
     /// build requests themselves (the MCP server, #129). Retried like the
-    /// typed calls, except DOC_INSERT, which is sent once. Hello and Auth
+    /// typed calls, except DOC_INSERT and SQL, which are sent once. Hello and Auth
     /// are refused: the client logs in by itself.
     pub fn send(&mut self, req: &Request) -> Result<Response> {
         let want = match req {
@@ -1003,7 +1036,8 @@ impl Client {
             | Request::DocGet { .. }
             | Request::DocPatch { .. }
             | Request::GraphNode { .. }
-            | Request::GraphEdge { .. } => kind::VALUE,
+            | Request::GraphEdge { .. }
+            | Request::Sql { .. } => kind::VALUE,
             Request::Put { .. }
             | Request::Delete { .. }
             | Request::DocInsert { .. }
@@ -1036,7 +1070,7 @@ impl Client {
                 )));
             }
         }
-        if matches!(req, Request::DocInsert { .. }) {
+        if matches!(req, Request::DocInsert { .. } | Request::Sql { .. }) {
             self.call_once(req, want)
         } else {
             self.call(req, want)

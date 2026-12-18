@@ -5,3 +5,7 @@ data.wal
 
 # supabase CLI scratch
 supabase/.temp/
+
+# local send state: real addresses, never committed
+docs/email/*.recipients.json
+docs/email/*.sent.jsonl

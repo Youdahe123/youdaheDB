@@ -1,0 +1,80 @@
+@font-face{font-family:Geist;src:url(beta-fonts/Geist.woff2) format('woff2');font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(beta-fonts/GeistMono.woff2) format('woff2');font-display:swap}
+
+.beta-flow{max-width:430px;margin:auto;padding:70px 0 64px}
+.beta-flow section{border:1px solid var(--line)}
+.beta-flow .meta,#progress,.actions,.note,.summary{display:flex;align-items:center;justify-content:space-between}
+.beta-flow .meta,.beta-flow label,.beta-flow legend{
+  font:10px/1.6 var(--mono);text-transform:uppercase;letter-spacing:.12em;color:var(--t2)}
+.beta-flow .meta{padding:18px 28px;border-bottom:1px solid var(--line-soft)}
+#progress{gap:3px}
+#progress b{height:2px;width:12px;background:var(--t4)}
+#progress b.done{background:var(--t1)}
+#progress span{margin-left:8px;letter-spacing:.06em}
+.beta-flow .beta-intro{padding:27px 28px 23px;border-bottom:1px solid var(--line-soft)}
+.beta-flow h1{font-size:25px;letter-spacing:-.02em;margin:0 0 10px;outline:0}
+.beta-flow p{color:var(--t2);font-size:13.5px;line-height:1.65;margin:0}
+.beta-flow strong{color:var(--t1);font-weight:500;overflow-wrap:anywhere}
+.fields{padding:24px 28px 26px}
+.beta-flow form{margin:0}
+.beta-flow fieldset{border:0;min-width:0;padding:0;margin:0 0 20px}
+.beta-flow legend,.beta-flow label{display:block;padding:0;margin-bottom:9px}
+.beta-flow input:not([type=radio]),.beta-flow textarea{
+  display:block;width:100%;padding:12px 14px;color:var(--t0);background:var(--bg);
+  font:13px/1.6 var(--mono);border:1px solid var(--line);letter-spacing:.015em}
+.beta-flow textarea{resize:vertical;min-height:82px;font-family:var(--sans)}
+.beta-flow input::placeholder,.beta-flow textarea::placeholder{color:var(--t3)}
+.beta-flow input:not([type=radio]):focus,.beta-flow textarea:focus{border-color:var(--t2)}
+.beta-flow button{cursor:pointer}
+.beta-flow button:disabled{opacity:.5;cursor:default}
+.beta-flow .btn.primary{justify-content:center;width:100%;margin-top:12px;padding:11px 15px}
+.beta-flow .primary svg{height:15px;width:15px}
+.beta-flow .help,.actions{font:12.5px/1.65 var(--sans);color:var(--t2);margin-top:18px}
+.beta-flow .help{text-align:center}
+.beta-flow a:not(.btn),.actions button,.beta-flow .link{color:var(--t1);border-bottom:1px solid var(--t4);padding:0}
+.beta-flow a:hover:not(.btn),.actions button:hover,.beta-flow .link:hover{border-color:currentColor;color:var(--t0)}
+.beta-flow .note,#preview{font:11px/1.7 var(--mono);color:var(--t2);margin-top:18px}
+.beta-flow .note a{color:inherit}
+#preview{border-top:1px solid var(--line-soft);padding-top:16px;text-align:center}
+#preview button{margin-left:8px}
+#preview code{color:var(--t0);font-size:13px;letter-spacing:.08em}
+#error{margin:0 28px 24px;color:var(--st-crit);font:12px/1.6 var(--mono)}
+.beta-flow #code{font-size:22px;text-align:center;letter-spacing:.4em;padding:10px 0 10px .4em}
+.options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.options label{position:relative;margin:0;letter-spacing:0;text-transform:none;font:13px/1.5 var(--sans)}
+.options input{position:absolute;opacity:0;inset:0;cursor:pointer;margin:0;width:100%;height:100%}
+.options span{display:flex;align-items:center;gap:9px;padding:11px 10px;height:100%;border:1px solid var(--line);color:var(--t1)}
+.options span:before{content:"";width:9px;height:9px;flex:none;border:1px solid var(--t4)}
+.options label:hover span{border-color:var(--t4)}
+.options input:checked+span{border-color:var(--t2);background:var(--fill)}
+.options input:checked+span:before{border-color:var(--t0);background:var(--t0);box-shadow:inset 0 0 0 2px var(--bg)}
+.options input:focus-visible+span,.beta-flow :is(button,a):focus-visible{outline:1px solid var(--t0);outline-offset:3px}
+.summary{justify-content:flex-start;gap:14px;margin-bottom:18px}
+.summary img{width:42px;border:1px solid var(--line)}
+.summary strong{display:block}
+.summary span{color:var(--t2);font:11px/1.5 var(--mono)}
+@media(max-width:600px){
+  main.wrap{padding:0 16px}
+  .beta-flow{padding:32px 0}
+  .beta-flow .meta,.fields,.beta-flow .beta-intro{padding-left:19px;padding-right:19px}
+  .beta-flow .meta{letter-spacing:.05em}
+  .beta-flow input:not([type=radio]),.beta-flow textarea{font-size:16px}
+  #progress b{width:7px}
+  .options span{padding:10px 8px;gap:6px}
+}
+@media(max-width:380px){#progress b{display:none}.topnav .right .kbd-btn{display:none}.options label{font-size:12px}}
+
+.open-dialog{max-width:520px;width:calc(100% - 32px);padding:28px;border:1px solid var(--line);background:var(--pop);color:var(--t1);font:13.5px/1.6 var(--sans)}
+.open-dialog::backdrop{background:rgba(0,0,0,.6)}
+.open-dialog h2{font:600 18px/1.3 var(--sans);color:var(--t0);margin:0 0 8px}
+.open-dialog ol{margin:16px 0;padding-left:20px}
+.open-dialog li{margin:8px 0}
+.open-dialog b{color:var(--t0);font-weight:600}
+.open-dialog .aside{color:var(--t2);font-size:12.5px;margin-top:12px}
+.open-dialog .cmd{display:flex;gap:8px;align-items:center;border:1px solid var(--line);background:var(--fill);padding:8px 10px;margin-top:8px}
+.open-dialog code{flex:1;font:12px/1.5 var(--mono);color:var(--t0);overflow-wrap:anywhere;user-select:all}
+.open-dialog .cmd button{font:12px var(--mono);color:var(--t1);border:1px solid var(--line);background:none;padding:4px 10px;cursor:pointer}
+.open-dialog .btn.primary{width:100%;justify-content:center;margin-top:20px}
+.beta-flow .help button.link{font:inherit;background:none;border:0;border-bottom:1px solid var(--t4);cursor:pointer}
+.beta-flow label.spaced{margin-top:20px}
+.beta-flow label .optional{text-transform:none;letter-spacing:0;color:var(--t3)}

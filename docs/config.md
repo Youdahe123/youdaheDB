@@ -22,6 +22,7 @@ The library takes the same settings: `Engine::open_with_config(&env, &config)` a
 | `--max-connections N` | `server.max_connections` |
 | `--users-file PATH` | `server.users_file` |
 | `--memory-budget SIZE` | `server.memory_budget` |
+| `--log-level LEVEL` | `log.level` |
 
 Any other setting goes in the file.
 
@@ -90,6 +91,12 @@ idle_timeout = "5m"
 frame_timeout = "10s"
 # time to write a whole response (1s..=24h)
 write_timeout = "10s"
+
+[log]
+# lowest level written: "error", "warn", "info" or "debug"
+level = "info"
+# "text" (key=value) or "json" (one object per line)
+format = "text"
 ```
 
 ## What it costs

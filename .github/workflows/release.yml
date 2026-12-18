@@ -1,7 +1,9 @@
-# Release binaries (#124). On a v* tag: build the server, CLI and MCP server for every
-# platform, smoke-test each build, then publish one GitHub Release with every
-# archive and SHA256SUMS. A pull request that changes this file builds and
-# smoke-tests without publishing.
+# Release binaries (#124). On a v* tag: build the server, CLI and MCP server
+# for every platform, smoke-test each build, build the desktop app's
+# ad-hoc-signed Mac and Linux installers (#132: .dmg, .AppImage; Windows waits
+# for #146), then publish one GitHub Release with every archive, installer and
+# SHA256SUMS. A pull request that changes this file builds and smoke-tests
+# without publishing.
 name: Release
 
 on:
@@ -100,10 +102,213 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The desktop app (app/, #132): ad-hoc-signed Mac and Linux installers.
+  # Windows waits for the runtime and security fixes in #146.
+  # app/scripts/sidecar.sh builds the server for the same target, and Tauri
+  # bundles it as the sidecar.
+  app:
+    name: app (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            bundle: dmg
+          - target: x86_64-apple-darwin
+            os: macos-latest        # cross-built
+            bundle: dmg
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04        # the oldest glibc the AppImage then runs on
+            bundle: appimage
+    defaults:
+      run:
+        shell: bash
+    env:
+      # steps' `if` can't read secrets directly
+      SIGNED: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && 'yes' || 'no' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf file
+
+      # the app, the server and the tag must all name one version
+      - name: Version
+        id: version
+        run: |
+          version="$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
+          app="$(tr -d '\r' < app/src-tauri/tauri.conf.json | sed -n 's/^  "version": "\(.*\)",/\1/p')"
+          if [ "$app" != "$version" ]; then
+            echo "::error::app/src-tauri/tauri.conf.json version ${app} doesn't match Cargo.toml version ${version}"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} doesn't match Cargo.toml version ${version}"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+
+      - name: Build the server sidecar
+        run: bash app/scripts/sidecar.sh ${{ matrix.target }}
+
+      - name: Test fresh desktop profile and project isolation
+        if: matrix.target != 'x86_64-apple-darwin'
+        working-directory: app/src-tauri
+        env:
+          YOUDAHEDB_TEST_SERVER: ${{ github.workspace }}/app/src-tauri/binaries/youdahedb-server-${{ matrix.target }}
+        run: |
+          cargo test --release --locked --target ${{ matrix.target }} -- --include-ignored
+
+      # the sidecar is built above, in this job's bash (on Windows a bare
+      # `bash` from Tauri's beforeBuildCommand could be WSL's)
+      # With the Apple secrets set, Tauri signs with the Developer ID
+      # certificate, notarizes and staples, so a downloaded app opens normally.
+      # Without them the app is only ad-hoc signed, and macOS calls a
+      # downloaded copy "damaged" (Gatekeeper rejects it).
+      - name: Build
+        working-directory: app/src-tauri
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # tauri-bundler imports a certificate whenever these are set, even
+          # empty: unset what the repo has no secret for
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+                   APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v}" ] || unset "$v"
+          done
+          signing='{}'
+          if [ "${{ runner.os }}" = macOS ] && [ -n "${APPLE_SIGNING_IDENTITY}" ]; then
+            signing="{\"bundle\":{\"macOS\":{\"signingIdentity\":\"${APPLE_SIGNING_IDENTITY}\"}}}"
+          fi
+          cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} \
+            --config '{"build":{"beforeBuildCommand":null}}' --config "$signing" -- --locked
+
+      # A tagged Mac release must pass Gatekeeper once Developer ID signing is
+      # configured: never publish an app macOS will call damaged.
+      - name: Verify Gatekeeper accepts the app
+        if: runner.os == 'macOS' && env.SIGNED == 'yes'
+        working-directory: app/src-tauri
+        run: |
+          app="$(find "target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app' -print -quit)"
+          dmg="$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          info="$(codesign -dv "$app" 2>&1)"
+          [[ "$info" == *"TeamIdentifier=${{ secrets.APPLE_TEAM_ID }}"* ]]
+          spctl -a -vvv -t exec "$app"
+          xcrun stapler validate "$app"
+          [ -z "$dmg" ] || spctl -a -vvv -t open --context context:primary-signature "$dmg"
+
+      - name: Warn when the Mac app is only ad-hoc signed
+        if: runner.os == 'macOS' && env.SIGNED != 'yes'
+        run: echo "::warning::No Developer ID secrets, so this Mac app is ad-hoc signed and macOS will report a downloaded copy as damaged."
+
+      - name: Verify desktop bundle
+        working-directory: app/src-tauri
+        run: |
+          dir="target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}"
+          test -n "$(find "$dir" -type f \( -name '*.dmg' -o -name '*.AppImage' \) -size +0 -print -quit)"
+
+      - name: Collect public installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: collect
+        run: |
+          dir="app/src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}"
+          ext=dmg
+          [ "${{ matrix.bundle }}" = appimage ] && ext=AppImage
+          src="$(find "$dir" -maxdepth 1 -type f -name "*.$ext" -print -quit)"
+          [ -n "$src" ] || { echo "::error::no .$ext installer in $dir"; exit 1; }
+          mkdir -p dist
+          file="youdahedb-app-${{ steps.version.outputs.version }}-${{ matrix.target }}.$ext"
+          cp "$src" "dist/$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: app-${{ matrix.target }}
+          path: dist/${{ steps.collect.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # The Python and Node SDKs, attached to the release so the app's tutorial
+  # can install them by URL: youdahedb-VERSION-py3-none-any.whl and
+  # youdahedb-VERSION.tgz. Both must carry the server's version.
+  sdk:
+    name: sdk (python, node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # a current pip: an old one builds the wheel as UNKNOWN-0.0.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Versions match
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          py="$(sed -n 's/^version = "\(.*\)"/\1/p' sdk/python/pyproject.toml)"
+          node="$(node -p 'require("./sdk/node/package.json").version')"
+          for v in "$py" "$node"; do
+            if [ "$v" != "$version" ]; then
+              echo "::error::SDK version $v doesn't match Cargo.toml version $version"
+              exit 1
+            fi
+          done
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          mkdir -p dist
+          python3 -m pip wheel --no-deps ./sdk/python -w dist
+          npm ci --prefix sdk/node
+          (cd dist && npm pack ../sdk/node)
+          test -f "dist/youdahedb-${VERSION}-py3-none-any.whl"
+          test -f "dist/youdahedb-${VERSION}.tgz"
+          ls -l dist
+      - name: Install from the built files
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "dist/youdahedb-${VERSION}-py3-none-any.whl"
+          /tmp/v/bin/python -c 'from youdahedb import Client, AsyncClient; print("python ok")'
+          mkdir /tmp/n && cd /tmp/n && npm init -y >/dev/null && npm install -q "$GITHUB_WORKSPACE/dist/youdahedb-${VERSION}.tgz"
+          node -e 'const { Client } = require("youdahedb"); console.log("node ok", typeof Client.desktop)'
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: sdk
+          path: dist/youdahedb-*
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: publish
     if: github.event_name == 'push' && github.ref_type == 'tag'   # a manual run never publishes
-    needs: build               # every platform built and passed, or nothing is published
+    needs: [build, app, sdk]   # every platform built and passed, or nothing is published
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
