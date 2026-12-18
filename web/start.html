@@ -62,7 +62,6 @@ h1.big{font-size:38px;margin-bottom:14px}
     <a href="sdk.html">SDKs</a>
     <a href="agent.html">Agents</a>
     <a href="media.html">Blog</a>
-    <a href="console.html">Console</a>
   </nav>
   <div class="right">
     <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
@@ -101,8 +100,7 @@ h1.big{font-size:38px;margin-bottom:14px}
     <a href="#repl">2 · Run the REPL</a>
     <a href="#durability">3 · Prove durability</a>
     <a href="#cli">4 · Use the CLI</a>
-    <a href="#console">5 · Open the console</a>
-    <a href="#embed">6 · Embed the engine</a>
+    <a href="#embed">5 · Embed the engine</a>
     <a href="#next">Where to go next</a>
   </aside>
 
@@ -210,24 +208,9 @@ youdahedb=# <span class="f">select id, email from users limit 3;</span>
         (<a href="https://github.com/Youdahe123/youdaheDB/issues/42" target="_blank" rel="noopener">#42</a>).</div>
     </section>
 
-    <section class="step" id="console">
-      <div class="num">STEP 5</div>
-      <h2>Open the console mock-up</h2>
-      <p><span class="pill status designed">Mock-up</span> The browser console designed for the finished database — SQL
-        shell, schema, cluster nodes, ranges, transactions, LSM storage, jobs and metrics.</p>
-      <div class="code">
-        <div class="bar"><span>terminal</span><span class="copy" data-copy="python3 -m http.server 8777 --directory web">copy</span></div>
-<pre><span class="k">$</span> python3 -m http.server 8777 --directory web
-<span class="c"># then open http://127.0.0.1:8777/console.html</span></pre>
-      </div>
-      <p>There is no server for it to connect to yet
-        (<a href="https://github.com/Youdahe123/youdaheDB/issues/19" target="_blank" rel="noopener">#19</a>),
-        so every view shows sample data, under the <code>0.1-mock</code> badge.</p>
-      <p style="margin-top:14px"><a class="btn primary" href="console.html">Open the console →</a></p>
-    </section>
 
     <section class="step" id="embed">
-      <div class="num">STEP 6</div>
+      <div class="num">STEP 5</div>
       <h2>Use it inside your own program</h2>
       <p>The storage engine is a library first. <code>Engine</code> is cheap to clone and safe to share
         across threads; this is the same code as the crate's compiled doc example.</p>
@@ -273,7 +256,7 @@ youdahedb=# <span class="f">select id, email from users limit 3;</span>
   <span class="mono">youdaheDB</span>
   <span class="sep">/</span><a href="home.html">Overview</a>
   <span class="sep">/</span><a href="docs.html">Docs</a>
-  <span class="sep">/</span><a href="console.html">Console</a>
+  
   <span class="sep">/</span><a href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
   <span style="margin-left:auto;color:var(--t4)" class="mono">std-lib only · built by Youdahe Asfaw</span>
 </div></footer>

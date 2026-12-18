@@ -36,7 +36,6 @@ function palette() {
     { label:'Download',     hint:'Mac · Linux',  href:'download.html' },
     { label:'Docs',         hint:'docs.html',    href:'docs.html' },
     { label:'SDKs',         hint:'Python · TypeScript', href:'sdk.html' },
-    { label:'Console',      hint:'console.html', href:'console.html' },
     { label:'GitHub · repo', hint:'external',    href:'https://github.com/Youdahe123/rust-db' }
   ];
 
