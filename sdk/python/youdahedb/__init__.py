@@ -266,6 +266,35 @@ def desktop_options(port=None):
     )
 
 
+_WELCOME = (
+    "welcome to youdaheDB. go build some cool sh*t.\n"
+    "  docs:     https://youdahedb.dev/sdk.html\n"
+    "  feedback: https://youdahedb.dev/feedback.html\n"
+    "  (shown once. YOUDAHEDB_NO_WELCOME=1 hides it)\n"
+)
+
+
+def _welcome_once():
+    """Greets a person the first time this computer uses the SDK. Only in an
+    interactive terminal, never in CI, and on stderr so program output is
+    untouched. A marker file remembers it; any error just skips it."""
+    try:
+        env = os.environ
+        if env.get("YOUDAHEDB_NO_WELCOME") or env.get("CI") or not sys.stderr.isatty():
+            return
+        if os.name == "nt":
+            base = Path(env.get("APPDATA") or Path.home() / "AppData/Roaming")
+        else:
+            base = Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        folder = base / "youdahedb"
+        folder.mkdir(parents=True, exist_ok=True)
+        # O_EXCL: whichever process creates the marker is the one that prints
+        os.close(os.open(folder / "welcomed", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        sys.stderr.write(_WELCOME)
+    except Exception:
+        pass
+
+
 class Client:
     def __init__(
         self,
@@ -296,6 +325,7 @@ class Client:
         self._desktop = False
         for _ in range(pool_size):
             self._pool.put(None)
+        _welcome_once()
 
     @classmethod
     def desktop(cls, port=None):
