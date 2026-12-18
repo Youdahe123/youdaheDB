@@ -1,10 +1,27 @@
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { download } from "./download.mjs";
-import { status } from "./status.mjs";
+import { status, record } from "./status.mjs";
 
-// The public status result, cached per isolate for a minute (status.mjs).
+// The public status result: cached per isolate, and in the Cache API so
+// every isolate in a colo shares it (status.mjs).
 const statusCache = {};
+function statusEdge(origin) {
+  const key = (k) => new Request(origin + "/__status-cache/" + k);
+  return {
+    async get(k) {
+      const hit = await caches.default.match(key(k));
+      return hit ? hit.text() : null;
+    },
+    put: (k, body, seconds) =>
+      caches.default.put(
+        key(k),
+        new Response(body, {
+          headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=" + seconds },
+        }),
+      ),
+  };
+}
 
 const d1 = (BETA_DB) => ({
   get: (sql, ...params) =>
@@ -123,6 +140,13 @@ function github({ GITHUB_TOKEN }) {
 }
 
 export default {
+  // The */5 cron in wrangler.jsonc: uptime history for /api/status. A failed
+  // run is skipped, never thrown.
+  async scheduled(controller, env, ctx) {
+    try {
+      if (env?.BETA_DB) await record({ db: d1(env.BETA_DB) });
+    } catch {}
+  },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/api/admin/")) {
@@ -151,7 +175,12 @@ export default {
       });
     }
     if (path === "/api/status")
-      return status(request, { db: env.BETA_DB ? d1(env.BETA_DB) : null, cache: statusCache });
+      return status(request, {
+        db: env.BETA_DB ? d1(env.BETA_DB) : null,
+        cache: statusCache,
+        edge: typeof caches === "undefined" ? null : statusEdge(new URL(request.url).origin),
+        ip: request.headers.get("cf-connecting-ip") || "unknown",
+      });
     // Public installer links. Without D1 they still redirect (to the
     // fallback version), they just aren't counted.
     if (path.startsWith("/api/download/")) {

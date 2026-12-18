@@ -174,11 +174,15 @@ Production order for the whole admin:
 ```sh
 npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0003_events_admin.sql
 npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0004_releases.sql
+npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0005_status.sql
 npx wrangler secret put ADMIN_TOKEN       # openssl rand -hex 32
 npx wrangler secret put CF_API_TOKEN      # optional, for Traffic; CF_ZONE_ID in vars
 npx wrangler secret put GITHUB_TOKEN      # optional
 npx wrangler deploy
 ```
+
+0005 adds the uptime history behind /api/status; the */5 cron trigger in
+wrangler.jsonc fills it. Until it runs, the status page shows grey bars.
 
 0004 seeds v0.1.4 with the GitHub dmg's sha and trusts that the KV object
 `youdaheDB-0.1.4-arm64.dmg` is that file; re-releasing v0.1.4 then skips the
