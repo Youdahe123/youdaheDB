@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
+import { download } from "./download.mjs";
 import { hashCode } from "./codes.mjs";
 import { seedDemo, fakeCloudflare, fakeReleases } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
@@ -89,6 +90,17 @@ createServer(async (req, res) => {
       return;
     }
     const url = new URL("http://" + req.headers.host + req.url);
+    // Public downloads redirect to the real GitHub asset; DL_COUNTRY fakes
+    // Cloudflare's country header.
+    if (url.pathname.startsWith("/api/download/")) {
+      const result = await download(new Request(url, { method: req.method }), {
+        db,
+        ip: "loopback",
+        country: process.env.DL_COUNTRY,
+      });
+      res.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
+      return;
+    }
     const api = url.pathname.startsWith("/api/admin/")
       ? admin
       : url.pathname.startsWith("/api/beta/")
@@ -119,7 +131,7 @@ createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/download") {
-      res.writeHead(302, {Location:"/access.html?next=console.html"}).end();
+      res.writeHead(302, { Location: "/download.html" }).end();
       return;
     }
     const page = url.pathname === "/" ? "/home.html" : url.pathname;
@@ -144,7 +156,7 @@ createServer(async (req, res) => {
     res.writeHead(e.code === "ENOENT" ? 404 : 500).end();
   }
 }).listen(port, "127.0.0.1", () => {
-  console.log("beta:  http://127.0.0.1:" + port + "/download");
+  console.log("site:  http://127.0.0.1:" + port + "/download");
   console.log(
     "admin: http://127.0.0.1:" + port + "/admin.html  (token admin-dev" +
       (demo ? ", DEMO data" : "") + ")",

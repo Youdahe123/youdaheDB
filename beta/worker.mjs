@@ -1,5 +1,6 @@
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
+import { download } from "./download.mjs";
 
 const d1 = (BETA_DB) => ({
   get: (sql, ...params) =>
@@ -143,6 +144,16 @@ export default {
           },
           put: (key, bytes) => env.MAC_BUILDS.put(key, bytes),
         },
+      });
+    }
+    // Public installer links. Without D1 they still redirect (to the
+    // fallback version), they just aren't counted.
+    if (path.startsWith("/api/download/")) {
+      const none = async () => null;
+      return download(request, {
+        db: env.BETA_DB ? d1(env.BETA_DB) : { get: none, run: none, all: none },
+        ip: request.headers.get("cf-connecting-ip") || "unknown",
+        country: request.cf?.country,
       });
     }
     if (!path.startsWith("/api/beta/"))

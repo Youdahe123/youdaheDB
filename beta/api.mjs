@@ -1,6 +1,6 @@
 import { roles, sources } from "../web/beta-options.mjs";
 import { hashCode } from "./codes.mjs";
-import { currentRelease, fileName } from "./releases.mjs";
+import { currentRelease, fileName, platformSizes } from "./releases.mjs";
 
 const encoder = new TextEncoder();
 const token = () => crypto.randomUUID().replaceAll("-", "");
@@ -136,11 +136,11 @@ export async function beta(request, services) {
       );
     return reply({ step: row.stage });
   }
-  // Public: the version and size the download page shows.
+  // Public: the version and sizes the download page shows.
   if (request.method === "GET" && path === "release") {
     const rel = await currentRelease(db);
     return Response.json(
-      { version: rel.version, size: rel.size },
+      { version: rel.version, size: rel.size, sizes: await platformSizes(db, rel) },
       {
         headers: {
           "Cache-Control": "public, max-age=60",

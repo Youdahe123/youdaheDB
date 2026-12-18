@@ -3,7 +3,7 @@
   "name":"youdahedb-beta",
   "main":"worker.mjs",
   "compatibility_date":"2026-09-17",
-  "assets":{"directory":"../web","binding":"ASSETS","html_handling":"none","not_found_handling":"404-page","run_worker_first":["/api/beta/*","/api/admin/*"]},
+  "assets":{"directory":"../web","binding":"ASSETS","html_handling":"none","not_found_handling":"404-page","run_worker_first":["/api/beta/*","/api/admin/*","/api/download/*"]},
   "d1_databases":[{"binding":"BETA_DB","database_name":"youdahedb-beta","database_id":"REPLACE_WITH_PRIVATE_DATABASE_ID"}],
   "kv_namespaces":[{"binding":"MAC_BUILDS","id":"REPLACE_WITH_PRIVATE_NAMESPACE_ID"}],
   "vars":{"SUPABASE_URL":"https://bhsshtrjkemrdxfwimyr.supabase.co","BETA_CUTOFF":"SET_INVITE_COHORT_TIMESTAMP_UTC"}

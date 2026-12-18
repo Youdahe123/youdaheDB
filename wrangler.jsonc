@@ -9,7 +9,8 @@
     "not_found_handling": "404-page",
     "run_worker_first": [
       "/api/beta/*",
-      "/api/admin/*"
+      "/api/admin/*",
+      "/api/download/*"
     ]
   },
   "d1_databases": [

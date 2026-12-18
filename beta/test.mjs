@@ -8,6 +8,7 @@ import { traffic, country } from "./traffic.mjs";
 import { fakeReleases } from "./demo.mjs";
 import { FALLBACK } from "./releases.mjs";
 import { canonicalCode, hashCode } from "./codes.mjs";
+import { download } from "./download.mjs";
 
 // `trip`: wait a macrotask before each query, like a D1 round trip, so
 // parallel requests interleave between statements.
@@ -689,7 +690,11 @@ test("releases: the empty table falls back to the 0.1.4 build", async () => {
   rel.kv.store.set(FALLBACK.kv_key, new Uint8Array([1, 4]));
   const info = await call("release");
   assert.equal(info.headers.get("cache-control"), "public, max-age=60");
-  assert.deepEqual(await info.json(), { version: "0.1.4", size: 4455859 });
+  assert.deepEqual(await info.json(), {
+    version: "0.1.4",
+    size: 4455859,
+    sizes: { "mac-arm": 4455859, "mac-intel": 4767304, linux: 83085816 },
+  });
   const dl = await call("installer");
   assert.equal(dl.status, 200);
   assert.match(dl.headers.get("content-disposition"), /filename="youdaheDB-0\.1\.4-arm64\.dmg"/);
@@ -723,7 +728,11 @@ test("releases: publish, installer switch, rollback and no re-upload", async () 
   assert.equal(up.lines.at(-1).from, "0.1.4");
   assert.equal(current(sql), "0.1.3");
   assert.equal(puts(), 1);
-  assert.deepEqual(await (await call("release")).json(), { version: "0.1.3", size: 4005183 });
+  assert.deepEqual(await (await call("release")).json(), {
+    version: "0.1.3",
+    size: 4005183,
+    sizes: { "mac-arm": 4005183, "mac-intel": 4310297, linux: 82643448 },
+  });
   const dl = await call("installer");
   assert.match(dl.headers.get("content-disposition"), /filename="youdaheDB-0\.1\.3-arm64\.dmg"/);
   assert.equal((await dl.arrayBuffer()).byteLength, 4005183);
@@ -794,4 +803,100 @@ test("releases: the GitHub list is cached", async () => {
   await a.call("releases");
   await a.call("releases/publish", { tag: "desktop-0.1.0-beta.1" });
   assert.equal(rel.github.calls, 1);
+});
+
+// ── public downloads ──
+async function dlRig() {
+  const r = await releaseRig();
+  let ip = "203.0.113.9";
+  const get = (platform, { country = "DE", method = "GET" } = {}) =>
+    download(new Request("https://test.invalid/api/download/" + platform, { method }), {
+      db: r.services.db,
+      ip,
+      country,
+    });
+  return { ...r, get, setIp: (v) => (ip = v) };
+}
+const GH = "https://github.com/Youdahe123/youdaheDB/releases/download/";
+const downloads = (sql) => sql.prepare("SELECT * FROM beta_events WHERE type='download' ORDER BY id").all();
+
+test("download: each platform redirects to its asset of the current version", async () => {
+  const { get, publish, sql } = await dlRig();
+  const want = {
+    "mac-arm": "-aarch64-apple-darwin.dmg",
+    "mac-intel": "-x86_64-apple-darwin.dmg",
+    linux: "-x86_64-unknown-linux-gnu.AppImage",
+  };
+  for (const [platform, tail] of Object.entries(want)) {
+    const r = await get(platform);
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get("location"), GH + "v0.1.4/youdahedb-app-0.1.4" + tail);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+  }
+  await publish({ tag: "v0.1.3" });
+  assert.equal((await get("linux")).headers.get("location"), GH + "v0.1.3/youdahedb-app-0.1.3-x86_64-unknown-linux-gnu.AppImage");
+  assert.equal((await get("mac-arm")).headers.get("location"), GH + "v0.1.3/youdahedb-app-0.1.3-aarch64-apple-darwin.dmg");
+  // A stored version that could escape the URL path falls back to 0.1.4.
+  sql.prepare("UPDATE beta_releases SET tag='../x' WHERE version='0.1.3'").run();
+  assert.equal((await get("mac-intel")).headers.get("location"), GH + "v0.1.4/youdahedb-app-0.1.4-x86_64-apple-darwin.dmg");
+});
+
+test("download: unknown platforms and other methods are refused", async () => {
+  const { get, sql } = await dlRig();
+  for (const p of ["windows", "", "mac-arm/x", "MAC-ARM", "__proto__", "toString"])
+    assert.equal((await get(p)).status, 404, p);
+  assert.equal((await get("mac-arm", { method: "POST" })).status, 405);
+  const head = await get("mac-arm", { method: "HEAD" });
+  assert.equal(head.status, 302);
+  assert.equal(downloads(sql).length, 0);
+});
+
+test("download: the event is anonymous: platform, version, country only", async () => {
+  const { get, sql } = await dlRig();
+  await get("mac-arm", { country: "US" });
+  await get("linux", { country: null });
+  await get("mac-intel", { country: "<script>" });
+  const rows = downloads(sql);
+  assert.deepEqual(rows.map((e) => e.detail), ["mac-arm 0.1.4 US", "linux 0.1.4 XX", "mac-intel 0.1.4 XX"]);
+  for (const e of rows) {
+    assert.equal(e.member, null);
+    assert.equal(e.email, null);
+  }
+  const everything = JSON.stringify(sql.prepare("SELECT * FROM beta_events").all()) +
+    JSON.stringify(sql.prepare("SELECT * FROM beta_limits").all());
+  assert.ok(!everything.includes("203.0.113.9"));
+});
+
+test("download: 30 per IP per 10 minutes", async () => {
+  const { get, sql, setIp } = await dlRig();
+  for (let i = 0; i < 30; i++) assert.equal((await get("mac-arm")).status, 302);
+  const r = await get("mac-arm");
+  assert.equal(r.status, 429);
+  assert.equal(downloads(sql).length, 30);
+  setIp("198.51.100.4");
+  assert.equal((await get("mac-arm")).status, 302);
+  sql.exec("UPDATE beta_limits SET expires=0");
+  setIp("203.0.113.9");
+  assert.equal((await get("mac-arm")).status, 302);
+});
+
+test("download: a broken store still redirects", async () => {
+  const boom = async () => {
+    throw Error("d1 down");
+  };
+  const r = await download(new Request("https://test.invalid/api/download/linux"), {
+    db: { get: boom, run: boom, all: boom },
+    ip: "x",
+  });
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("location"), GH + "v0.1.4/youdahedb-app-0.1.4-x86_64-unknown-linux-gnu.AppImage");
+});
+
+test("download: the signed-in installer still works beside public downloads", async () => {
+  const { call, get, rel } = await dlRig();
+  rel.kv.store.set(FALLBACK.kv_key, new Uint8Array([1, 4]));
+  await get("mac-arm");
+  const dl = await call("installer");
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get("content-disposition"), /youdaheDB-0\.1\.4-arm64\.dmg/);
 });

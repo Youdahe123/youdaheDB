@@ -15,6 +15,27 @@ export const FALLBACK = {
   released_at: null,
   fallback: true,
 };
+// Installer sizes per platform for the public download page. Publishing saves
+// them in beta_settings as `sizes:<version>`; 0.1.4 predates that.
+const FALLBACK_SIZES = { "mac-arm": 4455859, "mac-intel": 4767304, linux: 83085816 };
+const SIZED = {
+  "mac-arm": /-aarch64-apple-darwin\.dmg$/,
+  "mac-intel": /-x86_64-apple-darwin\.dmg$/,
+  linux: /-x86_64-unknown-linux-gnu\.AppImage$/,
+};
+export async function platformSizes(db, rel) {
+  let saved = null;
+  try {
+    saved = JSON.parse((await db.get("SELECT value FROM beta_settings WHERE key=?", "sizes:" + rel.version))?.value ?? "null");
+  } catch {}
+  const base = rel.version === FALLBACK.version ? FALLBACK_SIZES : {};
+  const out = {};
+  for (const k of Object.keys(SIZED)) {
+    const v = saved?.[k] ?? base[k] ?? (k === "mac-arm" ? rel.size : null);
+    out[k] = Number.isSafeInteger(v) && v > 0 ? v : null;
+  }
+  return out;
+}
 export const fileName = (version) => "youdaheDB-" + version + "-arm64.dmg";
 const DMG = /^youdahedb-app-(.+)-aarch64-apple-darwin\.dmg$/;
 
@@ -68,6 +89,12 @@ function shape(r) {
     htmlUrl: r.html_url || null,
     dmg: dmg ? { name: dmg.name, size: dmg.size, url: dmg.browser_download_url } : null,
     sums: assets.find((a) => a.name === "SHA256SUMS")?.browser_download_url ?? null,
+    sizes: Object.fromEntries(
+      Object.entries(SIZED).map(([k, re]) => [
+        k,
+        assets.find((a) => a.name.startsWith("youdahedb-app-") && re.test(a.name))?.size ?? null,
+      ]),
+    ),
   };
 }
 
@@ -92,6 +119,7 @@ export async function listReleases({ db, github }) {
       ...r,
       dmg: r.dmg ? { name: r.dmg.name, size: r.dmg.size } : null,
       sums: undefined,
+      sizes: undefined,
       isCurrent: r.version === current.version,
       wasReleasedToBeta: !!l,
       releasedAt: l?.released_at ?? null,
@@ -205,6 +233,11 @@ export async function publish({ db, github, kv }, { release: r, from }, step, ac
     [
       "INSERT INTO beta_settings(key,value) VALUES('current_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
       r.version,
+    ],
+    [
+      "INSERT INTO beta_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      "sizes:" + r.version,
+      JSON.stringify({ ...r.sizes, "mac-arm": size }),
     ],
   ]);
   step("live");
