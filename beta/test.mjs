@@ -955,7 +955,7 @@ function upstream(over = {}) {
   const fetch = async (url) => {
     calls.push(url);
     for (const [part, answer] of Object.entries(over)) if (url.includes(part)) return answer(url);
-    if (url.includes("api.github.com")) return Response.json({ tag_name: "v0.1.6", draft: false });
+    if (url.includes("/releases/download/")) return new Response(null, { status: 302, headers: { Location: "https://objects.invalid/x" } });
     if (url.includes("pypi.org")) return Response.json({ info: { version: "0.1.6" } });
     if (url.includes("npmjs.org")) return Response.json({ "dist-tags": { latest: "0.1.6" } });
     throw Error("unexpected " + url);
@@ -986,11 +986,11 @@ test("status: shape, all up, overall is the worst", async () => {
   }
   assert.ok(Number.isInteger(r.checks.find((c) => c.id === "database").latencyMs));
   assert.deepEqual([r.incidents, r.history, r.stale], [[], true, false]);
-  assert.ok(up.calls.some((u) => u.endsWith("/releases/tags/v0.1.6")));
+  assert.ok(up.calls.some((u) => u.endsWith("/releases/download/v0.1.6/SHA256SUMS")));
   // One down beats one degraded.
   const mixed = await statusFixture({
     "npmjs.org": () => Response.json({ "dist-tags": { latest: "0.1.5" } }),
-    "api.github.com": () => new Response("{}", { status: 404 }),
+    "/releases/download/": () => new Response("{}", { status: 404 }),
   }).get();
   assert.equal(mixed.overall, "down");
   assert.equal(mixed.checks.find((c) => c.id === "release").detail, "v0.1.6 not on GitHub");
@@ -1170,7 +1170,7 @@ test("status: external checks retry once on a network error or a 5xx", async () 
   const r = await statusFixture({
     "pypi.org": () => (++pypi === 1 ? Promise.reject(TypeError("fetch failed")) : Response.json({ info: { version: "0.1.6" } })),
     "npmjs.org": () => (++npm === 1 ? new Response("", { status: 502 }) : Response.json({ "dist-tags": { latest: "0.1.6" } })),
-    "api.github.com": () => (++gh, new Response("", { status: 503 })),
+    "/releases/download/": () => (++gh, new Response("", { status: 503 })),
   }).get();
   const by = Object.fromEntries(r.checks.map((c) => [c.id, c]));
   assert.deepEqual([by.pypi.status, pypi], ["up", 2]);
