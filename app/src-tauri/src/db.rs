@@ -464,21 +464,22 @@ mod acceptance {
         s.start();
         ready(&s);
         // credential.json names the port the server picked (Client.desktop())
-        let port = s
+        let port: u64 = s
             .snapshot()
             .addr
             .unwrap()
             .rsplit_once(':')
             .unwrap()
             .1
-            .to_string();
+            .parse()
+            .unwrap();
         let start = Instant::now();
         loop {
             let saved: serde_json::Value = fs::read_to_string(root.join("credential.json"))
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
-            if saved["port"].to_string() == port {
+            if saved["port"] == port {
                 assert_eq!(saved["user"], "admin");
                 assert_eq!(saved["pid"], s.snapshot().pid.unwrap());
                 break;
