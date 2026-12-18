@@ -22,8 +22,6 @@
   }catch(e){}
 })();
 </script>
-<script src="gate.js?v=beta2"></script>
-<script>YDBGate.require();</script>
 <link rel="stylesheet" href="app.css?v=20261205">
 <style>
 .page{display:grid;grid-template-columns:210px minmax(0,1fr);gap:46px;padding:44px 0 80px}
@@ -61,15 +59,16 @@ h1.big{font-size:38px;margin-bottom:14px}
     <a href="home.html">Overview</a>
     <a href="start.html" class="on">Get started</a>
     <a href="docs.html">Docs</a>
+    <a href="sdk.html">SDKs</a>
     <a href="agent.html">Agents</a>
     <a href="media.html">Blog</a>
-    <a href="access.html?next=console.html">Console</a>
+    <a href="console.html">Console</a>
   </nav>
   <div class="right">
     <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
     <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
     <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
-    <a class="btn primary" href="access.html?next=console.html">Open console</a>
+    <a class="btn primary" href="download.html">Download</a>
   </div>
 </div></header>
 
@@ -224,7 +223,7 @@ youdahedb=# <span class="f">select id, email from users limit 3;</span>
       <p>There is no server for it to connect to yet
         (<a href="https://github.com/Youdahe123/youdaheDB/issues/19" target="_blank" rel="noopener">#19</a>),
         so every view shows sample data, under the <code>0.1-mock</code> badge.</p>
-      <p style="margin-top:14px"><a class="btn primary" href="access.html?next=console.html">Open the console →</a></p>
+      <p style="margin-top:14px"><a class="btn primary" href="console.html">Open the console →</a></p>
     </section>
 
     <section class="step" id="embed">
@@ -274,7 +273,7 @@ youdahedb=# <span class="f">select id, email from users limit 3;</span>
   <span class="mono">youdaheDB</span>
   <span class="sep">/</span><a href="home.html">Overview</a>
   <span class="sep">/</span><a href="docs.html">Docs</a>
-  <span class="sep">/</span><a href="access.html?next=console.html">Console</a>
+  <span class="sep">/</span><a href="console.html">Console</a>
   <span class="sep">/</span><a href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
   <span style="margin-left:auto;color:var(--t4)" class="mono">std-lib only · built by Youdahe Asfaw</span>
 </div></footer>
@@ -295,6 +294,6 @@ secs.forEach(s => s && io.observe(s));
 </script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
-<script src="site.js?v=20261213"></script>
+<script src="site.js?v=sdk1"></script>
 </body>
 </html>

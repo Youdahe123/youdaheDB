@@ -7,7 +7,8 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in — youdaheDB</title>
+<title>Access code — youdaheDB</title>
+<meta name="robots" content="noindex,nofollow">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -29,35 +30,23 @@
 .gtop{padding:28px 28px 24px;border-bottom:1px solid var(--line-soft)}
 .gtop h1{font-size:25px;margin-bottom:10px;letter-spacing:-.02em}
 .gtop p{color:var(--t2);font-size:13.5px;line-height:1.65;margin:0}
+.gtop p a{color:var(--t1);border-bottom:1px solid var(--t4)}
 .gbody{padding:24px 28px 26px}
 .glabel{display:block;font-family:var(--mono);font-size:10px;letter-spacing:.14em;
   text-transform:uppercase;color:var(--t3);margin-bottom:9px}
 .ginput{width:100%;padding:12px 14px;border:1px solid var(--line);background:var(--bg);
   font-family:var(--mono);font-size:13px;color:var(--t0);letter-spacing:.04em}
 .ginput::placeholder{color:var(--t4);letter-spacing:0}
-.ginput:focus{border-color:var(--t4)}
+.ginput:focus{border-color:var(--t2)}
 .ginput:disabled{opacity:.5}
 .gbtn{width:100%;margin-top:12px;justify-content:center;padding:11px 15px}
 .gbtn:disabled{opacity:.45;cursor:default}
 .gerr{margin-top:11px;font-family:var(--mono);font-size:11.5px;color:var(--st-crit);
   min-height:16px;line-height:1.5}
 .gok{color:var(--st-good)}
-.gsep{display:flex;align-items:center;gap:13px;padding:22px 28px;
-  border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
-.gsep::before,.gsep::after{content:"";flex:1;height:1px;background:var(--line-soft)}
-.gsep span{font-family:var(--mono);font-size:10px;letter-spacing:.14em;
-  text-transform:uppercase;color:var(--t4)}
-.gwait{padding:24px 28px 28px}
-.gwait h2{font-size:16px;margin-bottom:8px}
-.gwait p{color:var(--t2);font-size:13px;line-height:1.65;margin:0 0 15px}
-.gnote{margin-top:22px;text-align:center;font-family:var(--mono);font-size:11px;color:var(--t4)}
-.gnote a{color:var(--t3);border-bottom:1px solid var(--t4)}
+.gnote{margin-top:22px;text-align:center;font-family:var(--mono);font-size:11px;color:var(--t2)}
+.gnote a{color:var(--t1);border-bottom:1px solid var(--t4)}
 .gnote a:hover{color:var(--t0)}
-.ghide{display:none}
-.gswitch{margin-top:14px;padding:0;background:none;border:0;border-bottom:1px solid var(--t4);
-  font-family:var(--mono);font-size:11.5px;color:var(--t2);cursor:pointer}
-.gswitch:hover{color:var(--t0);border-color:currentColor}
-#code-form{margin-top:18px}
 </style>
 </head>
 <body>
@@ -66,17 +55,18 @@
   <a href="home.html" class="logo"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
   <nav>
     <a href="home.html">Overview</a>
-    <a href="access.html?next=console.html">Get started</a>
+    <a href="start.html">Get started</a>
     <a href="docs.html">Docs</a>
+    <a href="sdk.html">SDKs</a>
     <a href="agent.html">Agents</a>
     <a href="media.html">Blog</a>
-    <a href="access.html?next=console.html">Console</a>
+    <a href="console.html">Console</a>
   </nav>
   <div class="right">
     <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
     <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
     <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
-    <a class="btn primary" href="access.html?next=console.html">Open console</a>
+    <a class="btn primary" href="download.html">Download</a>
   </div>
 </div></header>
 
@@ -106,118 +96,33 @@
 
     <div class="gcard">
       <div class="gtop">
-        <h1>Sign in to the sandbox</h1>
-        <p>Enter your private beta passcode to finish onboarding and download youdaheDB for Mac.</p>
+        <h1>Access code</h1>
+        <p>Got an invite code? Enter it here. You don't need one to use youdaheDB: <a href="download.html">download it</a> for Mac or Linux.</p>
       </div>
 
       <div class="gbody">
-        <form id="gform" autocomplete="off">
-          <label class="glabel" for="gcode">Passcode</label>
-          <input class="ginput" id="gcode" placeholder="Six-digit passcode" autocomplete="one-time-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required
-                 spellcheck="false" autocapitalize="characters">
-          <button class="btn primary gbtn" type="submit">Continue</button>
-          <div class="gerr" role="alert" id="gerr"></div>
-        </form>
-        <button class="gswitch" type="button" id="use-code" aria-expanded="false" aria-controls="code-form">I have an access code</button>
-        <form id="code-form" autocomplete="off" hidden>
+        <form id="code-form" autocomplete="off">
           <label class="glabel" for="access-code">Access code</label>
           <input class="ginput" id="access-code" name="code" placeholder="YDB-XXXX-XXXX-XXXX-XXXX" maxlength="200" required
                  spellcheck="false" autocapitalize="characters" autocomplete="off">
-          <button class="btn primary gbtn" type="submit">Sign in</button>
+          <button class="btn primary gbtn" type="submit">Continue</button>
           <div class="gerr" role="alert" id="code-err"></div>
-        </form>
-      </div>
-
-      <div class="gbody" id="request-code" hidden>
-        <form id="send-code">
-          <label class="glabel" for="invite-email">Already on the waitlist?</label>
-          <input class="ginput" id="invite-email" type="email" required autocomplete="email" placeholder="Email used for the waitlist">
-          <button class="btn gbtn" type="submit">Email me a passcode</button>
-          <div class="gerr" role="status" id="send-status"></div>
-        </form>
-      </div>
-      <div class="gsep"><span>or</span></div>
-
-      <div class="gwait">
-        <h2>Don't have a passcode?</h2>
-        <p>Join the waitlist and we'll send you one as sandbox capacity opens up.</p>
-        <button class="btn gbtn" id="gjoin" type="button">Join the waitlist</button>
-
-        <form id="gwform" class="ghide" autocomplete="off">
-          <label class="glabel" for="gemail" style="margin-top:16px">Email</label>
-          <input class="ginput" id="gemail" type="email" placeholder="you@example.com"
-                 autocomplete="email" required>
-          <div class="hp" aria-hidden="true">
-            <label>Company<input id="gcompany" tabindex="-1" autocomplete="off"></label>
-          </div>
-          <button class="btn primary gbtn" type="submit" id="gwbtn">Request access</button>
-          <div class="gerr" id="gwerr"></div>
         </form>
       </div>
     </div>
 
-    <p class="gnote">The <a href="docs.html">documentation</a> is open to everyone — no passcode needed.</p>
+    <p class="gnote">The <a href="docs.html">docs</a> and the <a href="console.html">console</a> are open to everyone.</p>
 
   </div>
 </main>
 
-<script type="module" src="/access.js"></script>
-<script src="config.js?v=20260920"></script>
-<script src="waitlist.js?v=20260920"></script>
-<script>
-(function () {
-  'use strict';
-
-  document.getElementById('gjoin').addEventListener('click', function () {
-    this.classList.add('ghide');
-    document.getElementById('gwform').classList.remove('ghide');
-    document.getElementById('gemail').focus();
-  });
-
-  document.getElementById('gwform').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    var werr  = document.getElementById('gwerr');
-    var btn   = document.getElementById('gwbtn');
-    var input = document.getElementById('gemail');
-
-    /* honeypot — only a bot fills a field it cannot see */
-    if (document.getElementById('gcompany').value) {
-      werr.className = 'gerr gok';
-      werr.textContent = "You're on the list.";
-      return;
-    }
-
-    btn.disabled = true;
-    werr.className = 'gerr';
-    werr.textContent = 'Sending…';
-
-    var r = await YDBWaitlist.join(input.value, 'sandbox-gate');
-    btn.disabled = false;
-
-    if (r.status === 'ok') {
-      werr.className = 'gerr gok';
-      werr.textContent = "You're on the list. We'll email a passcode when a slot opens.";
-      input.disabled = true; btn.disabled = true;
-    } else if (r.status === 'invalid') {
-      werr.textContent = 'That email address does not look right.';
-      input.select();
-    } else if (r.status === 'unconfigured') {
-      werr.textContent = 'Waitlist is not configured yet — fill in config.js.';
-    } else if (r.status === 'network') {
-      werr.textContent = "Couldn't reach the waitlist. Check your connection and try again.";
-    } else {
-      werr.textContent = 'Something went wrong (' + r.code + '). Please try again.';
-      console.error('[waitlist]', r.code, r.detail);
-    }
-  });
-})();
-</script>
+<script type="module" src="/access.js?v=open1"></script>
 
 <footer class="foot"><div class="wrap in">
   <span class="mono">youdaheDB</span>
   <span class="sep">/</span><a href="home.html">Overview</a>
-  <span class="sep">/</span><a href="access.html?next=console.html">Get started</a>
-  <span class="sep">/</span><a href="access.html?next=console.html">Console</a>
+  <span class="sep">/</span><a href="start.html">Get started</a>
+  <span class="sep">/</span><a href="console.html">Console</a>
   <span class="sep">/</span><a href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
   <span style="margin-left:auto;color:var(--t4)" class="mono">std-lib only · built by Youdahe Asfaw</span>
 </div></footer>
@@ -233,6 +138,6 @@ secs.forEach(s => s && io.observe(s));
 </script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
-<script src="site.js?v=20261213"></script>
+<script src="site.js?v=sdk1"></script>
 </body>
 </html>

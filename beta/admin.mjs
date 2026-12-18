@@ -26,6 +26,7 @@ export const userTypes = [
   "email_verify",
   "survey_complete",
   "installer_download",
+  "download",
   "feedback",
   "logout",
 ];
@@ -51,6 +52,16 @@ const ACTIVE = quote([
 ]);
 const SIGNIN = quote(["code_signin", "email_verify"]);
 const feedbackKinds = ["bug", "idea", "praise", "other"];
+export const platforms = ["mac-arm", "mac-intel", "linux"];
+// A public `download` event's detail: "<platform> <version> <country>".
+function parseDownload(detail) {
+  const [platform, version, country] = String(detail ?? "").split(" ");
+  return {
+    platform: platforms.includes(platform) ? platform : "other",
+    version: version || null,
+    country: /^[A-Z][A-Z0-9]$/.test(country ?? "") && country !== "XX" ? country : null,
+  };
+}
 const feedbackStatus = ["new", "seen", "done"];
 
 // Equal-length SHA-256 digests compared without an early exit.
@@ -319,6 +330,25 @@ async function route(request, services) {
     for (let i = 1; i < funnel.length; i++)
       funnel[i].rate =
         funnel[i - 1].count == null ? null : rate(funnel[i].count, funnel[i - 1].count);
+    // Anonymous downloads since the waitlist ended. Not a step of the invite
+    // funnel above, so no rate.
+    const pub = await all(
+      "SELECT detail, count(*) n, sum(at>=?) last, sum(at>=? AND at<?) prev FROM beta_events WHERE type='download' GROUP BY detail",
+      week,
+      fortnight,
+      week,
+    );
+    const downloads = { total: 0, last: 0, prev: 0, byPlatform: Object.fromEntries(platforms.map((p) => [p, 0])), byCountry: {}, unknownCountry: 0 };
+    for (const r of pub) {
+      const d = parseDownload(r.detail);
+      downloads.total += r.n;
+      downloads.last += r.last;
+      downloads.prev += r.prev;
+      downloads.byPlatform[d.platform] = (downloads.byPlatform[d.platform] ?? 0) + r.n;
+      if (d.country) downloads.byCountry[d.country] = (downloads.byCountry[d.country] ?? 0) + r.n;
+      else downloads.unknownCountry += r.n;
+    }
+    funnel.push({ key: "public", label: "Public downloads", count: downloads.total, rate: null, separate: true });
     const fb = await all(
       "SELECT kind, count(*) n, sum(status='new') fresh FROM beta_feedback GROUP BY kind",
     );
@@ -353,6 +383,12 @@ async function route(request, services) {
         byKind: Object.fromEntries(feedbackKinds.map((k) => [k, fb.find((r) => r.kind === k)?.n ?? 0])),
       },
       codeFails24h: { count: fails.n, sources: fails.sources },
+      downloads: {
+        ...downloads,
+        byCountry: Object.entries(downloads.byCountry)
+          .map(([code, n]) => ({ code, n }))
+          .sort((a, b) => b.n - a.n || a.code.localeCompare(b.code)),
+      },
       // Each KPI with what happened this week and the week before.
       kpi: {
         invited: { value: codes.length, last: count(codes, week, now + 1), prev: count(codes, fortnight, week) },
@@ -365,6 +401,7 @@ async function route(request, services) {
         },
         signedIn: { value: signin.length, last: within(signin, week, now + 1), prev: within(signin, fortnight, week) },
         downloaded: { value: download.length, last: within(download, week, now + 1), prev: within(download, fortnight, week) },
+        publicDownloads: { value: downloads.total, last: downloads.last, prev: downloads.prev },
         active7: { value: a7, prev: await active(fortnight, week) },
         feedbackNew: { value: fbNew, last: within(fbTimes, week, now + 1), prev: within(fbTimes, fortnight, week) },
       },
@@ -385,6 +422,15 @@ async function route(request, services) {
       if (!userTypes.includes(r.type)) continue;
       (events[r.type] ??= new Array(days).fill(0))[r.d - first] += r.n;
     }
+    // Public downloads per day, split by platform.
+    const dl = Object.fromEntries(platforms.map((p) => [p, new Array(days).fill(0)]));
+    for (const r of await all(
+      "SELECT at/86400 d, detail, count(*) n FROM beta_events WHERE type='download' AND at>=? GROUP BY d, detail",
+      first * DAY,
+    )) {
+      const { platform } = parseDownload(r.detail);
+      if (dl[platform] && r.d - first < days) dl[platform][r.d - first] += r.n;
+    }
     const list = await waitlist();
     let signups = null;
     if (list) {
@@ -402,7 +448,7 @@ async function route(request, services) {
         (signups.bySource[src] ??= new Array(days).fill(0))[d]++;
       }
     }
-    return { days: dates, events, signups };
+    return { days: dates, events, signups, downloads: dl };
   }
 
   async function people() {

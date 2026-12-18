@@ -495,17 +495,18 @@ a.cell:hover .go{color:var(--t0)}
   <a href="home.html" class="logo"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
   <nav>
     <a href="home.html" class="on">Overview</a>
-    <a href="access.html?next=console.html">Get started</a>
+    <a href="start.html">Get started</a>
     <a href="docs.html">Docs</a>
+    <a href="sdk.html">SDKs</a>
     <a href="agent.html">Agents</a>
     <a href="media.html">Blog</a>
-    <a href="access.html?next=console.html">Console</a>
+    <a href="console.html">Console</a>
   </nav>
   <div class="right">
     <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
     <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
     <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
-    <a class="btn primary" href="access.html?next=console.html">Get started</a>
+    <a class="btn primary" href="download.html">Download</a>
   </div>
 </div></header>
 
@@ -538,8 +539,8 @@ a.cell:hover .go{color:var(--t0)}
       the shards and Raft leaders that served it, and the time each hop took. The storage engine underneath
       ships today: every write fsynced before it's acknowledged, reads in microseconds, zero dependencies.</p>
     <div class="cta">
-      <a class="btn primary" href="access.html?next=console.html">Open sandbox</a>
-      <a class="btn" href="access.html?next=console.html">Download for Mac</a>
+      <a class="btn primary" href="download.html">Download for Mac &amp; Linux</a>
+      <a class="btn" href="console.html">Open console</a>
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
       <a class="btn" href="docs.html">Docs</a>
     </div>
@@ -860,15 +861,15 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
       <p>Everything you were told was saved comes back. Each write reaches disk before the call returns, and
         recovery replays the log on restart.</p></details>
     <details><summary>When does MCP land?</summary>
-      <p>It's next on the roadmap, right after the current storage release. Join the waitlist to hear first.</p></details>
+      <p>It's next on the roadmap, right after the current storage release. Watch the GitHub repo to hear first.</p></details>
   </section>
 
   <section class="sec" style="border-bottom:0;text-align:center;padding:56px 0 40px">
     <h2>See what your database is doing.</h2>
     <p class="lede" style="margin:12px auto 24px">Every query traced, every setting tuned to your app, every write on disk before OK.</p>
     <div class="hero"><div class="cta" style="padding:0">
-      <a class="btn primary" href="access.html?next=console.html">Open sandbox</a>
-      <a class="btn" href="access.html?next=console.html">Join the waitlist</a>
+      <a class="btn primary" href="download.html">Download</a>
+      <a class="btn" href="console.html">Open console</a>
       <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
     </div></div>
   </section>
@@ -877,9 +878,9 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
 
 <footer class="foot"><div class="wrap in">
   <span class="mono">youdaheDB v0.1</span>
-  <span class="sep">/</span><a href="access.html?next=console.html">Get started</a>
+  <span class="sep">/</span><a href="start.html">Get started</a>
   <span class="sep">/</span><a href="docs.html">Docs</a>
-  <span class="sep">/</span><a href="access.html?next=console.html">Console</a>
+  <span class="sep">/</span><a href="console.html">Console</a>
   <span class="sep">/</span><a href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
   <span class="sep">/</span><a href="media.html">Writing</a>
 </div></footer>
@@ -892,6 +893,6 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
 <script>document.querySelectorAll('a.abox[data-tab]').forEach(function(a){a.addEventListener('click',function(){var b=document.querySelector('.mtabs button[data-pane="'+a.dataset.tab+'"]');if(b)b.click();});});</script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>
-<script src="site.js?v=20261213"></script>
+<script src="site.js?v=sdk1"></script>
 </body>
 </html>

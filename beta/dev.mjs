@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
+import { download } from "./download.mjs";
 import { hashCode } from "./codes.mjs";
 import { seedDemo, fakeCloudflare, fakeReleases } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
@@ -78,6 +79,7 @@ const types = {
   ".woff2": "font/woff2",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".webm": "video/webm",
   ".json": "application/json",
 };
 createServer(async (req, res) => {
@@ -89,6 +91,17 @@ createServer(async (req, res) => {
       return;
     }
     const url = new URL("http://" + req.headers.host + req.url);
+    // Public downloads redirect to the real GitHub asset; DL_COUNTRY fakes
+    // Cloudflare's country header.
+    if (url.pathname.startsWith("/api/download/")) {
+      const result = await download(new Request(url, { method: req.method }), {
+        db,
+        ip: "loopback",
+        country: process.env.DL_COUNTRY,
+      });
+      res.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
+      return;
+    }
     const api = url.pathname.startsWith("/api/admin/")
       ? admin
       : url.pathname.startsWith("/api/beta/")
@@ -119,12 +132,12 @@ createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/download") {
-      res.writeHead(302, {Location:"/access.html?next=console.html"}).end();
+      res.writeHead(302, { Location: "/download.html" }).end();
       return;
     }
     const page = url.pathname === "/" ? "/home.html" : url.pathname;
     if (
-      !/^\/[\w.-]+$|^\/beta-fonts\/[\w.-]+$/.test(page) ||
+      !/^\/(?:(?:beta-fonts|media)\/)?[\w.-]+$/.test(page) ||
       !types[extname(page)]
     ) {
       res.writeHead(404).end();
@@ -135,7 +148,7 @@ createServer(async (req, res) => {
       "Content-Type": types[extname(page)] + "; charset=utf-8",
       "Cache-Control": "no-store",
       "Content-Security-Policy":
-        "default-src 'self'; connect-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'self'; connect-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'self'; base-uri 'none'",
       ...rules.get(page),
     });
     res.end(file);
@@ -144,7 +157,7 @@ createServer(async (req, res) => {
     res.writeHead(e.code === "ENOENT" ? 404 : 500).end();
   }
 }).listen(port, "127.0.0.1", () => {
-  console.log("beta:  http://127.0.0.1:" + port + "/download");
+  console.log("site:  http://127.0.0.1:" + port + "/download");
   console.log(
     "admin: http://127.0.0.1:" + port + "/admin.html  (token admin-dev" +
       (demo ? ", DEMO data" : "") + ")",

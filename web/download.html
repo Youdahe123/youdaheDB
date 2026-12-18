@@ -7,7 +7,8 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Private beta — youdaheDB</title>
+<title>Download — youdaheDB</title>
+<meta name="description" content="Download youdaheDB for Mac (Apple silicon and Intel) and Linux.">
 <script>
 /* theme: applied before paint so the page never flashes the wrong mode */
 (function(){
@@ -20,9 +21,8 @@
 })();
 </script>
 <link rel="stylesheet" href="app.css?v=20261205">
-<meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="beta.css">
-<script type="module" src="download.js"></script>
+<link rel="stylesheet" href="beta.css?v=sdk1">
+<script type="module" src="download.js?v=sdk1"></script>
 </head>
 <body>
 
@@ -30,18 +30,19 @@
   <a href="home.html" class="logo" aria-label="youdaheDB home"><span class="mark"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g fill="currentColor"><path d="M12 2.8 21 5.4 12 8 3 5.4Z"/><path d="M12 9.4 21 12 12 14.6 3 12Z" opacity=".52"/><path d="M12 16 21 18.6 12 21.2 3 18.6Z" opacity=".24"/></g></svg></span></a>
   <nav>
     <a href="home.html">Overview</a>
-    <a href="access.html?next=console.html">Get started</a>
+    <a href="start.html">Get started</a>
     <a href="docs.html">Docs</a>
+    <a href="sdk.html">SDKs</a>
     <a href="agent.html">Agents</a>
     <a href="media.html">Blog</a>
-    <a href="access.html?next=console.html">Console</a>
-    <a href="access.html?next=console.html" data-download class="on" aria-current="page">Download</a>
+    <a href="console.html">Console</a>
+    <a href="download.html" data-download class="on" aria-current="page">Download</a>
   </nav>
   <div class="right">
     <button class="btn kbd-btn" data-palette aria-label="Open command palette" title="Search (⌘K)">⌘K</button>
     <button class="btn" id="theme-toggle" aria-label="Toggle theme">Light</button>
     <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
-    <a class="btn primary" href="/console.html">Open sandbox</a>
+    <a class="btn primary" href="console.html">Open console</a>
   </div>
 </div></header>
 
@@ -67,16 +68,39 @@
 </script>
 
 <main class="wrap">
-  <div class="beta-flow">
-    <section aria-label="Private beta access">
-      <div class="meta"><span>Private beta</span><div id="progress" aria-label="Progress"></div></div>
-      <div id="screen" aria-live="polite"><p>Opening the sandbox…</p></div>
-      <p role="alert" id="error" hidden></p>
+  <div class="beta-flow dl">
+    <section aria-labelledby="dl-title">
+      <div class="meta"><span>Download</span><span id="dl-version" aria-live="polite">Mac · Linux</span></div>
+      <div class="beta-intro">
+        <h1 id="dl-title">Download youdaheDB</h1>
+        <p>The desktop app: your databases, the console and the agent, on your own machine. Free and open source.</p>
+      </div>
+      <div class="fields">
+        <a class="btn primary" id="dl-main" href="/api/download/mac-arm" data-platform="mac-arm">
+          <span id="dl-main-label">Download for Mac (Apple silicon)</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+        </a>
+        <p class="dl-size" id="dl-main-size"></p>
+        <div class="dl-alts" id="dl-alts">
+          <a class="btn" href="/api/download/mac-intel" data-platform="mac-intel">Intel Mac<span class="dl-sz" data-size="mac-intel"></span></a>
+          <a class="btn" href="/api/download/linux" data-platform="linux">Linux (AppImage)<span class="dl-sz" data-size="linux"></span></a>
+        </div>
+        <p class="help" id="dl-help">Intel Mac? Use the Intel button. Not sure? Apple menu → About This Mac: “Chip: Apple M…” is Apple silicon.<br>
+          This build isn’t notarized yet, so macOS blocks the first open. <button type="button" class="link" id="open-steps">How to open it</button>.</p>
+        <p class="help" id="dl-linux" hidden>On Linux, make it executable first: <code>chmod +x youdahedb-app-*.AppImage</code>, then run it.</p>
+      </div>
+      <div class="fields dl-next">
+        <h2>Next: connect your code</h2>
+        <p>Talk to your databases from Python or JavaScript. The app's login is picked up for you: <code>Client.desktop()</code>.</p>
+        <div class="dl-cmd"><code data-install="py">pip install https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.5/youdahedb-0.1.5-py3-none-any.whl</code><button type="button" data-install-copy="py">Copy</button></div>
+        <div class="dl-cmd"><code data-install="js">npm i https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.5/youdahedb-0.1.5.tgz</code><button type="button" data-install-copy="js">Copy</button></div>
+        <p class="dl-small"><span data-registries="off">These install from the GitHub release until the SDKs are on PyPI and npm. </span><a href="sdk.html">SDK guide →</a></p>
+      </div>
     </section>
-    <div class="note"><span>Mac only · Apple silicon</span><a href="mailto:hello@youdahedb.dev">Need help? ↗</a></div>
-
+    <div class="note"><a href="/feedback.html?from=download">Send feedback ↗</a><a id="dl-all" href="https://github.com/Youdahe123/youdaheDB/releases/latest">All files and SHA256SUMS ↗</a></div>
   </div>
 </main>
-<script src="site.js?v=beta1"></script>
+<script src="sdk.js?v=sdk1"></script>
+<script src="site.js?v=sdk1"></script>
 </body>
 </html>
