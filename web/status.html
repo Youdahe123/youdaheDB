@@ -10,9 +10,9 @@
 <title>Status — youdaheDB</title>
 <meta name="description" content="Live status of youdahedb.dev: the website, downloads, database, the latest release and the PyPI and npm packages.">
 <!-- status.js applies the saved theme before paint, then waits for the DOM. -->
-<script src="status.js?v=1"></script>
-<link rel="stylesheet" href="app.css?v=20261205">
-<link rel="stylesheet" href="status.css?v=1">
+<script src="status.js?v=2"></script>
+<link rel="stylesheet" href="app.css?v=status2">
+<link rel="stylesheet" href="status.css?v=2">
 </head>
 <body>
 
@@ -39,7 +39,7 @@
   <section class="st-panel" aria-labelledby="st-title">
     <div class="st-meta">
       <span>Status</span>
-      <span id="st-version">youdahedb.dev</span>
+      <span><span class="st-stale" id="st-stale" hidden>stale</span><span id="st-version">youdahedb.dev</span></span>
     </div>
     <div class="st-banner" id="st-banner" data-state="loading" role="status" aria-live="polite" aria-atomic="true">
       <i class="st-sq" aria-hidden="true"></i>
@@ -48,20 +48,24 @@
         <p id="st-sub">Running the checks. This takes a few seconds.</p>
       </div>
     </div>
-    <table class="st-table">
-      <caption class="st-sr">One row per check</caption>
-      <thead><tr><th scope="col">Service</th><th scope="col">Status</th><th scope="col" class="num">Latency</th><th scope="col">Detail</th></tr></thead>
-      <tbody id="st-rows">
-        <tr class="st-wait"><td colspan="4">Checking…</td></tr>
-      </tbody>
-    </table>
+    <noscript><p class="st-noscript">Live status needs JavaScript. Read the raw checks at <a href="/api/status">/api/status</a>, or see the <a href="https://github.com/Youdahe123/youdaheDB/releases">GitHub releases</a>.</p></noscript>
+    <div class="st-head" aria-hidden="true"><span>Service</span><span>Status</span><span class="num">Latency</span><span>Detail</span></div>
+    <ul class="st-list" id="st-rows" aria-label="Checks">
+      <li class="st-wait">Checking…</li>
+    </ul>
     <div class="st-bar">
       <span id="st-checked">Last checked —</span>
       <span class="st-auto" id="st-auto">Auto-refresh every 60 s</span>
       <button type="button" class="btn" id="st-refresh">Refresh</button>
     </div>
   </section>
-  <p class="st-note">Checks run on our server at most once a minute: the website, the downloads API and its database, the GitHub release of the current version, and the PyPI and npm packages.</p>
+
+  <section class="st-panel st-inc" aria-labelledby="st-inc-h">
+    <div class="st-meta"><h2 id="st-inc-h">Past incidents</h2><span>last 14 days</span></div>
+    <ul class="st-incidents" id="st-incidents"><li class="st-wait">Loading…</li></ul>
+  </section>
+
+  <p class="st-note">Checks run on our server at most once a minute, and every 5 minutes for the history: the website, the downloads API and its database, the GitHub release of the current version, and the PyPI and npm packages. Uptime counts degraded as up; only down is downtime. Other monitors can poll <a href="/api/status">/api/status</a>.</p>
   <p class="st-admin"><a href="/admin.html">Admin</a></p>
 </main>
 
@@ -74,6 +78,6 @@
   <span class="mono st-credit">std-lib only · built by Youdahe Asfaw</span>
 </div></footer>
 
-<script src="site.js?v=status1"></script>
+<script src="site.js?v=status2"></script>
 </body>
 </html>

@@ -26,25 +26,46 @@
 @keyframes st-blink{to{visibility:hidden}}
 @media (prefers-reduced-motion:reduce){.st-banner .st-sq{animation:none!important}}
 
-/* one row per check */
-.st-table{width:100%;border-collapse:collapse;table-layout:fixed}
-.st-table th,.st-table td{padding:10px 18px;border-top:0;border-bottom:1px solid var(--line-soft);
-  text-align:left;font-size:12px;vertical-align:baseline}
-.st-table thead th{padding-top:9px;padding-bottom:9px}
-.st-table thead th:nth-child(1){width:30%}
-.st-table thead th:nth-child(2){width:20%}
-.st-table thead th:nth-child(3){width:14%}
-.st-table .num{text-align:right;font-family:var(--mono);color:var(--t1);white-space:nowrap}
-.st-table thead th.num{color:var(--t3)}
-.st-table tbody th{font:500 13px/1.5 var(--sans);color:var(--t1);letter-spacing:0;text-transform:none;
-  border-top:0;white-space:normal}
-.st-table .state{font-family:var(--mono);color:var(--t1);white-space:nowrap}
-.st-table .state .st-sq{margin-right:8px;vertical-align:0}
-.st-table .detail{font-family:var(--mono);color:var(--t2);overflow-wrap:anywhere;white-space:normal}
-.st-table tbody tr:hover{background:var(--fill)}
-.st-wait td{color:var(--t3);font-family:var(--mono);text-align:center;padding:22px 18px}
+/* one block per check: a line of facts, then the 90-day strip */
+.st-head,.st-line{display:grid;grid-template-columns:30% 20% 14% 1fr;align-items:baseline}
+.st-head{padding:9px 0;border-bottom:1px solid var(--line-soft);
+  font:10px/1.6 var(--mono);letter-spacing:.13em;text-transform:uppercase;color:var(--t3)}
+.st-head span,.st-line>span{padding:0 18px}
+.st-head .num{text-align:right}
+.st-list,.st-incidents{list-style:none;margin:0;padding:0}
+.st-c{padding:11px 0 12px;border-bottom:1px solid var(--line-soft)}
+.st-c:hover{background:var(--fill)}
+.st-line .name{font:500 13px/1.5 var(--sans);color:var(--t1)}
+.st-line .state,.st-incidents .state{font:12px/1.5 var(--mono);color:var(--t1);white-space:nowrap}
+.st-sq + span{margin-left:8px}
+.st-line .num{text-align:right;font:12px/1.5 var(--mono);color:var(--t1);white-space:nowrap}
+.st-line .detail{font:12px/1.5 var(--mono);color:var(--t2);overflow-wrap:anywhere}
+.st-wait{color:var(--t3);font:12px var(--mono);text-align:center;padding:22px 18px;border-bottom:1px solid var(--line-soft)}
 #st-rows.stale{opacity:.55}
-.st-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* 90 days, one bar each; colour is the worst status of that day */
+.st-hist{padding:10px 18px 0}
+.st-days{display:flex;gap:2px;height:22px}
+.st-days i{flex:1;min-width:1px;background:var(--st)}
+.st-days i[data-state=none]{background:var(--fill-2)}
+.st-days i:hover{opacity:.7}
+.st-axis{display:flex;justify-content:space-between;margin-top:6px;font:10.5px/1.5 var(--mono);color:var(--t3)}
+.st-axis .st-up{color:var(--t2)}
+
+.st-stale{margin-right:10px;padding:1px 6px;border:1px solid var(--st-warn);color:var(--t1);
+  text-transform:uppercase;letter-spacing:.12em}
+.st-noscript{margin:0;padding:14px 18px;border-bottom:1px solid var(--line-soft);color:var(--t2);font-size:13px}
+.st-noscript a,.st-note a{color:var(--t1);border-bottom:1px solid var(--t4)}
+
+/* past incidents */
+.st-inc{margin-top:24px}
+.st-meta h2{font:inherit;margin:0;color:inherit}
+.st-incidents li:not(.st-wait){display:grid;grid-template-columns:20% 30% 1fr;align-items:baseline;
+  padding:10px 0;border-bottom:1px solid var(--line-soft)}
+.st-incidents li:not(.st-wait)>span{padding:0 18px}
+.st-incidents .name{font:500 13px/1.5 var(--sans);color:var(--t1)}
+.st-incidents .detail{font:12px/1.5 var(--mono);color:var(--t2)}
+.st-incidents li:last-child{border-bottom:0}
 
 .st-bar{display:flex;align-items:center;gap:16px;padding:10px 18px;
   font:11px/1.6 var(--mono);color:var(--t2)}
@@ -62,18 +83,21 @@
 
 @media (max-width:600px){
   main.st{padding:28px 16px 32px}
-  .st-meta,.st-banner,.st-bar{padding-left:14px;padding-right:14px}
+  .st-meta,.st-banner,.st-bar,.st-hist{padding-left:14px;padding-right:14px}
   .st-banner h1{font-size:19px}
   .st-banner .st-sq{margin-top:7px}
-  /* rows stack: name and status on one line, latency and detail below */
-  .st-table thead{display:none}
-  .st-table tbody tr{display:grid;grid-template-columns:1fr auto;gap:2px 12px;
-    padding:11px 14px;border-bottom:1px solid var(--line-soft)}
-  .st-table tbody :is(th,td){padding:0;border:0}
-  .st-table .detail{grid-column:1;grid-row:2}
-  .st-table .num{grid-column:2;grid-row:2;color:var(--t2)}
-  .st-table .st-wait{display:block}
-  .st-table .st-wait td{display:block;padding:18px 0}
+  /* name and status on one line, detail and latency below */
+  .st-head{display:none}
+  .st-line{grid-template-columns:1fr auto;gap:2px 12px;padding:0 14px}
+  .st-line>span{padding:0}
+  .st-line .detail{grid-column:1;grid-row:2}
+  .st-line .num{grid-column:2;grid-row:2;color:var(--t2)}
+  .st-days{gap:1px}
+  .st-incidents li:not(.st-wait){grid-template-columns:1fr auto;gap:2px 12px;padding:10px 14px}
+  .st-incidents li:not(.st-wait)>span{padding:0}
+  .st-incidents .state{grid-column:2;grid-row:1}
+  .st-incidents .name{grid-column:1;grid-row:1}
+  .st-incidents .detail{grid-column:1/3}
   .st-bar{flex-wrap:wrap;gap:6px 14px}
   .st-auto{order:3;width:100%}
   .st-bar .btn{order:2}
