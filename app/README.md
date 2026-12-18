@@ -23,9 +23,11 @@ app/
   `credential.json`, mode 0600. It is never logged. If that file goes
   missing, the next launch sets a new password.
 - **Every server start** rewrites `credential.json` as
-  `{"user","password","port","pid","version"}` (a 0600 temp file, fsynced,
-  renamed over it), so the SDKs' `Client.desktop()` finds the port without
-  being told. A quit leaves the file; its stale port refuses connections.
+  `{"user","password","port","pid","version"}` (a 0600 temp file of its
+  own, fsynced, renamed over it; never through a symlink), so the SDKs'
+  `Client.desktop()` finds the port without being told. Writes are
+  serialized and an older server's can't land after a newer one's. A clean
+  stop rewrites the file with the login alone, without `port`.
 - **On quit** (or SIGTERM / SIGINT / SIGHUP to the app) it sends the server
   SIGTERM, waits 5 s, then kills it. On Windows it terminates the process.
   Either way is safe: every acknowledged write is already fsynced in the WAL.
