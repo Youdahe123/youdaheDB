@@ -145,7 +145,10 @@ export default {
   async scheduled(controller, env, ctx) {
     try {
       if (env?.BETA_DB) await record({ db: d1(env.BETA_DB) });
-    } catch {}
+      else console.error("status history: no BETA_DB binding");
+    } catch (e) {
+      console.error("status history: scheduled failed:", e?.message ?? e);
+    }
   },
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;

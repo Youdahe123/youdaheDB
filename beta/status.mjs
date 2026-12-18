@@ -269,7 +269,8 @@ export async function record({ db, fetch: get = fetch, now = () => Date.now(), r
     list.push(["DELETE FROM status_daily WHERE day < ?", dayOf(at - (DAYS - 1) * 86400)]);
     await db.batch(list);
     return result;
-  } catch {
+  } catch (e) {
+    console.error("status history: run not recorded:", e?.message ?? e);
     return null;
   }
 }
