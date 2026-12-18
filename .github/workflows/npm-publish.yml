@@ -1,0 +1,42 @@
+# Publishes an already-released SDK tarball to npm, for when the release run's
+# npm step failed. It takes the .tgz from the GitHub release and checks it
+# against that release's SHA256SUMS before publishing.
+name: npm publish (from a release)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, e.g. v0.1.5
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write   # provenance
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Fetch and verify the tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "bad tag: $TAG"; exit 1;; esac
+          V="${TAG#v}"
+          mkdir dist && cd dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "youdahedb-$V.tgz" --pattern SHA256SUMS
+          grep " youdahedb-$V.tgz\$" SHA256SUMS | sha256sum -c -
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: npm publish "./dist/youdahedb-${TAG#v}.tgz" --provenance --access public
