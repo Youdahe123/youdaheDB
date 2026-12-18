@@ -1,16 +1,19 @@
 /* sdk.js — the one place that decides how the site tells people to install
    the SDKs. Until the youdahedb names are claimed on PyPI and npm, every
    install line points at the wheel and tgz on the GitHub release of the
-   current version. Flip REGISTRIES to true once both are published.
+   current version. Each registry has its own switch: flip it to true once
+   that package is published.
 
    Markup: <code data-install="py|js"></code> gets the command, a
    [data-install-copy="py|js"] button copies it, [data-sdk-file="whl|tgz"]
    links get the release asset, and [data-registries="on|off"] blocks show
-   only in that mode. beta/test.mjs checks that the registry commands appear
-   in no web file while this is false. */
+   only when both registries are on (or not). beta/test.mjs checks that a
+   registry's command appears in no web file while its switch is false. */
 (function () {
   'use strict';
-  var REGISTRIES = false;
+  var PYPI = true;
+  var NPM = false;
+  var REGISTRIES = PYPI && NPM;
   var FALLBACK_VERSION = '0.1.5';
   var REPO = 'https://github.com/Youdahe123/youdaheDB';
   var NAME = 'youdahedb';
@@ -20,9 +23,10 @@
     return REPO + '/releases/download/v' + v + '/' + file;
   }
   function commands(v) {
-    return REGISTRIES
-      ? { py: 'pip install ' + NAME, js: 'npm i ' + NAME }
-      : { py: 'pip install ' + asset(v, 'whl'), js: 'npm i ' + asset(v, 'tgz') };
+    return {
+      py: 'pip install ' + (PYPI ? NAME : asset(v, 'whl')),
+      js: 'npm install ' + (NPM ? NAME : asset(v, 'tgz'))
+    };
   }
   function paint(v) {
     var c = commands(v);
@@ -42,7 +46,7 @@
       el.hidden = (el.dataset.registries === 'on') !== REGISTRIES;
     });
   }
-  window.YDBSdk = { REGISTRIES: REGISTRIES, commands: commands, asset: asset };
+  window.YDBSdk = { PYPI: PYPI, NPM: NPM, REGISTRIES: REGISTRIES, commands: commands, asset: asset };
 
   function boot() {
     paint(FALLBACK_VERSION);
