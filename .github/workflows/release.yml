@@ -430,4 +430,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           npm --version
-          npm publish "sdk-dist/youdahedb-${TAG#v}.tgz" --provenance --access public
+          npm publish "./sdk-dist/youdahedb-${TAG#v}.tgz" --provenance --access public
