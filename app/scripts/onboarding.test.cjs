@@ -8,30 +8,38 @@ const ui = name => readFileSync(join(__dirname, '../ui', name), 'utf8');
 const rs = name => readFileSync(join(__dirname, '../src-tauri/src', name), 'utf8');
 const conf = JSON.parse(readFileSync(join(__dirname, '../src-tauri/tauri.conf.json'), 'utf8'));
 
-test('the first launch opens the Tutorial after the intro, once', () => {
+test('the first launch opens the Tutorial after the walkthrough, once', () => {
   const app = ui('app.js'), intro = ui('intro.js');
   // the flag lives in app.js; the intro itself still runs on every launch
   assert.doesNotMatch(intro, /localStorage/);
-  assert.match(app, /entered: firstLaunch/);
+  assert.match(app, /toured: firstLaunch/);
   const f = app.split('function firstLaunch')[1].split('\n  }\n')[0];
   assert.ok(f.indexOf('getItem(FIRST_KEY)') < f.indexOf('setItem(FIRST_KEY') &&
     f.indexOf('setItem(FIRST_KEY') < f.indexOf("setView('tutorial')"));
-  // called when the app opens, after Get Started's line and the walkthrough start
-  const enter = intro.split('function enter()')[1].split('function entered')[0];
-  assert.ok(enter.lastIndexOf('tour();') < enter.lastIndexOf('entered();'));
-  assert.equal((enter.match(/entered\(\);/g) || []).length, 2);   // reduced motion too
-  assert.doesNotMatch(intro.split('function getStarted')[1].split('function enter()')[0], /entered/);
+  // only when the walkthrough is finished or closed, after its own view change
+  const end = intro.split('function endTour(done)')[1].split('\n  }\n')[0];
+  assert.ok(end.indexOf('if (!done) return;') < end.indexOf('app.toured()'));
+  assert.ok(end.indexOf('app.setView(') < end.indexOf('app.toured()'));
+  assert.equal((intro.match(/app\.toured\(\)/g) || []).length, 1);
+  // nothing opens over a walkthrough step any more
+  assert.doesNotMatch(intro.split('function enter()')[1].split('/* ── 4:')[0], /toured|entered/);
 });
 
-test('the update banner: Rust-side check, once per launch and every 6 h, silent offline', () => {
+test('the update banner: Rust-side check, at most daily, can be turned off, silent offline', () => {
   const app = ui('app.js'), html = ui('index.html');
   assert.match(html, /<div class="upd" id="upd" role="status" hidden>/);
   assert.match(html, /id="upd-dl"[^>]*>Download</);
   assert.match(html, /id="upd-x"[^>]*aria-label="Dismiss"/);
-  assert.match(app, /UPDATE_EVERY = 6 \* 3600 \* 1000/);
+  assert.match(app, /UPDATE_EVERY = 6 \* 3600 \* 1000, UPDATE_GAP = 24 \* 3600 \* 1000/);
   assert.match(app, /checkUpdate\(\); setInterval\(checkUpdate, UPDATE_EVERY\)/);
-  assert.match(app, /'youdaheDB v' \+ u\.version \+ ' is out'/);
+  assert.match(app, /'youdaheDB v' \+ version \+ ' is out'/);
   assert.match(app, /invoke\('update_check'\)\.then\(function \(u\) \{[\s\S]*?\}, function \(\) \{/);
+  // at most once a day: the last answer's time is kept and checked first
+  const c = app.split('function checkUpdate()')[1].split('\n  }\n')[0];
+  assert.ok(c.indexOf('updatesOn()') < c.indexOf('UPDATE_GAP') && c.indexOf('UPDATE_GAP') < c.indexOf("invoke('update_check')"));
+  assert.match(c, /store\(ULAST, String\(Date\.now\(\)\)\)/);
+  // the opt-out is in ⌘K
+  assert.match(app, /label: 'Check for updates: ' \+ \(updatesOn\(\) \? 'on \(turn off\)' : 'off \(turn on\)'\), k: 'setting', go: toggleUpdates/);
   assert.match(app, /\$\('upd-dl'\)\.onclick = function \(\) \{ openLink\('download'\); \}/);
   assert.match(rs('update.rs'), /RELEASE_URL: &str = "https:\/\/youdahedb\.dev\/api\/beta\/release"/);
   assert.match(rs('main.rs'), /generate_handler!\[[^\]]*\bupdate_check,/);

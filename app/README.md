@@ -103,14 +103,18 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   `tutorial` / `hello` with `db_get` and turns green when your code has
   written it.
 - **Graph** and **Agent** are listed as coming soon.
-- **First launch** opens the Tutorial once the intro has ended (a
-  `localStorage` flag; the intro itself still runs every launch).
-- **Update available**: on launch and every 6 h the app runs the OS's `curl`
+- **First launch** opens the Tutorial once the intro's walkthrough is
+  finished or closed (a `localStorage` flag; the intro itself still runs
+  every launch).
+- **Update available**: at most once a day (the time of the last answer is
+  kept; on launch and every 6 h it looks whether a day has passed) the app
+  runs the OS's `curl -q`
   for `https://youdahedb.dev/api/beta/release` (`update.rs`; the app has no
   HTTP client and the endpoint sends no CORS header, so the webview's CSP
   stays closed). A newer version shows a slim banner, "youdaheDB vX.Y.Z is
   out", with **Download** (the download page in your browser) and a dismiss
-  that hides that version. Offline, or without curl, nothing shows.
+  that hides that version. Offline, or without curl, nothing shows. Turn
+  it off or on with **Check for updates** in ⌘K; off, nothing is fetched.
 - **Send feedback** in ⌘K and the status bar opens
   `https://youdahedb.dev/feedback.html` in your browser.
 
