@@ -11,7 +11,9 @@ export const PLATFORMS = {
   "mac-intel": (v) => "youdahedb-app-" + v + "-x86_64-apple-darwin.dmg",
   linux: (v) => "youdahedb-app-" + v + "-x86_64-unknown-linux-gnu.AppImage",
 };
-const SAFE = /^[0-9A-Za-z.-]{1,60}$/;
+// Starts with a letter or digit and never contains "..", so a tag can only
+// name one release, never step out of releases/download/.
+const SAFE = /^(?!.*\.\.)[0-9A-Za-z][0-9A-Za-z.-]{0,59}$/;
 
 // A stored version or tag that could break out of the URL path is ignored.
 const usable = (r) => (SAFE.test(r?.version ?? "") && SAFE.test(r?.tag ?? "") ? r : FALLBACK);
