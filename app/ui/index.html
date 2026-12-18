@@ -314,19 +314,18 @@
       </div>
 
       <!-- ── tutorial (tutorial.js): short recordings, the steps to copy with
-           this computer's port, and a live check of tutorial / hello ── -->
+           the app's version, and a live check of tutorial / hello ── -->
       <div class="view" id="v-tutorial" role="tabpanel">
         <div class="crumbs"><span class="c-proj">local</span> <span>›</span> tutorial <span>›</span> <b id="tu-crumb"></b></div>
         <div class="tu">
           <header class="tu-hd">
             <h2>Connect your project to youdaheDB</h2>
-            <p>Pick your language, watch a half-minute video, then do the same in your own project. Your port is already filled in below.</p>
+            <p>Pick your language, watch a half-minute video, then do the same in your own project. <code>Client.desktop()</code> finds this app’s server and login on its own.</p>
           </header>
           <nav class="tu-cards" id="tu-chapters" aria-label="Chapters"></nav>
           <div class="tu-player" id="tu-player" role="region" aria-label="Chapter video"></div>
           <section class="tu-turn" id="tu-turn" aria-labelledby="tu-turn-h">
             <h3 id="tu-turn-h">Your turn</h3>
-            <p class="note warn" id="tu-port-note" hidden><span>The local server isn’t running, so its port isn’t known yet. The code says <code>PORT</code>: use the number from Status once it runs.</span></p>
             <div class="tu-blocks" id="tu-blocks"></div>
           </section>
           <section class="tu-check" id="tu-check" aria-labelledby="h-check">

@@ -181,7 +181,7 @@
     { h: 'Coming soon', view: null, at: '#tree-soon', tag: 'coming soon',
       p: '**Graph visualization** (use Query for nodes, edges and traversals) and the **Agent** (questions about your server, in plain words) are on the way. They’ll show up here and in the activity bar when they ship.' },
     { h: 'Connect your code', view: 'tutorial', at: '#tu-player', tag: 'tutorial',
-      p: 'The **Tutorial** screen (`⌘5`, or **Open tutorial** in `⌘K`) shows how to connect a Python or TypeScript project with `Client.desktop(PORT)`, with your port filled in. Its check turns green when your code writes to this database.' }
+      p: 'The **Tutorial** screen (`⌘5`, or **Open tutorial** in `⌘K`) shows how to connect a Python or TypeScript project with `Client.desktop()`: no port needed, it finds this app’s server itself. Its check turns green when your code writes to this database.' }
   ];
   // **bold** and `code` in a step's text, built as DOM (no innerHTML)
   function rich(el, s) {

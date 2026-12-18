@@ -42,21 +42,21 @@ test('the CSP lets the window play its own media and nothing else', () => {
 test('the code samples use the real SDK APIs', () => {
   const py = code('python', 'Save this as hello.py');
   assert.match(py, /^from youdahedb import Client$/m);
-  assert.match(py, /db = Client\.desktop\(54321\)/);
+  assert.match(py, /db = Client\.desktop\(\)$/m);
   assert.match(py, /db\.upsert\("tutorial", "hello", \{"from": "python", "ok": True\}\)/);
   assert.match(py, /print\(db\.get_doc\("tutorial", "hello"\)\)/);
   assert.equal(code('python', 'Run it'), 'python3 hello.py');
 
   const ts = code('node', 'Save this as hello.ts');
   assert.match(ts, /^import \{ Client \} from "youdahedb";$/m);
-  assert.match(ts, /const db = Client\.desktop\(54321\);/);
+  assert.match(ts, /const db = Client\.desktop\(\);/);
   assert.match(ts, /await db\.upsert\("tutorial", "hello", \{ from: "typescript", ok: true \}\);/);
   assert.match(ts, /console\.log\(await db\.getDoc\("tutorial", "hello"\)\);/);
   assert.match(ts, /db\.close\(\);/);
   assert.equal(code('node', 'Run it'), 'npx tsx hello.ts');
 
   assert.match(code('claude', 'Prompt for Claude Code'),
-    /^Use the youdaheDB Python SDK \(from youdahedb import Client\) to save each signup to a 'signups' collection\. Connect with Client\.desktop\(54321\)\.$/);
+    /^Use the youdaheDB Python SDK \(from youdahedb import Client\) to save each signup to a 'signups' collection\. Connect with Client\.desktop\(\), no arguments: it finds the youdaheDB app's port and login itself\.$/);
 });
 
 test('the TypeScript sample has no top-level await (tsx runs a default project as CommonJS)', () => {
@@ -129,4 +129,24 @@ test('the view is wired: nav, ⌘K, the walkthrough link, a native video, no inl
   // the check reads the document with the existing command, no new Rust
   assert.match(js, /invoke\('db_get', \{ coll: 'tutorial', id: 'hello' \}\)/);
   assert.match(readFileSync(join(__dirname, '../src-tauri/src/main.rs'), 'utf8'), /generate_handler!\[[^\]]*\bdb_get,/);
+});
+
+test('the samples and copy need no port; the videos get one line saying so', () => {
+  // nothing to copy carries a port, known or not
+  T.CHAPTERS.forEach(c => c.blocks.forEach(b => {
+    assert.doesNotMatch(b.text, /\{PORT\}/, c.id + ': ' + b.label);
+    assert.doesNotMatch(T.fill(b.text, vars), /54321/, c.id + ': ' + b.label);
+  }));
+  assert.equal(T.VIDEO_NOTE, 'Your version doesn’t need the port anymore.');
+  const js = ui('tutorial.js');
+  assert.match(js, /box\.append\(h\('p', 'tu-vnote', VIDEO_NOTE\)\)/);
+  // the captions, the screen and the intro no longer send anyone to Status for a port
+  const tutorial = ui('index.html').split('id="v-tutorial"')[1];
+  for (const [name, text] of [
+    ['python.vtt', ui('tutorial/python.vtt')], ['typescript.vtt', ui('tutorial/typescript.vtt')],
+    ['tutorial.js', js], ['index.html tutorial view', tutorial], ['intro.js', ui('intro.js')]
+  ]) {
+    assert.doesNotMatch(text, /port[^.\n]*Status|Client\.desktop\(PORT\)/, name);
+  }
+  assert.doesNotMatch(tutorial, /tu-port-note/);
 });

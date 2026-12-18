@@ -22,6 +22,10 @@ app/
   `--add-user` (password on stdin) and saves the password in
   `credential.json`, mode 0600. It is never logged. If that file goes
   missing, the next launch sets a new password.
+- **Every server start** rewrites `credential.json` as
+  `{"user","password","port","pid","version"}` (a 0600 temp file, fsynced,
+  renamed over it), so the SDKs' `Client.desktop()` finds the port without
+  being told. A quit leaves the file; its stale port refuses connections.
 - **On quit** (or SIGTERM / SIGINT / SIGHUP to the app) it sends the server
   SIGTERM, waits 5 s, then kills it. On Windows it terminates the process.
   Either way is safe: every acknowledged write is already fsynced in the WAL.
@@ -75,8 +79,8 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   Results as a table or JSON, Load more for the next page, a history in the
   explorer. Parse errors point at the column. [SQL](../docs/sql.md) supports
   CREATE TABLE, INSERT, SELECT with WHERE, ORDER BY and LIMIT, and primary-key
-  UPDATE and DELETE. Writes commit immediately. Use Status to find the local
-  port for the [Python and TypeScript SDKs](../sdk/README.md).
+  UPDATE and DELETE. Writes commit immediately. The [Python and TypeScript SDKs](../sdk/README.md)
+  connect with `Client.desktop()`, no port needed.
 - **Status** (⌘4). State, version, address, port, pid, uptime, data folder
   and its size on disk, login, ping and protocol version, recent warnings and
   errors. A remote server only reports reachability, ping and protocol: the
@@ -87,10 +91,12 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   (0:36) are real screen recordings (`ui/tutorial/*.mp4`, H.264, no audio)
   played in the native `<video>` player with English captions on by default
   (`*.vtt`) and a poster (`*.jpg`); the CSP allows `media-src 'self'`. The
-  recordings show port 49299; the captions say to use the one in Status.
+  recordings show port 49299; a line under the player says your version
+  doesn't need the port anymore.
   **Let Claude Code write it** has a prompt to copy; **Claude via MCP** is
   marked next release. Under the video, **Your turn**: install, the code and
-  the run command, with the local port and app version filled in. Then
+  the run command, with `Client.desktop()` (no port) and the app version
+  filled in. Then
   **Check my connection**: every 1.5 s while the screen is open it reads
   `tutorial` / `hello` with `db_get` and turns green when your code has
   written it.
