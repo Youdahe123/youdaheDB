@@ -169,6 +169,56 @@ fn a_read_only_user_can_read_but_every_write_is_refused() {
     assert_eq!(ro.get("k").unwrap().as_deref(), Some("w"));
 }
 
+// SQL (0x30) can write, so a read-only user may only SELECT; anything that
+// doesn't start with SELECT is refused before the parser runs.
+#[test]
+fn a_read_only_user_can_select_but_not_write_through_sql() {
+    let r = start();
+    let mut rw = login(&r, "alice");
+    rw.sql("CREATE TABLE t (id TEXT PRIMARY KEY, name TEXT)", "[]")
+        .unwrap();
+    rw.sql("INSERT INTO t (id,name) VALUES ('a','Ada')", "[]")
+        .unwrap();
+
+    let mut ro = login(&r, "agent");
+    read_only(
+        "create",
+        ro.sql("CREATE TABLE u (id TEXT PRIMARY KEY)", "[]"),
+    );
+    read_only(
+        "insert",
+        ro.sql("INSERT INTO t (id,name) VALUES ('b','B')", "[]"),
+    );
+    read_only(
+        "lower",
+        ro.sql(" \n\tinsert into t (id,name) VALUES ('b','B')", "[]"),
+    );
+    read_only(
+        "update",
+        ro.sql("UPDATE t SET name = 'x' WHERE id = 'a'", "[]"),
+    );
+    read_only("delete", ro.sql("DELETE FROM t WHERE id = 'a'", "[]"));
+    // not the SELECT keyword, so a write as far as the gate knows
+    read_only("selectx", ro.sql("SELECTX * FROM t", "[]"));
+    read_only(
+        "junk",
+        ro.sql("-- SELECT\nDELETE FROM t WHERE id = 'a'", "[]"),
+    );
+    assert!(ro.is_connected());
+
+    let rows = ro.sql("\n  select * FROM t", "[]").unwrap();
+    assert!(rows.contains("Ada"), "{rows}");
+    let rows = ro
+        .sql("SELECT name FROM t WHERE id = ?", r#"["a"]"#)
+        .unwrap();
+    assert!(rows.contains("Ada"), "{rows}");
+    // nothing ran
+    let rows = rw.sql("SELECT * FROM t", "[]").unwrap();
+    assert!(rows.contains("Ada") && !rows.contains("\"x\""), "{rows}");
+    assert!(!rows.contains("\"B\""), "{rows}");
+    assert!(rw.sql("SELECT * FROM u", "[]").is_err());
+}
+
 fn add_user(file: &str, name: &str, extra: &[&str]) -> std::process::Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_youdahedb-server"))
         .args(["--users-file", file, "--add-user", name])

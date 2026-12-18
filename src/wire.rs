@@ -478,7 +478,8 @@ impl Request {
 /// keyword not followed by an identifier character.
 fn sql_is_select(statement: &str) -> bool {
     let rest = statement.trim_start().as_bytes();
-    rest.get(..6).is_some_and(|w| w.eq_ignore_ascii_case(b"SELECT"))
+    rest.get(..6)
+        .is_some_and(|w| w.eq_ignore_ascii_case(b"SELECT"))
         && !rest
             .get(6)
             .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
@@ -1870,6 +1871,36 @@ mod tests {
             timeout_ms: 3_000,
             max_result_bytes: 4 << 20,
         })
+    }
+
+    #[test]
+    fn only_a_select_is_a_sql_read() {
+        let sql = |q: &str| Request::Sql {
+            statement: q.into(),
+            params: "[]".into(),
+        };
+        for q in [
+            "SELECT * FROM t",
+            " \n\tselect id FROM t",
+            "Select\n* FROM t",
+            "SELECT",
+        ] {
+            assert!(!sql(q).is_write(), "{q:?}");
+        }
+        for q in [
+            "INSERT INTO t (id) VALUES (1)",
+            "UPDATE t SET a = 1 WHERE id = 1",
+            "DELETE FROM t WHERE id = 1",
+            "CREATE TABLE t (id TEXT)",
+            "SELECTED",
+            "SELECT_",
+            "SELEC",
+            "",
+            "-- SELECT",
+            "(SELECT * FROM t)",
+        ] {
+            assert!(sql(q).is_write(), "{q:?}");
+        }
     }
 
     #[test]
