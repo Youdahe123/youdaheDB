@@ -22,6 +22,23 @@ fn server(
         max_result_bytes: cap,
         ..Config::default()
     };
+    let mut srv = McpServer::new(db, cfg);
+    srv.handle_line(INIT.as_bytes()).expect("initialized");
+    (srv, sent)
+}
+
+// a server that has not seen initialize
+fn uninitialized(writes: Writes) -> (McpServer<impl Db>, Sent) {
+    let sent: Sent = Rc::default();
+    let log = sent.clone();
+    let db = move |req: Request| {
+        log.borrow_mut().push(req);
+        Ok(Response::Ok)
+    };
+    let cfg = Config {
+        writes,
+        ..Config::default()
+    };
     (McpServer::new(db, cfg), sent)
 }
 
@@ -707,4 +724,74 @@ fn flags_parse() {
     ok.allow_plaintext_remote = true;
     assert!(Remote::new(&ok, None).is_ok());
     assert!(Remote::new(&a(&["--addr", "[::1]:7878"]).unwrap(), None).is_ok());
+}
+
+#[test]
+fn tools_are_refused_before_initialize() {
+    let (mut srv, sent) = uninitialized(Writes::All);
+    let v = answer(&mut srv, &call("kv_put", r#"{"key":"k","value":"v"}"#));
+    assert_eq!(error_code(&v), INVALID_REQUEST);
+    assert_eq!(v.get("id").unwrap().to_json(), "7");
+    let v = answer(
+        &mut srv,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/list"}"#,
+    );
+    assert_eq!(error_code(&v), INVALID_REQUEST);
+    // ping is allowed, and nothing reached the database
+    let v = answer(&mut srv, r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#);
+    assert_eq!(result(&v), &Value::Object(vec![]));
+    assert!(sent.borrow().is_empty());
+    // after initialize the same call runs
+    answer(&mut srv, INIT);
+    let v = answer(&mut srv, &call("kv_put", r#"{"key":"k","value":"v"}"#));
+    assert!(!is_error(&v), "{}", v.to_json());
+    assert_eq!(sent.borrow().len(), 1);
+}
+
+#[test]
+fn hostile_inputs_get_errors_and_the_server_keeps_serving() {
+    let (mut srv, sent) = ok_db(Writes::Off);
+    // nesting past the parser's depth limit
+    let deep = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"kv_get","arguments":{{"key":"k","x":{}1{}}}}}}}"#,
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    assert_eq!(error_code(&answer(&mut srv, &deep)), PARSE_ERROR);
+    // a huge argument, under the line cap: refused by the tool, not run
+    let big = "a".repeat(MAX_LINE - 200);
+    let v = answer(&mut srv, &call("kv_get", &format!(r#"{{"key":"{big}"}}"#)));
+    assert!(
+        v.get("error").is_some() || is_error(&v),
+        "a huge key is refused"
+    );
+    // wrong types everywhere
+    for bad in [
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":7}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kv_get","arguments":[1]}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":7}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":"x"}"#,
+    ] {
+        let v = answer(&mut srv, bad);
+        assert!(v.get("error").is_some(), "{bad}");
+    }
+    for bad in [
+        call("kv_get", r#"{"key":5}"#),
+        call("kv_get", "{}"),
+        call("list_collections", r#"{"limit":0}"#),
+        call("list_collections", r#"{"limit":1e300}"#),
+        call("list_collections", r#"{"limit":-1}"#),
+    ] {
+        assert!(is_error(&answer(&mut srv, &bad)), "{bad}");
+    }
+    // a duplicate key does not smuggle a second tool name past the lookup
+    let v = answer(
+        &mut srv,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kv_get","name":"kv_put","arguments":{"key":"k","value":"v"}}}"#,
+    );
+    let wrote = sent.borrow().iter().any(|r| r.is_write());
+    assert!(!wrote, "no write ran with writes off: {}", v.to_json());
+    // still serving
+    let v = answer(&mut srv, r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#);
+    assert_eq!(result(&v), &Value::Object(vec![]));
 }

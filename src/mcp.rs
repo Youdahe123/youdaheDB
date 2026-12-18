@@ -603,6 +603,15 @@ impl<D: Db> McpServer<D> {
         if !matches!(params, Value::Object(_)) {
             return Some(error_line(&id, INVALID_PARAMS, "params must be an object"));
         }
+        // MCP's lifecycle: only ping may come before initialize. A tool
+        // call there is a confused or hostile client; nothing runs.
+        if self.version.is_none() && method.starts_with("tools/") {
+            return Some(error_line(
+                &id,
+                INVALID_REQUEST,
+                "not initialized: send initialize first",
+            ));
+        }
         match method.as_str() {
             "initialize" => Some(self.initialize(&id, params)),
             "ping" => Some(result_line(&id, Value::Object(Vec::new()))),

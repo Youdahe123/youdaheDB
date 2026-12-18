@@ -344,3 +344,124 @@ fn bad_flags_and_password_files_exit_2() {
     let o = run(&["--version"]);
     assert!(String::from_utf8_lossy(&o.stdout).starts_with("youdahedb-mcp "));
 }
+
+// Runs the binary with `args`, feeds it `input`, closes stdin and returns
+// (stdout, stderr) once it exits.
+fn run_session(args: &[&str], input: &str) -> (String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_youdahedb-mcp"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    (
+        String::from_utf8(o.stdout).unwrap(),
+        String::from_utf8(o.stderr).unwrap(),
+    )
+}
+
+const SESSION: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_collections","arguments":{}}}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_document","arguments":{"collection":"people","id":"ada"}}}"#,
+    "\n",
+);
+
+fn tool_results(stdout: &str) -> Vec<Value> {
+    stdout
+        .lines()
+        .map(|l| parse(l, Default::default()).expect("every stdout line is JSON"))
+        .filter(|v| matches!(v.get("id"), Some(Value::Number(_))))
+        .collect()
+}
+
+// The MCP is only a client: without a login, or with a wrong password, a
+// server with a users file gives it nothing.
+#[test]
+fn no_login_or_a_wrong_password_reads_nothing() {
+    let r = start();
+    let mut c = youdaheDB::client::Client::connect_with(
+        r.server.local_addr(),
+        youdaheDB::client::Options::new().login("alice", PASSWORD),
+    )
+    .unwrap();
+    c.insert("people", "ada", r#"{"secret":"s3cr3t"}"#).unwrap();
+    let addr = r.server.local_addr().to_string();
+    let wrong = r.dir.0.join("wrong-pw");
+    write_private(&wrong, "not the password\n");
+    for args in [
+        vec!["--addr", &addr],
+        vec![
+            "--addr",
+            &addr,
+            "--user",
+            "alice",
+            "--password-file",
+            wrong.to_str().unwrap(),
+        ],
+        vec![
+            "--addr",
+            &addr,
+            "--user",
+            "mallory",
+            "--password-file",
+            wrong.to_str().unwrap(),
+        ],
+    ] {
+        let (out, _) = run_session(&args, SESSION);
+        assert!(!out.contains("s3cr3t"), "{args:?}: {out}");
+        let answers = tool_results(&out);
+        assert_eq!(answers.len(), 3, "{out}");
+        for v in &answers[1..] {
+            let res = v.get("result").expect("a tool result");
+            assert_eq!(
+                res.get("isError"),
+                Some(&Value::Bool(true)),
+                "{args:?}: {out}"
+            );
+        }
+    }
+}
+
+// stdio hygiene: stdout carries JSON-RPC lines and nothing else, even when
+// the server is down and the input is junk; the logs go to stderr.
+#[test]
+fn stdout_is_only_json_rpc_and_logs_go_to_stderr() {
+    // a port nothing listens on
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let input = format!(
+        "garbage\n{}\n{SESSION}{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"nope\"}}}}\n",
+        "x".repeat(youdaheDB::mcp::MAX_LINE + 10)
+    );
+    let (out, err) = run_session(&["--addr", &addr], &input);
+    let mut n = 0;
+    for line in out.lines() {
+        let v = parse(line, Default::default()).unwrap_or_else(|e| panic!("{e}: {line:?}"));
+        assert_eq!(
+            v.get("jsonrpc"),
+            Some(&Value::String("2.0".into())),
+            "{line}"
+        );
+        n += 1;
+    }
+    // garbage, the long line, initialize, two tool calls, the unknown tool
+    assert_eq!(n, 6, "{out}");
+    assert!(out.ends_with('\n'));
+    assert!(err.contains("youdahedb-mcp"), "{err}");
+    assert!(err.contains("dropped a line"), "{err}");
+}

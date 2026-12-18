@@ -4,7 +4,7 @@
 
 It's a client of a running `youdahedb-server`, so it logs in as one of the server's users and can only do what that user can. It starts read-only. Writes need `--allow-writes`, and every answer is capped so an agent can't pull the whole database into its context.
 
-Protocol versions: 2025-06-18, 2025-03-26 and 2024-11-05. A client asking for any of these gets it; one asking for another gets 2025-06-18. JSON-RPC batches are accepted only on 2025-03-26, the one version that has them.
+Protocol versions: 2025-06-18, 2025-03-26 and 2024-11-05. A client asking for any of these gets it; one asking for another gets 2025-06-18. JSON-RPC batches are accepted only on 2025-03-26, the one version that has them. Before `initialize`, only `ping` is answered; `tools/list` and `tools/call` get an invalid-request error and run nothing.
 
 ## Setup
 
