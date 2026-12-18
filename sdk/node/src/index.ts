@@ -1,4 +1,4 @@
-import { openSync, readSync, closeSync, fstatSync } from "node:fs";
+import { openSync, readSync, closeSync, fstatSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Socket, createConnection } from "node:net";
@@ -347,6 +347,35 @@ function savedPort(saved: Saved) {
   return saved.port;
 }
 
+const WELCOME =
+  "welcome to youdaheDB. go build some cool sh*t.\n" +
+  "  docs:     https://youdahedb.dev/sdk.html\n" +
+  "  feedback: https://youdahedb.dev/feedback.html\n" +
+  "  (shown once. YOUDAHEDB_NO_WELCOME=1 hides it)\n";
+
+/**
+ * Greets a person the first time this computer uses the SDK. Only in an
+ * interactive terminal, never in CI, and on stderr so program output is
+ * untouched. A marker file remembers it; any error just skips it.
+ */
+function welcomeOnce() {
+  try {
+    const env = process.env;
+    if (env.YOUDAHEDB_NO_WELCOME || env.CI || !process.stderr.isTTY) return;
+    const base =
+      process.platform === "win32"
+        ? env.APPDATA || join(homedir(), "AppData", "Roaming")
+        : env.XDG_CONFIG_HOME || join(homedir(), ".config");
+    const folder = join(base, "youdahedb");
+    mkdirSync(folder, { recursive: true });
+    // "wx": whichever process creates the marker is the one that prints
+    closeSync(openSync(join(folder, "welcomed"), "wx", 0o600));
+    process.stderr.write(WELCOME);
+  } catch {
+    // already shown, or nowhere to remember it: stay quiet
+  }
+}
+
 export class Client {
   /**
    * The desktop app's local server, with its private login and the port
@@ -385,6 +414,7 @@ export class Client {
     this.timeout = count(options.timeoutMs ?? 10000, 2147483647);
     this.size = count(options.poolSize ?? 4);
     this.attempts = count(options.attempts ?? 3, 10);
+    welcomeOnce();
   }
   close() {
     this.closed = true;

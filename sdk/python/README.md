@@ -50,3 +50,5 @@ add_edge, node, edge, neighbours, nodes, graphs, traverse, remove_edge and
 remove_node. KV operations are put, get, delete and scan. Server errors raise
 `DatabaseError` with a numeric `code`. SQL statements are never replayed after
 an ambiguous disconnect.
+
+The first time you use the SDK in a terminal it prints a one-line welcome to stderr, once per computer. It never shows in CI or piped output; set `YOUDAHEDB_NO_WELCOME=1` to hide it.

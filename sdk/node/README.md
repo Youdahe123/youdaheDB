@@ -46,3 +46,5 @@ operations are put, get, delete and scan. Server errors throw DatabaseError
 with a numeric code. SQL statements are never replayed after an ambiguous
 disconnect. Node uses JSON.parse, so use strings for integers outside the
 JavaScript safe range.
+
+The first time you use the SDK in a terminal it prints a one-line welcome to stderr, once per computer. It never shows in CI or piped output; set `YOUDAHEDB_NO_WELCOME=1` to hide it.
