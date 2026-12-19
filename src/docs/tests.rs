@@ -681,6 +681,21 @@ fn sql_error_order_and_unpositioned_errors() {
         e.sql("SELECT * FROM t", &[j("1")]).unwrap_err(),
         "expected fewer parameters"
     );
+    let long = "n".repeat(65);
+    for (q, want) in [
+        (
+            format!("SELECT * FROM t WHERE {long} = 1"),
+            "line 1, column 23: expected identifier up to 64 bytes",
+        ),
+        (
+            "UPDATE t SET n = 1, n = 2 WHERE id = 'a'".into(),
+            "line 1, column 21: duplicate column n",
+        ),
+    ] {
+        assert_eq!(e.sql(&q, &[]).unwrap_err(), want, "{q}");
+    }
+    let empty = e.sql("DELETE FROM t WHERE id = ''", &[]).unwrap_err();
+    assert!(empty.starts_with("line 1, column 26: "), "{empty}");
     // a limit on a list points at the item over it
     let many = |item: &str, sep: &str, n| vec![item; n].join(sep);
     assert_eq!(

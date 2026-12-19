@@ -553,8 +553,8 @@ impl Engine {
                     data.push((k.v, v.v));
                 }
                 let new = Value::Object(data);
-                let text = stored(&new).map_err(err)?;
-                self.doc_write(&table, &key, Some(&old), Some((&new, text)))
+                let json = stored(&new).map_err(err)?;
+                self.doc_write(&table, &key, Some(&old), Some((&new, json)))
                     .map_err(err)?;
                 rows(1, 1, vec![])
             }

@@ -35,6 +35,9 @@ single-key operations. Never assume that a lost response means a write failed.
   joined by AND, one ORDER BY column (ASC or DESC), and LIMIT 0–1000
   (default 1000). Null comparisons never match. Results follow storage key
   order unless sorted. Pages read during scans are not a snapshot.
+- An error about one place in a statement starts with `line L, column C: `.
+  Both count from 1, and a column is one Unicode character. Errors about the
+  whole statement, such as a scan limit, have no position.
 - SQL currently scans collections and keeps at most LIMIT matching rows.
   Use SDK find for indexed lookups. A scan is limited to one million rows,
   a 32 MiB retained-row budget and a 4 MiB result. A statement is at most
