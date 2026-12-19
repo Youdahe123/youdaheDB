@@ -49,6 +49,7 @@ test('a server SQL error marks the word it points at', () => {
   assert.equal(marked('SELECT * FROM t LIMIT ?', 23), '?');
   // one character to the server, two units here
   assert.equal(marked("SELECT * FROM t WHERE a = '😀' ORDR BY b", 31), 'ORDR');
+  assert.equal(marked('SELECT 😀 FROM t', 8), '😀');
   // past the end: the mark still has a width
   const end = locate('SELECT *', 'line 1, column 9: expected FROM');
   assert.deepEqual([end.from, end.to], [8, 9]);

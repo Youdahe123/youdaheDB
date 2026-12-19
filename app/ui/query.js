@@ -167,7 +167,7 @@
     var m = /^line 1, column (\d+): /.exec(message);
     if (!m) return null;
     var from = Array.from(line).slice(0, m[1] - 1).join('').length;
-    var token = /^(?:'(?:[^']|'')*'?|[\w.+-]+)/.exec(line.slice(from));
+    var token = /^(?:'(?:[^']|'')*'?|[\w.+-]+|.)/u.exec(line.slice(from));
     return { from: from, to: from + (token ? token[0].length : 1), message: message.slice(m[0].length) };
   }
 

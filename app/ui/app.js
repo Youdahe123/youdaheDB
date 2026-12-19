@@ -1207,7 +1207,7 @@
     $('q-rbar').hidden = true; $('q-out').textContent = '';
     var src = h('span', 'src', line + '\n'), at = from != null;
     var mark = at ? line.slice(0, from).replace(/[^\t]/g, ' ') + '^'.repeat(Math.max(1, to - from)) + ' ' : '';
-    el.append(h('span', null, 'line ' + no + (at ? ', col ' + (from + 1) : '') + '\n'), src, document.createTextNode(mark), h('span', 'msg', msg));
+    el.append(h('span', null, 'line ' + no + (at ? ', col ' + (Array.from(line.slice(0, from)).length + 1) : '') + '\n'), src, document.createTextNode(mark), h('span', 'msg', msg));
   }
   function edgeMode() { return !!($('g-label').value || $('g-dst').value); }
   $('graph-form').oninput = function () {
