@@ -1199,14 +1199,15 @@
     if (i >= 0 && i !== lineNo - 1) { line = lines[i]; lineNo = i + 1; }
     return { text: line, no: lineNo };
   }
+  // Without `from` the message isn't about one place, so nothing is marked.
   function qerror(line, no, msg, from, to) {
     var el = $('q-err');
     el.hidden = false; el.textContent = '';
     // an error replaces the last results: they answered another query
     $('q-rbar').hidden = true; $('q-out').textContent = '';
-    var src = h('span', 'src', line + '\n');
-    var mark = ' '.repeat(from) + '^'.repeat(Math.max(1, to - from));
-    el.append(h('span', null, 'line ' + no + ', col ' + (from + 1) + '\n'), src, document.createTextNode(mark + ' '), h('span', 'msg', msg));
+    var src = h('span', 'src', line + '\n'), at = from != null;
+    var mark = at ? line.slice(0, from).replace(/[^\t]/g, ' ') + '^'.repeat(Math.max(1, to - from)) + ' ' : '';
+    el.append(h('span', null, 'line ' + no + (at ? ', col ' + (from + 1) : '') + '\n'), src, document.createTextNode(mark), h('span', 'msg', msg));
   }
   function edgeMode() { return !!($('g-label').value || $('g-dst').value); }
   $('graph-form').oninput = function () {
@@ -1248,7 +1249,7 @@
       $('q-err').hidden = true;
       if (cmd.empty) { $('q-meta').textContent = 'nothing to run on this line'; return; }
       if (cmd.error) { qerror(line, cur.no, cmd.error, cmd.from, cmd.to); $('q-meta').textContent = ''; return; }
-      if (!S.ready) { qerror(line, cur.no, 'not connected to a server', 0, line.trim().length); return; }
+      if (!S.ready) { qerror(line, cur.no, 'not connected to a server'); return; }
       Q = { cmd: cmd, rows: [], next: null, as: Q.as, ms: 0, line: line.trim(), lineNo: cur.no, pages: 0 };
       addHistory(Q.line);
     }
@@ -1291,9 +1292,9 @@
       drawResults();
     }).catch(function (e) {
       if (id !== active) return;
-      var msg = errText(e), loc = /line 1, column (\d+)/.exec(msg);
-      var pos = loc ? Math.max(0, Number(loc[1]) - 1) : 0;
-      qerror(c.statement || Q.line, Q.lineNo, msg, pos, loc ? pos + 1 : Q.line.length);
+      var at = c.op === 'sql' && e && e.message ? YQ.locate(c.statement, e.message) : null;
+      if (at) qerror(c.statement, Q.lineNo, at.message, at.from, at.to);
+      else qerror(c.statement || Q.line, Q.lineNo, errText(e));
       $('q-meta').textContent = '';
     }).finally(function () { if (id === active) idle(); });
   }

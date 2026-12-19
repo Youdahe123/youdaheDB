@@ -33,3 +33,24 @@ test('SQL reaches the server verbatim and write commands are distinguished', () 
   assert.equal(parse("DELETE FROM people WHERE id='a'").write,true);
   assert.equal(parse("doc get people abc").op,"docget");
 });
+
+test('a server SQL error marks the word it points at', () => {
+  const { locate } = window.YQ;
+  const marked = (line, column) => {
+    const at = locate(line, `line 1, column ${column}: unknown column x`);
+    assert.equal(at.message, 'unknown column x');
+    return line.slice(at.from, at.to);
+  };
+  assert.equal(marked('SELECT nme FROM people', 8), 'nme');
+  assert.equal(marked("INSERT INTO t (id, age) VALUES ('a', 'so old')", 38), "'so old'");
+  assert.equal(marked("SELECT * FROM t WHERE a = 'it''s' AND b = 1", 27), "'it''s'");
+  assert.equal(marked("SELECT * FROM t WHERE a = 'open end", 27), "'open end");
+  assert.equal(marked('SELECT * FROM t LIMIT 5000', 23), '5000');
+  assert.equal(marked('SELECT * FROM t LIMIT ?', 23), '?');
+  // one character to the server, two units here
+  assert.equal(marked("SELECT * FROM t WHERE a = '😀' ORDR BY b", 31), 'ORDR');
+  // past the end: the mark still has a width
+  const end = locate('SELECT *', 'line 1, column 9: expected FROM');
+  assert.deepEqual([end.from, end.to], [8, 9]);
+  assert.equal(locate('SELECT 1', 'SQL scan exceeds one million rows'), null);
+});

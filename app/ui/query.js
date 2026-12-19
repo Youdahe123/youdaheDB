@@ -159,6 +159,18 @@
     }
   }
 
+  // Where a server's SQL error points in `line`, or null if it names no
+  // place: { from, to } around the word or string there, and the message
+  // without its position. The server counts characters; strings here index
+  // UTF-16 units, where an emoji takes two.
+  function locate(line, message) {
+    var m = /^line 1, column (\d+): /.exec(message);
+    if (!m) return null;
+    var from = Array.from(line).slice(0, m[1] - 1).join('').length;
+    var token = /^(?:'(?:[^']|'')*'?|[\w.+-]+)/.exec(line.slice(from));
+    return { from: from, to: from + (token ? token[0].length : 1), message: message.slice(m[0].length) };
+  }
+
   // Colours a line by the role of each word.
   var KW = /^(select|where|from|order|by|limit|asc|desc|and|values|into|table|set|traverse|both|out|in|doc|index|find|get|list|scan|collections|after|--limit)$/i;
   function highlightLine(line) {
@@ -196,5 +208,5 @@
     return text.split('\n').map(highlightLine).join('\n') + '\n';
   }
 
-  window.YQ = { parse: parse, highlight: highlight };
+  window.YQ = { parse: parse, highlight: highlight, locate: locate };
 })();
