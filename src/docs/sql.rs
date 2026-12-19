@@ -8,23 +8,41 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-type Fields = Vec<(String, Value)>;
+/// A parsed name or value and the byte offset where its token starts in the
+/// statement, so an error found after parsing can still point at it.
+#[derive(Debug)]
+struct At<T> {
+    v: T,
+    at: usize,
+}
+type Fields = Vec<(At<String>, At<Value>)>;
+
+/// `msg` with the position of byte `at`, which must be a token start. Lines
+/// and columns count from 1; a column is one Unicode character.
+fn error_at(text: &str, at: usize, msg: impl std::fmt::Display) -> String {
+    let before = &text[..at];
+    format!(
+        "line {}, column {}: {msg}",
+        before.matches('\n').count() + 1,
+        before.rsplit('\n').next().unwrap_or("").chars().count() + 1
+    )
+}
 
 #[derive(Debug)]
 pub struct Statement {
-    table: String,
+    table: At<String>,
     action: Action,
 }
 #[derive(Debug)]
 enum Action {
-    Create(Vec<(String, String)>, bool),
+    Create(Vec<(At<String>, String)>, bool),
     Insert(Fields),
-    Update(Value, Fields),
-    Delete(Value),
+    Update(At<Value>, Fields),
+    Delete(At<Value>),
     Select {
-        cols: Vec<String>,
-        conditions: Vec<(String, String, Value)>,
-        order: Option<(String, bool)>,
+        cols: Vec<At<String>>,
+        conditions: Vec<(At<String>, String, At<Value>)>,
+        order: Option<(At<String>, bool)>,
         limit: usize,
     },
 }
@@ -39,12 +57,11 @@ impl Parser<'_> {
         self.pos = self.text.len() - self.text[self.pos..].trim_start().len();
     }
     fn error(&self, expected: &str) -> String {
-        let before = &self.text[..self.pos];
-        format!(
-            "line {}, column {}: expected {expected}",
-            before.matches('\n').count() + 1,
-            before.rsplit('\n').next().unwrap_or("").chars().count() + 1
-        )
+        self.error_at(self.pos, expected)
+    }
+    /// For a check made after its token was consumed.
+    fn error_at(&self, at: usize, expected: &str) -> String {
+        error_at(self.text, at, format_args!("expected {expected}"))
     }
     fn eat(&mut self, s: &str) -> bool {
         self.skip();
@@ -73,7 +90,7 @@ impl Parser<'_> {
             Err(self.error(s))
         }
     }
-    fn name(&mut self) -> Result<String> {
+    fn name(&mut self) -> Result<At<String>> {
         self.skip();
         let start = self.pos;
         let word = &self.text[start..];
@@ -85,17 +102,28 @@ impl Parser<'_> {
             .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
             .count();
         if self.pos - start > 64 {
-            return Err(self.error("identifier up to 64 bytes"));
+            return Err(self.error_at(start, "identifier up to 64 bytes"));
         }
-        Ok(self.text[start..self.pos].into())
+        Ok(At {
+            v: self.text[start..self.pos].into(),
+            at: start,
+        })
     }
-    fn value(&mut self) -> Result<Value> {
+    fn value(&mut self) -> Result<At<Value>> {
+        self.skip();
+        let at = self.pos;
+        Ok(At {
+            v: self.literal(at)?,
+            at,
+        })
+    }
+    fn literal(&mut self, at: usize) -> Result<Value> {
         if self.eat("?") {
             return self
                 .params
                 .next()
                 .cloned()
-                .ok_or_else(|| self.error("parameter"));
+                .ok_or_else(|| self.error_at(at, "parameter"));
         }
         if self.eat("NULL") {
             return Ok(Value::Null);
@@ -111,7 +139,7 @@ impl Parser<'_> {
             loop {
                 let tail = &self.text[self.pos..];
                 let Some(n) = tail.find('\'') else {
-                    return Err(self.error("closing quote"));
+                    return Err(self.error_at(at, "closing quote"));
                 };
                 s.push_str(&tail[..n]);
                 self.pos += n + 1;
@@ -131,7 +159,7 @@ impl Parser<'_> {
         self.pos += n;
         Ok(Value::Number(v))
     }
-    fn key(&mut self) -> Result<Value> {
+    fn key(&mut self) -> Result<At<Value>> {
         self.need("WHERE")?;
         self.need("id")?;
         self.need("=")?;
@@ -141,6 +169,7 @@ impl Parser<'_> {
         let mut items = vec![f(self)?];
         while self.eat(",") {
             if items.len() >= 128 {
+                self.skip();
                 return Err(self.error("at most 128 items"));
             }
             items.push(f(self)?);
@@ -160,17 +189,18 @@ impl Parser<'_> {
             self.need("(")?;
             let fields = self.list(|p| {
                 let name = p.name()?;
-                let kind = p.name()?.to_ascii_uppercase();
+                let At { v: kind, at } = p.name()?;
+                let kind = kind.to_ascii_uppercase();
                 if !matches!(
                     kind.as_str(),
                     "TEXT" | "INTEGER" | "INT" | "REAL" | "BOOLEAN" | "JSON"
                 ) {
-                    return Err(p.error("TEXT, INTEGER, REAL, BOOLEAN or JSON"));
+                    return Err(p.error_at(at, "TEXT, INTEGER, REAL, BOOLEAN or JSON"));
                 }
                 if p.eat("PRIMARY") {
                     p.need("KEY")?;
-                    if name != "id" {
-                        return Err(p.error("id as primary key"));
+                    if name.v != "id" {
+                        return Err(p.error_at(name.at, "id as primary key"));
                     }
                 }
                 Ok((name, kind))
@@ -187,8 +217,13 @@ impl Parser<'_> {
             self.need("(")?;
             let values = self.list(Self::value)?;
             self.need(")")?;
-            if names.len() != values.len() {
-                return Err(self.error("one value per column"));
+            // point at the first value without a column, or the reverse
+            let odd = match names.get(values.len()) {
+                Some(name) => Some(name.at),
+                None => values.get(names.len()).map(|value| value.at),
+            };
+            if let Some(at) = odd {
+                return Err(self.error_at(at, "one value per column"));
             }
             Action::Insert(names.into_iter().zip(values).collect())
         } else if self.eat("UPDATE") {
@@ -225,6 +260,7 @@ impl Parser<'_> {
                         break;
                     }
                     if conditions.len() >= 32 {
+                        self.skip();
                         return Err(self.error("at most 32 conditions"));
                     }
                 }
@@ -241,13 +277,14 @@ impl Parser<'_> {
                 None
             };
             let limit = if self.eat("LIMIT") {
-                match self.value()? {
+                let At { v, at } = self.value()?;
+                match v {
                     Value::Number(n) => n
                         .as_i64()
                         .filter(|n| (0..=1000).contains(n))
-                        .ok_or_else(|| self.error("LIMIT 0 to 1000"))?
+                        .ok_or_else(|| self.error_at(at, "LIMIT 0 to 1000"))?
                         as usize,
-                    _ => return Err(self.error("integer limit")),
+                    _ => return Err(self.error_at(at, "integer limit")),
                 }
             } else {
                 1000
@@ -267,7 +304,8 @@ impl Parser<'_> {
             return Err(self.error("end of statement"));
         }
         if self.params.len() != 0 {
-            return Err(self.error("fewer parameters"));
+            // about the parameters, not a place in the text
+            return Err("expected fewer parameters".into());
         }
         Ok(Statement { table, action })
     }
@@ -285,50 +323,67 @@ pub fn parse(text: &str, params: &[Value]) -> Result<Statement> {
     .statement()
 }
 
-fn unique<T>(fields: &[(String, T)]) -> Result<()> {
-    for (i, (k, _)) in fields.iter().enumerate() {
-        if fields[..i].iter().any(|(n, _)| n == k) {
-            return Err(format!("duplicate column {k}"));
+/// Refuses a repeated column, pointing at the repeat.
+fn unique<'a>(text: &str, names: impl Iterator<Item = &'a At<String>>) -> Result<()> {
+    let mut seen: Vec<&str> = vec![];
+    for At { v: k, at } in names {
+        if seen.contains(&k.as_str()) {
+            return Err(error_at(text, *at, format_args!("duplicate column {k}")));
         }
+        seen.push(k);
     }
     Ok(())
 }
 
-fn id(v: &Value) -> Result<String> {
+fn id(text: &str, At { v, at }: &At<Value>) -> Result<String> {
     let key = match v {
         Value::String(s) => s.clone(),
         Value::Number(n) if n.as_i64().is_some() => n.as_i64().unwrap().to_string(),
-        _ => return Err("id must be text or integer".into()),
+        _ => return Err(error_at(text, *at, "id must be text or integer")),
     };
-    check_id(&key).map_err(err)?;
+    check_id(&key).map_err(|e| error_at(text, *at, e))?;
     Ok(key)
 }
 
-fn validate(schema: &Value, fields: &Fields) -> Result<()> {
-    unique(fields)?;
+fn validate(text: &str, schema: &Value, fields: &Fields) -> Result<()> {
+    unique(text, fields.iter().map(|(k, _)| k))?;
+    for (k, v) in fields {
+        check_type(text, schema, k, v)?;
+    }
+    Ok(())
+}
+
+/// Whether column `k` exists and takes `v`. A collection the document API
+/// made has no schema (null), and takes anything.
+fn check_type(text: &str, schema: &Value, k: &At<String>, v: &At<Value>) -> Result<()> {
     if *schema == Value::Null {
         return Ok(());
     }
-    for (k, v) in fields {
-        let Some(Value::String(t)) = schema.get(k) else {
-            return Err(format!("unknown column {k}"));
-        };
-        if matches!(v, Value::Null) {
-            continue;
-        }
-        let ok = match t.as_str() {
-            "TEXT" => matches!(v, Value::String(_)),
-            "INT" | "INTEGER" => matches!(v,Value::Number(n) if n.as_i64().is_some()),
-            "REAL" => matches!(v, Value::Number(_)),
-            "BOOLEAN" => matches!(v, Value::Bool(_)),
-            "JSON" => true,
-            _ => false,
-        };
-        if !ok {
-            return Err(format!("column {k} requires {t}"));
-        }
+    let At { v: k, at } = k;
+    let Some(Value::String(t)) = schema.get(k) else {
+        return Err(error_at(text, *at, format_args!("unknown column {k}")));
+    };
+    let ok = match (t.as_str(), &v.v) {
+        (_, Value::Null) | ("JSON", _) => true,
+        ("TEXT", Value::String(_)) => true,
+        ("INT" | "INTEGER", Value::Number(n)) => n.as_i64().is_some(),
+        ("REAL", Value::Number(_)) => true,
+        ("BOOLEAN", Value::Bool(_)) => true,
+        _ => false,
+    };
+    if !ok {
+        return Err(error_at(
+            text,
+            v.at,
+            format_args!("column {k} requires {t}"),
+        ));
     }
     Ok(())
+}
+
+/// The `id` in `WHERE id = value`; the value's position stands in for it.
+fn id_column(at: usize) -> At<String> {
+    At { v: "id".into(), at }
 }
 
 fn cmp(a: &Value, b: &Value) -> Ordering {
@@ -416,19 +471,24 @@ impl Engine {
         if read_only && !matches!(stmt.action, Action::Select { .. }) {
             return Err(SqlError::ReadOnly);
         }
-        self.run_sql(stmt).map_err(SqlError::Other)
+        self.run_sql(text, stmt).map_err(SqlError::Other)
     }
 
-    fn run_sql(&self, stmt: Statement) -> Result<String> {
-        let Statement { table, action } = stmt;
+    /// `text` is what `stmt` was parsed from, for the positions in errors.
+    fn run_sql(&self, text: &str, stmt: Statement) -> Result<String> {
+        let Statement {
+            table: At { v: table, at },
+            action,
+        } = stmt;
+        let table_error = |msg: &str| error_at(text, at, msg);
         let key = format!("\0sql\0{table}");
         if let Action::Create(fields, conditional) = action {
-            unique(&fields)?;
+            unique(text, fields.iter().map(|(k, _)| k))?;
             if !fields
                 .iter()
-                .any(|(k, t)| k == "id" && matches!(t.as_str(), "TEXT" | "INTEGER" | "INT"))
+                .any(|(k, t)| k.v == "id" && matches!(t.as_str(), "TEXT" | "INTEGER" | "INT"))
             {
-                return Err("declare an id TEXT or INTEGER column".into());
+                return Err(table_error("declare an id TEXT or INTEGER column"));
             }
             let _g = lock(&self.doc_locks().registry);
             let ck = coll_key(&table);
@@ -436,12 +496,12 @@ impl Engine {
                 if conditional {
                     return rows(0, 0, vec![]);
                 }
-                return Err(format!("{table} already exists"));
+                return Err(table_error(&format!("{table} already exists")));
             }
             let schema = Value::Object(
                 fields
                     .into_iter()
-                    .map(|(k, t)| (k, Value::String(t)))
+                    .map(|(k, t)| (k.v, Value::String(t)))
                     .collect(),
             );
             let mut batch = WriteBatch::new();
@@ -453,33 +513,34 @@ impl Engine {
         let schema = match self.get_system(&key).map_err(err)? {
             Some(s) => json::parse(&s, Default::default()).map_err(err)?,
             None if self.get_system(&coll_key(&table)).map_err(err)?.is_some() => Value::Null,
-            None => return Err(format!("unknown table {table}")),
+            None => return Err(table_error(&format!("unknown table {table}"))),
         };
         match action {
             Action::Create(..) => unreachable!(),
             Action::Insert(mut fields) => {
-                validate(&schema, &fields)?;
+                validate(text, &schema, &fields)?;
                 let i = fields
                     .iter()
-                    .position(|(k, _)| k == "id")
-                    .ok_or("INSERT requires id")?;
-                let key = id(&fields.remove(i).1)?;
+                    .position(|(k, _)| k.v == "id")
+                    .ok_or_else(|| table_error("INSERT requires id"))?;
+                let key = id(text, &fields.remove(i).1)?;
+                let fields = fields.into_iter().map(|(k, v)| (k.v, v.v)).collect();
                 self.doc_insert(&table, &key, &Value::Object(fields))
                     .map_err(err)?;
                 rows(1, 0, vec![])
             }
             Action::Delete(v) => {
-                validate(&schema, &vec![("id".into(), v.clone())])?;
-                let deleted = self.doc_delete(&table, &id(&v)?).map_err(err)?;
+                check_type(text, &schema, &id_column(v.at), &v)?;
+                let deleted = self.doc_delete(&table, &id(text, &v)?).map_err(err)?;
                 rows(deleted as usize, deleted as usize, vec![])
             }
             Action::Update(v, fields) => {
-                validate(&schema, &fields)?;
-                validate(&schema, &vec![("id".into(), v.clone())])?;
-                if fields.iter().any(|(k, _)| k == "id") {
-                    return Err("cannot change the primary key".into());
+                validate(text, &schema, &fields)?;
+                check_type(text, &schema, &id_column(v.at), &v)?;
+                if let Some((k, _)) = fields.iter().find(|(k, _)| k.v == "id") {
+                    return Err(error_at(text, k.at, "cannot change the primary key"));
                 }
-                let key = id(&v)?;
+                let key = id(text, &v)?;
                 let _guard = self.doc_locks().stripe(&table, &key);
                 let Some(old) = self.doc_read(&table, &key).map_err(err)? else {
                     return rows(0, 0, vec![]);
@@ -488,8 +549,8 @@ impl Engine {
                     return Err("expected object".into());
                 };
                 for (k, v) in fields {
-                    data.retain(|(name, _)| *name != k);
-                    data.push((k, v));
+                    data.retain(|(name, _)| *name != k.v);
+                    data.push((k.v, v.v));
                 }
                 let new = Value::Object(data);
                 let text = stored(&new).map_err(err)?;
@@ -509,16 +570,13 @@ impl Engine {
                         .chain(conditions.iter().map(|c| &c.0))
                         .chain(order.iter().map(|o| &o.0))
                     {
-                        if schema.get(k).is_none() {
-                            return Err(format!("unknown column {k}"));
+                        if schema.get(&k.v).is_none() {
+                            let msg = format!("unknown column {}", k.v);
+                            return Err(error_at(text, k.at, msg));
                         }
                     }
                 }
-                for (i, k) in cols.iter().enumerate() {
-                    if cols[..i].contains(k) {
-                        return Err(format!("duplicate column {k}"));
-                    }
-                }
+                unique(text, cols.iter())?;
                 let numeric = matches!(schema.get("id"),Some(Value::String(t)) if t!="TEXT");
                 let mut after = None;
                 let mut scanned = 0;
@@ -557,14 +615,13 @@ impl Engine {
                             Value::String(key)
                         };
                         fields.insert(0, ("id".into(), pk));
-                        if conditions
-                            .iter()
-                            .any(|(k, op, v)| !matches(row.get(k).unwrap_or(&Value::Null), op, v))
-                        {
+                        if conditions.iter().any(|(k, op, v)| {
+                            !matches(row.get(&k.v).unwrap_or(&Value::Null), op, &v.v)
+                        }) {
                             continue;
                         }
                         // Keep only the requested best rows. Ties keep primary-key order.
-                        let index = if let Some((key, descending)) = &order {
+                        let index = if let Some((At { v: key, .. }, descending)) = &order {
                             let value = row.get(key).unwrap_or(&Value::Null);
                             result.partition_point(|(other, _)| {
                                 let c = cmp(other.get(key).unwrap_or(&Value::Null), value);
@@ -604,7 +661,9 @@ impl Engine {
                     for row in &mut result {
                         *row = Value::Object(
                             cols.iter()
-                                .map(|k| (k.clone(), row.get(k).cloned().unwrap_or(Value::Null)))
+                                .map(|k| {
+                                    (k.v.clone(), row.get(&k.v).cloned().unwrap_or(Value::Null))
+                                })
                                 .collect(),
                         );
                     }

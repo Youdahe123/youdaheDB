@@ -492,3 +492,215 @@ fn sql_read_only_refuses_every_parsed_write_and_runs_select() {
     e.sql_as("UPDATE t SET name = 'x' WHERE id = 'a'", &[], false)
         .unwrap();
 }
+
+/// Every error about one token names that token's position (#135).
+#[test]
+fn sql_errors_point_at_the_token() {
+    let (_env, e) = db(135);
+    let v = [j("1"), j("\"x\"")];
+    e.sql("CREATE TABLE people (id TEXT, name TEXT, age INTEGER)", &[])
+        .unwrap();
+    // `«` marks where the error must point; it isn't part of the statement
+    for (marked, params, message) in [
+        ("SELECT * FROM «poeple", 0, "unknown table poeple"),
+        (
+            "DELETE FROM «poeple WHERE id = 'a'",
+            0,
+            "unknown table poeple",
+        ),
+        ("SELECT name, «nme FROM people", 0, "unknown column nme"),
+        (
+            "SELECT * FROM people WHERE «agee > 3",
+            0,
+            "unknown column agee",
+        ),
+        (
+            "SELECT * FROM people ORDER BY «agee",
+            0,
+            "unknown column agee",
+        ),
+        (
+            "SELECT name, age, «name FROM people",
+            0,
+            "duplicate column name",
+        ),
+        (
+            "SELECT * FROM people LIMIT   «5000",
+            0,
+            "expected LIMIT 0 to 1000",
+        ),
+        (
+            "SELECT * FROM people LIMIT «'5'",
+            0,
+            "expected integer limit",
+        ),
+        (
+            "SELECT * FROM people WHERE name = «'ada",
+            0,
+            "expected closing quote",
+        ),
+        ("SELECT * «FORM people", 0, "expected FROM"),
+        (
+            "SELECT * FROM people WHERE age = «?",
+            0,
+            "expected parameter",
+        ),
+        (
+            "SELECT * FROM people WHERE age = ? LIMIT «?",
+            2,
+            "expected integer limit",
+        ),
+        (
+            "INSERT INTO people (id, age) VALUES ('a', «'old')",
+            0,
+            "column age requires INTEGER",
+        ),
+        (
+            "INSERT INTO people (id, age) VALUES («?, ?)",
+            2,
+            "column id requires TEXT",
+        ),
+        (
+            "INSERT INTO people (id, «nme) VALUES ('a', 'x')",
+            0,
+            "unknown column nme",
+        ),
+        (
+            "INSERT INTO people (id, age, «id) VALUES ('a', 1, 'b')",
+            0,
+            "duplicate column id",
+        ),
+        (
+            "INSERT INTO «people (age) VALUES (1)",
+            0,
+            "INSERT requires id",
+        ),
+        (
+            "INSERT INTO people (id, «age) VALUES ('a')",
+            0,
+            "expected one value per column",
+        ),
+        (
+            "INSERT INTO people (id) VALUES ('a', «2, 3)",
+            0,
+            "expected one value per column",
+        ),
+        (
+            "INSERT INTO people (id) VALUES («null)",
+            0,
+            "id must be text or integer",
+        ),
+        (
+            "UPDATE people SET age = «'x' WHERE id = 'a'",
+            0,
+            "column age requires INTEGER",
+        ),
+        (
+            "UPDATE people SET age = 1, «id = 'b' WHERE id = 'a'",
+            0,
+            "cannot change the primary key",
+        ),
+        (
+            "UPDATE people SET age = 1 WHERE id = «7",
+            0,
+            "column id requires TEXT",
+        ),
+        ("CREATE TABLE «people (id TEXT)", 0, "people already exists"),
+        (
+            "CREATE TABLE «t (name TEXT)",
+            0,
+            "declare an id TEXT or INTEGER column",
+        ),
+        (
+            "CREATE TABLE t (id TEXT, x «BLOB)",
+            0,
+            "expected TEXT, INTEGER, REAL, BOOLEAN or JSON",
+        ),
+        (
+            "CREATE TABLE t (id TEXT, «x TEXT PRIMARY KEY)",
+            0,
+            "expected id as primary key",
+        ),
+        (
+            "CREATE TABLE t (id TEXT, x TEXT, «x REAL)",
+            0,
+            "duplicate column x",
+        ),
+        // columns count characters, and start over on each line
+        (
+            "SELECT * FROM people WHERE name = 'é😀' «ORDR BY age",
+            0,
+            "expected end of statement",
+        ),
+        (
+            "SELECT *\n  FROM people\n WHERE name = '😀' AND «agee = 1",
+            0,
+            "unknown column agee",
+        ),
+    ] {
+        let (before, after) = marked.split_once('«').unwrap();
+        let line = before.matches('\n').count() + 1;
+        let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
+        let error = e
+            .sql(&format!("{before}{after}"), &v[..params])
+            .unwrap_err();
+        assert_eq!(
+            error,
+            format!("line {line}, column {column}: {message}"),
+            "{marked}"
+        );
+    }
+}
+
+/// Which error wins when a statement has two, and what carries no position.
+#[test]
+fn sql_error_order_and_unpositioned_errors() {
+    use crate::docs::sql::SqlError;
+    let (_env, e) = db(136);
+    e.sql("CREATE TABLE t (id TEXT, n INTEGER)", &[]).unwrap();
+    for (q, want) in [
+        // unknown columns before duplicates, and types before the key check
+        (
+            "SELECT n, n, x FROM t",
+            "line 1, column 14: unknown column x",
+        ),
+        (
+            "SELECT id, id FROM t",
+            "line 1, column 12: duplicate column id",
+        ),
+        (
+            "UPDATE t SET id = 1 WHERE id = 'a'",
+            "line 1, column 19: column id requires TEXT",
+        ),
+        // the table before its columns
+        ("SELECT x FROM u", "line 1, column 15: unknown table u"),
+    ] {
+        assert_eq!(e.sql(q, &[]).unwrap_err(), want, "{q}");
+    }
+    assert_eq!(
+        e.sql("SELECT * FROM t", &[j("1")]).unwrap_err(),
+        "expected fewer parameters"
+    );
+    // a limit on a list points at the item over it
+    let many = |item: &str, sep: &str, n| vec![item; n].join(sep);
+    assert_eq!(
+        e.sql(&format!("SELECT {} FROM t", many("n", ", ", 129)), &[])
+            .unwrap_err(),
+        "line 1, column 392: expected at most 128 items"
+    );
+    assert_eq!(
+        e.sql(
+            &format!("SELECT * FROM t WHERE {}", many("n=1", " AND ", 33)),
+            &[]
+        )
+        .unwrap_err(),
+        "line 1, column 279: expected at most 32 conditions"
+    );
+    // read-only is decided before anything the statement names is checked
+    for q in [
+        "CREATE TABLE u (id TEXT, id INT)",
+        "INSERT INTO nope (x) VALUES (1)",
+    ] {
+        assert_eq!(e.sql_as(q, &[], true), Err(SqlError::ReadOnly), "{q}");
+    }
+}
