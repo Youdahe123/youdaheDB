@@ -100,7 +100,7 @@ export async function admin(request, services) {
 async function route(request, services) {
   const { db, preview } = services;
   const token = services.token;
-  if (typeof token !== "string" || !token || (!preview && token.length < 24))
+  if (typeof token !== "string" || !token)
     return error(503, "Admin is disabled. Set the ADMIN_TOKEN secret.");
   const url = new URL(request.url);
   const path = url.pathname.slice("/api/admin/".length);

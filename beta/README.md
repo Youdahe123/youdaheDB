@@ -93,7 +93,7 @@ npx wrangler d1 execute BETA_DB --remote --command "select datetime(created,'uni
 `/admin.html` (not linked from anywhere) shows the funnel, people, waitlist,
 feedback and a live activity feed. Its API is `/api/admin/*` in admin.mjs.
 
-- Auth: the Worker secret `ADMIN_TOKEN` (24+ characters). Without it every
+- Auth: the Worker secret `ADMIN_TOKEN` (any length; a long one is much harder to guess). Without it every
   admin route answers 503. Logging in sets an 8-hour `__Host-ydb_admin` cookie
   (HttpOnly, Secure, SameSite=Strict); D1 keeps only its SHA-256, plus a
   fingerprint of the token, so rotating the secret ends every session. Five
