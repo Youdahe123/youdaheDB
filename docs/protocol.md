@@ -314,3 +314,4 @@ Closing the connection cancels a running SELECT: the server looks for the
 close before each page of the scan and stops without answering. Shutting only
 the writing side counts as closing. The close isn't seen while the client has
 sent another request behind the SELECT. Statements that write always finish.
+Servers up to 0.1.6 finish the SELECT too.

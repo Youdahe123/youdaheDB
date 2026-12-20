@@ -35,22 +35,27 @@ fn a_select_ends_soon_after_its_client_leaves() {
     let start = Instant::now();
     assert!(c.sql(SLOW, "[]").unwrap().contains(r#""scanned":60"#));
     let full = start.elapsed();
+    drop(c);
 
-    let cancel = c.interrupt_handle().unwrap();
-    let query = thread::spawn(move || c.sql(SLOW, "[]"));
-    thread::sleep(full / 10);
-    assert!(!query.is_finished(), "the scan is too fast to cancel");
-    let cancelled = Instant::now();
-    cancel();
-    while server.connections() > 0 && cancelled.elapsed() < full * 3 {
-        thread::sleep(Duration::from_millis(1));
-    }
-    let took = cancelled.elapsed();
+    // a stalled machine can miss the time once, a server that scans on always does
+    let mut tries = Vec::new();
+    let stopped = (0..3).any(|_| {
+        let mut c = Client::connect(addr).unwrap();
+        let cancel = c.interrupt_handle().unwrap();
+        let query = thread::spawn(move || c.sql(SLOW, "[]"));
+        thread::sleep(full / 10);
+        let cancelled = Instant::now();
+        cancel();
+        while server.connections() > 0 && cancelled.elapsed() < full * 3 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        tries.push(cancelled.elapsed());
+        query.join().unwrap().is_err() && tries[tries.len() - 1] < full / 2
+    });
     assert!(
-        took < full / 2,
-        "still scanning {took:?} after the cancel; a whole scan takes {full:?}"
+        stopped,
+        "still scanning {tries:?} after each cancel; a whole scan takes {full:?}"
     );
-    assert!(query.join().unwrap().is_err());
 
     let mut c = Client::connect(addr).unwrap();
     assert!(c

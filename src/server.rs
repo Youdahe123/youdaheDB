@@ -972,9 +972,13 @@ fn neighbours_page(
 
 // Whether the client hung up while its query ran. The stream is asked before
 // the flag: shutdown() sets the flag, then ends the reading side, so an end
-// it caused always finds the flag set and the answer is still sent.
+// it caused always finds the flag set and the answer is still sent. A stream
+// that can't be asked may be stuck nonblocking, so it's given up either way.
 fn client_left(stream: &dyn EnvStream, stop: &AtomicBool) -> bool {
-    stream.peer_closed().unwrap_or(true) && !stop.load(Ordering::SeqCst)
+    match stream.peer_closed() {
+        Ok(closed) => closed && !stop.load(Ordering::SeqCst),
+        Err(_) => true,
+    }
 }
 
 fn busy() -> Response {
@@ -1515,5 +1519,6 @@ mod tests {
         assert!(left(None, None), "a stream that can't be asked is given up");
         // shutdown() begins between the caller's check and the peek
         assert!(!left(Some(true), Some(&stop)));
+        assert!(left(None, Some(&stop)), "even while stopping");
     }
 }

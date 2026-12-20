@@ -508,6 +508,7 @@ mod tests {
         assert!(s.read(&mut [0]).is_err());
         assert!(start.elapsed() >= wait / 2, "the read didn't block");
 
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         client.write_all(b"next").unwrap();
         let mut got = [0; 4];
         s.0.peek(&mut got).unwrap();
