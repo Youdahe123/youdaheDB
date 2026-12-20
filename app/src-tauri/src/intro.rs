@@ -20,6 +20,11 @@ pub const LINKS: &[(&str, &str)] = &[
     // the update banner and Send feedback
     ("download", "https://youdahedb.dev/download.html"),
     ("feedback", "https://youdahedb.dev/feedback.html"),
+    // the one-time request, so its answers can be told apart
+    (
+        "feedback-prompt",
+        "https://youdahedb.dev/feedback.html?from=app-prompt",
+    ),
 ];
 
 pub fn link(name: &str) -> Option<&'static str> {
