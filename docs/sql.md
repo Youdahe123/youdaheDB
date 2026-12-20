@@ -38,6 +38,7 @@ single-key operations. Never assume that a lost response means a write failed.
 - An error about one place in a statement starts with `line L, column C: `.
   Both count from 1, and a column is one Unicode character. Errors about the
   whole statement, such as a scan limit, have no position.
+- Closing the connection stops a running SELECT. Writes always finish.
 - SQL currently scans collections and keeps at most LIMIT matching rows.
   Use SDK find for indexed lookups. A scan is limited to one million rows,
   a 32 MiB retained-row budget and a 4 MiB result. A statement is at most

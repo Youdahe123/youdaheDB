@@ -467,15 +467,28 @@ impl Engine {
         params: &[Value],
         read_only: bool,
     ) -> std::result::Result<String, SqlError> {
+        self.sql_until(text, params, read_only, &|| false)
+    }
+
+    /// [`Engine::sql_as`] for a caller that may stop wanting the answer.
+    /// A SELECT asks `cancelled` before each page it scans and fails once it
+    /// says true. Statements that write never ask.
+    pub(crate) fn sql_until(
+        &self,
+        text: &str,
+        params: &[Value],
+        read_only: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<String, SqlError> {
         let stmt = parse(text, params).map_err(SqlError::Other)?;
         if read_only && !matches!(stmt.action, Action::Select { .. }) {
             return Err(SqlError::ReadOnly);
         }
-        self.run_sql(text, stmt).map_err(SqlError::Other)
+        self.run_sql(text, stmt, cancelled).map_err(SqlError::Other)
     }
 
     /// `text` is what `stmt` was parsed from, for the positions in errors.
-    fn run_sql(&self, text: &str, stmt: Statement) -> Result<String> {
+    fn run_sql(&self, text: &str, stmt: Statement, cancelled: &dyn Fn() -> bool) -> Result<String> {
         let Statement {
             table: At { v: table, at },
             action,
@@ -586,6 +599,9 @@ impl Engine {
                     return rows(0, 0, vec![]);
                 }
                 loop {
+                    if cancelled() {
+                        return Err("query cancelled".into());
+                    }
                     let page = self
                         .doc_scan_text(&table, after.as_deref(), 256, 1 << 20)
                         .map_err(err)?;

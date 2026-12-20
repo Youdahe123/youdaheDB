@@ -264,7 +264,7 @@
           <tr><td class="v">collections · index list COLL</td><td>What's on the server.</td></tr>
           <tr><td class="v">--limit N</td><td>Rows per page, at most 1000 (default 100). Load more fetches the next page.</td></tr>
         </tbody></table>
-        <p class="note pad">Run one SQL statement per line. SELECT returns up to 1,000 rows. Use AND to combine comparisons. Joins and aggregates are unavailable. Cancel stops waiting for a read. Writes cannot be cancelled.</p>
+        <p class="note pad">Run one SQL statement per line. SELECT returns up to 1,000 rows. Use AND to combine comparisons. Joins and aggregates are unavailable. Cancel stops a SELECT on the server; other reads are short and may still finish there. Writes cannot be cancelled.</p>
       </div>
 
       <!-- ── status ── -->

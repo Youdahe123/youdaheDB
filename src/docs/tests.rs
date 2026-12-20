@@ -719,3 +719,41 @@ fn sql_error_order_and_unpositioned_errors() {
         assert_eq!(e.sql_as(q, &[], true), Err(SqlError::ReadOnly), "{q}");
     }
 }
+
+#[test]
+fn a_select_stops_at_the_page_where_it_is_cancelled() {
+    let (_m, e) = db(135);
+    for i in 0..600 {
+        e.doc_insert("t", &format!("{i:04}"), &j(r#"{"n":1}"#))
+            .unwrap();
+    }
+    let asked = std::cell::Cell::new(0);
+    let run = |stop_at: usize| {
+        asked.set(0);
+        e.sql_until("SELECT * FROM t WHERE n = 2", &[], true, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() == stop_at
+        })
+    };
+    assert!(run(0).unwrap().contains(r#""scanned":600"#));
+    assert_eq!(asked.get(), 4); // pages of 256, 256 and 88, then an empty one
+    assert_eq!(
+        run(2),
+        Err(crate::docs::sql::SqlError::Other("query cancelled".into()))
+    );
+    assert_eq!(asked.get(), 2);
+}
+
+#[test]
+fn a_sql_write_never_asks_whether_it_was_cancelled() {
+    let (_m, e) = db(136);
+    for s in [
+        "CREATE TABLE t (id TEXT PRIMARY KEY, n INTEGER)",
+        "INSERT INTO t (id, n) VALUES ('a', 1)",
+        "UPDATE t SET n = 2 WHERE id = 'a'",
+        "DELETE FROM t WHERE id = 'a'",
+    ] {
+        e.sql_until(s, &[], false, &|| panic!("asked during {s}"))
+            .unwrap();
+    }
+}
