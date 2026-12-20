@@ -13,6 +13,7 @@
 //! There is no encryption either way, so by default the server refuses to
 //! listen on anything but a loopback address.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -583,6 +584,11 @@ impl Conn {
                     // never read: either way the stream is out of step
                     Err(e) => return self.fatal(0, e),
                 };
+            let left = Cell::new(false);
+            let cancelled = || {
+                left.set(client_left(&*self.stream, &shared.stop));
+                left.get()
+            };
             let (response, _response_bytes) = if frame.flags != 0 {
                 let e = WireError::new(
                     ErrorCode::BAD_REQUEST,
@@ -611,11 +617,14 @@ impl Conn {
                     }
                     Ok(req) => {
                         drop(frame.body);
-                        execute(shared, req, readonly)
+                        execute(shared, req, readonly, &cancelled)
                     }
                     Err(e) => (error(e), None),
                 }
             };
+            if left.get() {
+                return Err(Closed); // the query was dropped with its client
+            }
             self.send(frame.id, &response, cfg.write_timeout)?;
         }
     }
@@ -961,6 +970,17 @@ fn neighbours_page(
     Ok((Response::Rows { rows: page, next }, bytes))
 }
 
+// Whether the client hung up while its query ran. The stream is asked before
+// the flag: shutdown() sets the flag, then ends the reading side, so an end
+// it caused always finds the flag set and the answer is still sent. A stream
+// that can't be asked may be stuck nonblocking, so it's given up either way.
+fn client_left(stream: &dyn EnvStream, stop: &AtomicBool) -> bool {
+    match stream.peer_closed() {
+        Ok(closed) => closed && !stop.load(Ordering::SeqCst),
+        Err(_) => true,
+    }
+}
+
 fn busy() -> Response {
     error(WireError::new(
         ErrorCode::BUSY,
@@ -974,7 +994,12 @@ fn busy() -> Response {
 // `readonly`: the user may not write. Request::is_write has already refused
 // every write it can see from the request alone; SQL is checked again here
 // on the parsed statement.
-fn execute(shared: &Shared, req: Request, readonly: bool) -> (Response, Option<Reserved<'_>>) {
+fn execute<'s>(
+    shared: &'s Shared,
+    req: Request,
+    readonly: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> (Response, Option<Reserved<'s>>) {
     let db = &shared.engine;
     let response = match req {
         Request::Hello { .. } => error(WireError::new(
@@ -990,7 +1015,9 @@ fn execute(shared: &Shared, req: Request, readonly: bool) -> (Response, Option<R
                 return (busy(), None);
             };
             let result = match crate::json::parse(&params, Default::default()) {
-                Ok(crate::json::Value::Array(values)) => db.sql_as(&statement, &values, readonly),
+                Ok(crate::json::Value::Array(values)) => {
+                    db.sql_until(&statement, &values, readonly, cancelled)
+                }
                 _ => Err(SqlError::Other(
                     "SQL parameters must be a JSON array".into(),
                 )),
@@ -1431,4 +1458,67 @@ fn scan_page(
         rows.push((k, v));
     }
     Ok((Response::Rows { rows, next }, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A stream whose peer_closed answers `closed`, after a server shutdown
+    // has begun if `stopping` is given.
+    struct Fake<'a> {
+        closed: Option<bool>,
+        stopping: Option<&'a AtomicBool>,
+    }
+    impl io::Read for Fake<'_> {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            unreachable!()
+        }
+    }
+    impl Write for Fake<'_> {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            unreachable!()
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+    impl EnvStream for Fake<'_> {
+        fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+            unreachable!()
+        }
+        fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+            unreachable!()
+        }
+        fn shutdown(&self) -> io::Result<()> {
+            unreachable!()
+        }
+        fn shutdown_read(&self) -> io::Result<()> {
+            unreachable!()
+        }
+        fn peer_closed(&self) -> io::Result<bool> {
+            if let Some(stop) = self.stopping {
+                stop.store(true, Ordering::SeqCst);
+            }
+            self.closed.ok_or_else(|| io::ErrorKind::Other.into())
+        }
+        fn try_clone(&self) -> io::Result<Box<dyn EnvStream>> {
+            unreachable!()
+        }
+        fn peer_addr(&self) -> io::Result<SocketAddr> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_shutdown_that_ends_the_stream_is_not_a_client_leaving() {
+        let stop = AtomicBool::new(false);
+        let left = |closed, stopping| client_left(&Fake { closed, stopping }, &stop);
+        assert!(!left(Some(false), None));
+        assert!(left(Some(true), None));
+        assert!(left(None, None), "a stream that can't be asked is given up");
+        // shutdown() begins between the caller's check and the peek
+        assert!(!left(Some(true), Some(&stop)));
+        assert!(left(None, Some(&stop)), "even while stopping");
+    }
 }

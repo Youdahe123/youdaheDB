@@ -60,6 +60,13 @@ pub trait EnvStream: Read + Write + Send {
     /// and the stream can still write. A server stopping uses it so a
     /// request in progress can still send its answer.
     fn shutdown_read(&self) -> io::Result<()>;
+    /// Whether the reading side has ended: the peer closed or reset the
+    /// connection, or `shutdown_read` was called here. Doesn't block and
+    /// reads nothing; bytes still waiting count as open, even with a close
+    /// behind them. Switches every handle to this stream to nonblocking for
+    /// a moment, so no other thread may be reading or writing. After an
+    /// `Err` the stream may be stuck that way: close it.
+    fn peer_closed(&self) -> io::Result<bool>;
     /// Another handle to the same stream.
     fn try_clone(&self) -> io::Result<Box<dyn EnvStream>>;
     fn peer_addr(&self) -> io::Result<SocketAddr>;
@@ -267,6 +274,18 @@ impl EnvStream for StdStream {
             r => r,
         }
     }
+    fn peer_closed(&self) -> io::Result<bool> {
+        self.0.set_nonblocking(true)?;
+        let peeked = self.0.peek(&mut [0]);
+        self.0.set_nonblocking(false)?;
+        Ok(match peeked {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ),
+        })
+    }
     fn try_clone(&self) -> io::Result<Box<dyn EnvStream>> {
         Ok(Box::new(StdStream(self.0.try_clone()?)))
     }
@@ -435,5 +454,66 @@ impl Env for StdEnv {
         std::collections::hash_map::RandomState::new()
             .build_hasher()
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> (StdStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (StdStream(l.accept().unwrap().0), client)
+    }
+
+    // a close takes a moment to cross the loopback
+    fn closes(s: &StdStream) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if s.peer_closed().unwrap() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        false
+    }
+
+    #[test]
+    fn peer_closed_sees_a_close_a_reset_and_our_own_shutdown_read() {
+        let (s, client) = pair();
+        assert!(!s.peer_closed().unwrap());
+        drop(client);
+        assert!(closes(&s));
+
+        // closing with bytes unread resets the connection
+        let (mut s, client) = pair();
+        s.write_all(b"unread").unwrap();
+        client.peek(&mut [0]).unwrap();
+        drop(client);
+        assert!(closes(&s));
+
+        let (s, _client) = pair();
+        s.shutdown_read().unwrap();
+        assert!(closes(&s));
+    }
+
+    #[test]
+    fn peer_closed_leaves_waiting_bytes_and_blocking_reads_alone() {
+        let (mut s, mut client) = pair();
+        let wait = Duration::from_millis(100);
+        s.set_read_timeout(Some(wait)).unwrap();
+        assert!(!s.peer_closed().unwrap());
+        let start = Instant::now();
+        assert!(s.read(&mut [0]).is_err());
+        assert!(start.elapsed() >= wait / 2, "the read didn't block");
+
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client.write_all(b"next").unwrap();
+        let mut got = [0; 4];
+        s.0.peek(&mut got).unwrap();
+        assert!(!s.peer_closed().unwrap());
+        s.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"next");
     }
 }
