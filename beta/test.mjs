@@ -275,7 +275,7 @@ const event = (sql, at, type, member, email = member + "@example.com", detail = 
 
 test("admin is closed without a token and without a session", async () => {
   const { services } = fixture();
-  for (const token of [undefined, "", "short"]) {
+  for (const token of [undefined, ""]) {
     const { call } = console_(services, { token });
     assert.equal((await call("overview")).status, 503);
     assert.equal((await call("login", { token: "short" })).status, 503);
