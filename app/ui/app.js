@@ -1406,6 +1406,7 @@
     $('upd-msg').textContent = 'youdaheDB v' + version + ' is out';
     $('upd').dataset.version = version;
     $('upd').hidden = false;
+    $('ask').hidden = true; // they share a row, and an update matters more
   }
   function checkUpdate() {
     if (!invoke || !updatesOn()) return;
@@ -1438,6 +1439,23 @@
     } catch (e) { return; }
     setView('tutorial');
   }
+
+  // Asks for feedback until it's answered or dismissed, then never again:
+  // someone who used an earlier version right away, a new user from a day
+  // after their first launch. With no storage it never asks.
+  var ASK_DONE = 'youdahedb.feedback.done', ASK_SINCE = 'youdahedb.feedback.since', ASK_AFTER = 24 * 3600 * 1000;
+  function askFeedback() {
+    if (store(ASK_DONE) || !$('upd').hidden) return;
+    var since = +store(ASK_SINCE);
+    if (!since) {
+      store(ASK_SINCE, String(Date.now()));
+      if (!store(FIRST_KEY)) return; // set by an earlier launch
+    } else if (Date.now() - since < ASK_AFTER) return;
+    $('ask').hidden = false;
+  }
+  function endAsk() { $('ask').hidden = true; store(ASK_DONE, '1'); }
+  $('ask-go').onclick = function () { openLink('feedback-prompt'); endAsk(); };
+  $('ask-x').onclick = endAsk;
 
   /* ── ⌘K: go to a collection or a view ── */
   var pick = 0, picks = [];
@@ -1524,5 +1542,5 @@
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
   // Show the local welcome and intro (intro.js) on every launch, while the server starts.
   YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke, toured: firstLaunch });
-  if (invoke) { loadProjects(); poll(); checkUpdate(); setInterval(checkUpdate, UPDATE_EVERY); } else offline();
+  if (invoke) { loadProjects(); poll(); checkUpdate(); setInterval(checkUpdate, UPDATE_EVERY); askFeedback(); } else offline();
 })();
