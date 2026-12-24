@@ -77,7 +77,7 @@ fn term_vote_and_log_survive_sigkill() {
         let ms = 60 + (seed >> 33) % 300;
         let acked = kill_after(&d.0, Duration::from_millis(ms));
         total += acked.len();
-        let s = RaftStorage::open(&std_env(), &d.0)
+        let s = RaftStorage::open(&std_env(), &d.0, 1)
             .unwrap_or_else(|e| panic!("round {round}: reopen failed: {e}"));
         let hs = s.hard_state();
         if let Some(h) = acked.iter().rev().find(|l| l.starts_with("H ")) {

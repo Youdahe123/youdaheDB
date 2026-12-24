@@ -30,7 +30,7 @@ fn valid_image() -> &'static BTreeMap<PathBuf, Vec<u8>> {
     IMAGE.get_or_init(|| {
         let mem = Arc::new(MemEnv::new(1));
         let env: EnvRef = mem.clone();
-        let mut s = RaftStorage::open(&env, Path::new(DIR)).unwrap();
+        let mut s = RaftStorage::open(&env, Path::new(DIR), 1).unwrap();
         s.set_hard_state(HardState {
             term: 3,
             voted_for: Some(2),
@@ -89,7 +89,7 @@ fuzz_target!(|data: &[u8]| {
         mem.write_all(path, &bytes).unwrap();
     }
 
-    let Ok(mut s) = RaftStorage::open(&env, Path::new(DIR)) else {
+    let Ok(mut s) = RaftStorage::open(&env, Path::new(DIR), 1) else {
         return;
     };
     let (first, last) = (s.first_index(), s.last_index());
@@ -110,7 +110,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let _ = s.truncate_from(2);
     drop(s);
-    if let Ok(s) = RaftStorage::open(&env, Path::new(DIR)) {
+    if let Ok(s) = RaftStorage::open(&env, Path::new(DIR), 1) {
         let _ = s.last_index();
     }
 });

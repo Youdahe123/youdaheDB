@@ -19,7 +19,7 @@ fn main() -> io::Result<()> {
         eprintln!("usage: raft_crash_writer <dir>");
         std::process::exit(2);
     };
-    let mut s = RaftStorage::open(&std_env(), Path::new(&dir))?;
+    let mut s = RaftStorage::open(&std_env(), Path::new(&dir), 1)?;
     let mut out = io::stdout().lock();
     for step in 0u64.. {
         let hs = s.hard_state();
