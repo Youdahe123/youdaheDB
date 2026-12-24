@@ -265,7 +265,15 @@ impl Read for StdStream {
 
 impl Write for StdStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        // Windows buffers one write whole, however large, so a peer that
+        // never reads would hold megabytes the server's memory budget and
+        // write deadline can't see. In pieces, a full buffer blocks.
+        let n = if cfg!(windows) {
+            buf.len().min(64 << 10)
+        } else {
+            buf.len()
+        };
+        self.0.write(&buf[..n])
     }
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
