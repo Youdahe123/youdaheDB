@@ -667,7 +667,9 @@ fn sec_a_torn_frame_of_hostile_data_recovers_in_linear_time() {
     let start = std::time::Instant::now();
     let r = RaftStorage::open(&eref(&m), dir(), ID);
     assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
+        // about 3s in a debug build; the quadratic scan took minutes. The
+        // room between is for a busy machine.
+        start.elapsed() < std::time::Duration::from_secs(30),
         "{:?}",
         start.elapsed()
     );
@@ -793,4 +795,51 @@ fn a_directory_belongs_to_one_node() {
     assert!(err.to_string().contains("belongs to node 1"), "{err}");
     assert_eq!(m.image(), before);
     assert_eq!(open(&m).hard_state(), hs(3, Some(2)));
+}
+
+#[test]
+fn a_crash_while_finishing_a_truncation_keeps_the_entries_it_copied() {
+    // truncate_from(3) cuts a frame in half: entries 1 and 2 are copied to
+    // segment 2, then segment 1 goes. Killed before the copy's fsync, the
+    // next open sees the copy in the OS cache and finishes the job. It must
+    // not remove the original while the copy can still be lost.
+    let first = [e(1, 1, "a"), e(1, 2, "b"), e(1, 3, "c")];
+    let (seg1, seg2) = {
+        let m = mem(84);
+        let mut s = open(&m);
+        s.set_hard_state(hs(1, None)).unwrap();
+        s.append(&first).unwrap();
+        let seg1 = m.read_all(&seg_path(&m)).unwrap();
+        s.truncate_from(3).unwrap();
+        (seg1, m.read_all(&seg_path(&m)).unwrap())
+    };
+    let name = |seq: u64| dir().join(format!("log-{seq:020}.seg"));
+    let mut finished = false;
+    for budget in 0.. {
+        let m = mem(85);
+        let mut s = open(&m);
+        s.set_hard_state(hs(1, None)).unwrap();
+        drop(s);
+        m.write_all(&name(1), &seg1).unwrap();
+        let head = SEG_HEADER as usize;
+        m.write_all(&name(2), &seg2[..head]).unwrap();
+        m.open_append(&name(2))
+            .unwrap()
+            .write_all(&seg2[head..])
+            .unwrap();
+
+        let dying = Dying::new(&m, budget);
+        let env: EnvRef = Arc::new(DyingEnv(dying.clone()));
+        finished = RaftStorage::open(&env, dir(), ID).is_ok();
+        m.crash();
+        let got = all(&open(&m));
+        assert!(
+            got == first || got == first[..2],
+            "budget {budget}: {got:?}"
+        );
+        if finished {
+            break;
+        }
+    }
+    assert!(finished);
 }

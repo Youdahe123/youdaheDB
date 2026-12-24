@@ -78,7 +78,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let mem = Arc::new(MemEnv::new(2));
     let env: EnvRef = mem.clone();
-    env.create_dir_all(Path::new(DIR), 1).unwrap();
+    env.create_dir_all(Path::new(DIR)).unwrap();
     let image = valid_image();
     let target = pick as usize % image.len();
     for (n, (path, bytes)) in image.iter().enumerate() {

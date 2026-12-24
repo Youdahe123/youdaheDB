@@ -30,6 +30,10 @@ pub struct Config {
     /// A follower that hears nothing for a random time in
     /// `[election_min, election_max)` starts an election. The randomness is
     /// what keeps nodes from splitting the vote forever.
+    ///
+    /// `election_min` has to be well above a round trip plus the two fsyncs
+    /// a voter makes. Votes that take longer arrive after the candidate has
+    /// given up, and no one is ever elected.
     pub election_min: Duration,
     pub election_max: Duration,
     /// How often a leader says it is alive.
@@ -218,13 +222,9 @@ impl Node {
         let id = self.cfg.id;
         // Term::MAX is never used, so that a term can always be compared
         // with a later one
-        let term = self.term() + 1;
-        if term == Term::MAX {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "raft terms exhausted",
-            ));
-        }
+        let next = self.term().checked_add(1).filter(|&t| t != Term::MAX);
+        let term =
+            next.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "raft terms exhausted"))?;
         self.storage.set_hard_state(HardState {
             term,
             voted_for: Some(id),

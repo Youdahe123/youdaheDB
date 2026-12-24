@@ -172,8 +172,12 @@ impl RaftStorage {
         })?;
         let state = dir.join("state");
         let mut seg_files = BTreeMap::new();
+        // from the listing: `exists` says no when it can't tell, and a node
+        // taken for new starts over at term 0
+        let mut has_state = false;
         for p in env.read_dir(dir)? {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            has_state |= name == "state";
             // only the exact name this code writes: `log-1.seg` or
             // `log-+1.seg` must not alias (and hide) `log-000…1.seg`
             if let Some(seq) = name
@@ -198,7 +202,7 @@ impl RaftStorage {
             poisoned: None,
             segment_bytes: SEGMENT_BYTES,
         };
-        if env.exists(&state) {
+        if has_state {
             let (owner, hard, base) = read_state(env, &state)?;
             if owner != id {
                 return Err(invalid(format!(
@@ -719,7 +723,9 @@ impl RaftStorage {
                 return Ok(());
             }
             // this segment overrides the older ones from `first` on:
-            // finish the truncation that wrote it
+            // finish the truncation that wrote it. That removes the only
+            // other copy of its entries, so it has to be durable first.
+            self.env.open_rw(&path)?.sync_all()?;
             let m = *self.meta(first).expect("in range");
             self.log.truncate((first - self.base.0 - 1) as usize);
             let older: Vec<u64> = self.segs.range(m.seq..).map(|(s, _)| *s).collect();

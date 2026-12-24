@@ -346,6 +346,106 @@ fn a_disk_slower_than_the_timeout_doesnt_block_elections() {
     assert_eq!((n.role(), n.term()), (&Role::Leader, 1));
 }
 
+/// Storage in term 2 whose log holds entries of these terms.
+fn storage_with(m: &Arc<MemEnv>, id: NodeId, terms: &[Term]) -> RaftStorage {
+    let env: EnvRef = m.clone();
+    let mut s = RaftStorage::open(&env, dir(), id).unwrap();
+    s.set_hard_state(HardState {
+        term: 2,
+        voted_for: None,
+    })
+    .unwrap();
+    let entries: Vec<Entry> = (1..)
+        .zip(terms)
+        .map(|(index, &term)| Entry {
+            term,
+            index,
+            data: Vec::new(),
+        })
+        .collect();
+    s.append(&entries).unwrap();
+    s
+}
+
+#[test]
+fn a_candidate_says_where_its_log_really_ends() {
+    let m = mem(19);
+    let s = storage_with(&m, 1, &[1, 1, 2]);
+    let mut n = Node::new(Config::new(1, 1..=3), s, m.clone()).unwrap();
+    let o = time_out(&m, &mut n);
+    assert_eq!(o.messages, [ask(1, 2, 3, (2, 3)), ask(1, 3, 3, (2, 3))]);
+}
+
+#[test]
+fn half_of_an_even_cluster_is_not_a_majority() {
+    let m = mem(20);
+    let mut n = start(&m, 1, 4);
+    let _ = time_out(&m, &mut n);
+    let yes = |from| msg(from, 1, 1, Body::VoteReply { granted: true });
+    let _ = n.step(yes(2)).unwrap();
+    assert!(matches!(n.role(), Role::Candidate { .. }));
+    let _ = n.step(yes(3)).unwrap();
+    assert_eq!(n.role(), &Role::Leader);
+}
+
+#[test]
+fn a_candidate_that_cant_store_its_own_vote_asks_for_none() {
+    let m = mem(21);
+    let dying = Dying::new(&m, u64::MAX);
+    let mut n = node_on(Arc::new(DyingEnv(dying.clone())), 1, 3).unwrap();
+    *dying.budget.lock().unwrap() = 0;
+    m.advance(300 * MS);
+    assert!(n.tick().is_err());
+    assert!(n.step(ask(2, 1, 1, (0, 0))).is_err());
+}
+
+#[test]
+fn a_vote_refused_because_its_taken_buys_no_time() {
+    let m = mem(22);
+    let mut n = start(&m, 3, 3);
+    let _ = n.step(ask(1, 3, 1, (0, 0))).unwrap();
+    let before = n.next_deadline();
+    m.advance(MS);
+    assert!(!granted(&n.step(ask(2, 3, 1, (0, 0))).unwrap()));
+    assert_eq!(n.next_deadline(), before);
+}
+
+#[test]
+fn a_followers_slow_write_doesnt_use_up_its_timeout() {
+    let nanos = (200 * MS).as_nanos() as u64;
+    for m1 in [ask(1, 3, 1, (0, 0)), msg(1, 3, 1, Body::Heartbeat)] {
+        let m = mem(23);
+        let dying = Dying::new(&m, u64::MAX);
+        let mut n = node_on(Arc::new(DyingEnv(dying.clone())), 3, 3).unwrap();
+        dying.sync_nanos.store(nanos, Ordering::SeqCst);
+        let _ = n.step(m1).unwrap();
+        assert!(n.next_deadline() >= m.now() + 150 * MS);
+    }
+}
+
+#[test]
+fn a_leader_beats_on_schedule() {
+    let m = mem(24);
+    let mut n = leader(&m, 3);
+    for _ in 0..5 {
+        m.advance(49 * MS);
+        assert_eq!(n.tick().unwrap(), Output::default());
+        m.advance(MS);
+        let beat = |to| msg(1, to, 1, Body::Heartbeat);
+        assert_eq!(n.tick().unwrap().messages, [beat(2), beat(3)]);
+    }
+}
+
+#[test]
+fn terms_run_out_with_an_error_not_a_wrap() {
+    let m = mem(25);
+    let mut n = start(&m, 1, 3);
+    let _ = n.step(msg(2, 1, Term::MAX - 1, Body::Heartbeat)).unwrap();
+    m.advance(300 * MS);
+    let err = n.tick().unwrap_err();
+    assert!(err.to_string().contains("exhausted"), "{err}");
+}
+
 // ---- a cluster ----
 
 fn rng(state: &mut u64) -> u64 {
@@ -592,6 +692,27 @@ fn a_split_vote_resolves_within_a_few_rounds() {
         let id = sim.elect(BOUND_MS, &ctx);
         let term = sim.nodes[&id].term();
         assert!(term <= 6, "{ctx}: took until term {term}");
+    }
+}
+
+#[test]
+fn only_a_node_with_the_newest_log_can_win() {
+    // node 1 is missing an entry the other two have
+    for seed in 0..100 {
+        let ctx = format!("seed {seed}");
+        let mut sim = Sim::new(3, seed);
+        let logs: [(NodeId, &[Term]); 3] = [(1, &[1]), (2, &[1, 2]), (3, &[1, 2])];
+        for (id, terms) in logs {
+            sim.nodes.remove(&id);
+            drop(storage_with(&sim.mems[&id], id, terms));
+            sim.restart(id);
+        }
+        for _ in 0..3 {
+            let id = sim.elect(BOUND_MS, &ctx);
+            assert_ne!(id, 1, "{ctx}");
+            sim.stop(id);
+            sim.restart(id);
+        }
     }
 }
 
