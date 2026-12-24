@@ -103,7 +103,8 @@ fn kill_mid_batches(dir: &Path, run_for: Duration, writers: usize, batch: usize)
     child.kill().unwrap(); // SIGKILL: no unwinding, no flush, no Drop
     let status = child.wait().unwrap();
     assert!(
-        status.code().is_none(),
+        // a killed process on Windows has an exit code like any other
+        status.code().is_none() || cfg!(windows),
         "expected death by signal, got {status}"
     );
 

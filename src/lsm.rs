@@ -3546,24 +3546,30 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[repr(C)]
     struct Qa12RLimit {
         cur: u64,
         max: u64,
     }
+    #[cfg(unix)]
     extern "C" {
         fn getrlimit(resource: i32, rlim: *mut Qa12RLimit) -> i32;
         fn setrlimit(resource: i32, rlim: *const Qa12RLimit) -> i32;
         fn signal(sig: i32, handler: usize) -> usize;
     }
+    #[cfg(unix)]
     const QA12_RLIMIT_FSIZE: i32 = 1;
+    #[cfg(unix)]
     const QA12_SIGXFSZ: i32 = 25;
+    #[cfg(unix)]
     const QA12_SIG_IGN: usize = 1;
 
     // Real manifest write failure: RLIMIT_FSIZE caps the file size so the
     // commit's append fails (with `extra` bytes of the record landing first),
     // which poisons the handle. Process-wide limit, so ignored by default; run
     // alone: cargo test --lib qa12_poisoned -- --ignored --test-threads=1
+    #[cfg(unix)]
     #[test]
     #[ignore]
     fn qa12_poisoned_manifest_on_commit_keeps_file_and_reopen_is_consistent() {

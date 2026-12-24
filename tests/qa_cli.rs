@@ -486,10 +486,13 @@ fn every_exit_code_in_the_help_table_human_and_json() {
     let users = start(true);
     let pw = TestDir::new();
     let pw_path = {
-        use std::os::unix::fs::PermissionsExt;
         let p = pw.0.join("pw");
         std::fs::write(&p, "wrong\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         p.to_str().unwrap().to_string()
     };
 

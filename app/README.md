@@ -37,11 +37,9 @@ app/
 - **Connect to another server** by address, saved as a project. Without
   TLS (#126, not built yet) anything other than loopback shows a warning.
 
-**Known gap, Windows:** the engine reads secure random bytes from
-`/dev/urandom`, which Windows doesn't have, so `--add-user` (and SCRAM
-logins) fail there. The app then shows "couldn't create the admin user" and
-doesn't start the server without auth. Needs an engine fix before the `.msi`
-is usable.
+**Windows:** logins have a secure random source there now, but the `.msi` is
+still left out of releases until the rest of
+[#146](https://github.com/Youdahe123/youdaheDB/issues/146) is done.
 
 App-data folder: `~/Library/Application Support/dev.youdahedb.desktop` on macOS,
 `%APPDATA%\dev.youdahedb.desktop` on Windows, `~/.local/share/dev.youdahedb.desktop`

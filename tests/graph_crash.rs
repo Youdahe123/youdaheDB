@@ -62,7 +62,8 @@ fn kill_mid_write(dir: &Path, seed: u64, run_for: Duration) -> usize {
     child.kill().unwrap();
     let status = child.wait().unwrap();
     assert!(
-        status.code().is_none(),
+        // a killed process on Windows has an exit code like any other
+        status.code().is_none() || cfg!(windows),
         "expected death by signal, got {status}"
     );
     collector.join().unwrap()

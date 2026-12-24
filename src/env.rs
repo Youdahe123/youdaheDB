@@ -332,6 +332,18 @@ impl Env for StdEnv {
     }
 
     fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            if youdahedb_sys::fill_secure_random(buf) {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "no secure random source (ProcessPrng failed)",
+                ))
+            }
+        }
+        #[cfg(not(windows))]
         File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(buf))
             .map_err(|e| {
@@ -414,17 +426,24 @@ impl Env for StdEnv {
     }
 
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            let parent = match path.parent() {
-                Some(p) if !p.as_os_str().is_empty() => p,
-                _ => Path::new("."),
-            };
-            File::open(parent)?.sync_all()?;
-        }
-        #[cfg(not(unix))]
-        let _ = path;
-        Ok(())
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        #[cfg(not(windows))]
+        let dir = File::open(parent)?;
+        // Windows opens a directory only with this flag, and flushes it only
+        // through a handle that may write
+        #[cfg(windows)]
+        let dir = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(parent)?
+        };
+        dir.sync_all()
     }
 
     fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>> {

@@ -39,6 +39,13 @@ jobs:
             echo "::error::the engine gained a dependency; it must stay std-only"
             exit 1
           fi
+          # Windows has one, our own crate for system calls (#146)
+          win=$(cargo tree -e normal --prefix none --target x86_64-pc-windows-msvc | sort -u)
+          echo "$win"
+          if echo "$win" | grep -vE '^(youdaheDB|youdahedb-sys) v' >/dev/null; then
+            echo "::error::the engine gained a dependency on Windows"
+            exit 1
+          fi
 
       # lib.rs forbids unsafe outside tests; this fails the build if any
       # appears (and catches someone removing the attribute)

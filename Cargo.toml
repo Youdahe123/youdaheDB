@@ -9,6 +9,10 @@ rust-version = "1.89"
 
 [dependencies]
 
+# our own crate: the one place with unsafe code, for system calls std lacks
+[target.'cfg(windows)'.dependencies]
+youdahedb-sys = { path = "sys" }
+
 [[bin]]
 name = "youdahedb-server"
 path = "src/bin/server.rs"

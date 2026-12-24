@@ -559,10 +559,13 @@ fn a_huge_timeout_does_not_panic() {
 // ---- 2. passwords ----
 
 fn private_file(dir: &TestDir, name: &str, bytes: &[u8]) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.0.join(name);
     std::fs::write(&p, bytes).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     p.to_str().unwrap().to_string()
 }
 
@@ -590,6 +593,7 @@ fn the_password_never_appears_in_any_output() {
     }
 }
 
+#[cfg(unix)] // file modes and symlinks
 #[test]
 fn odd_password_files_are_refused_cleanly() {
     use std::os::unix::fs::PermissionsExt;
@@ -642,6 +646,7 @@ fn odd_password_files_are_refused_cleanly() {
 /// A FIFO (or any device that blocks on open) as --password-file hangs the
 /// cli forever in File::open, before the privacy check and outside every
 /// --timeout.
+#[cfg(unix)] // mkfifo
 #[test]
 fn a_fifo_password_file_does_not_hang() {
     let dir = TestDir::new();
