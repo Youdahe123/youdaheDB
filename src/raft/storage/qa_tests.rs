@@ -15,6 +15,8 @@ fn eref(m: &Arc<MemEnv>) -> EnvRef {
     m.clone()
 }
 
+const ID: NodeId = 1;
+
 fn dir() -> &'static Path {
     Path::new("node")
 }
@@ -40,11 +42,11 @@ fn all(s: &RaftStorage) -> Vec<Entry> {
 }
 
 fn open(m: &Arc<MemEnv>) -> RaftStorage {
-    RaftStorage::open(&eref(m), dir()).unwrap()
+    RaftStorage::open(&eref(m), dir(), ID).unwrap()
 }
 
 fn try_open(m: &Arc<MemEnv>) -> io::Result<RaftStorage> {
-    RaftStorage::open(&eref(m), dir())
+    RaftStorage::open(&eref(m), dir(), ID)
 }
 
 fn rng(state: &mut u64) -> u64 {
@@ -95,6 +97,7 @@ fn state_bytes(term: u64, flag: u8, vote: u64, base: (u64, u64)) -> Vec<u8> {
     b.extend(vote.to_le_bytes());
     b.extend(base.0.to_le_bytes());
     b.extend(base.1.to_le_bytes());
+    b.extend(ID.to_le_bytes());
     let crc = crc32(&b);
     b.extend(crc.to_le_bytes());
     b
@@ -199,7 +202,7 @@ fn qa_crash_at_every_tick_of_a_multi_segment_truncation_and_its_recovery() {
         let total = {
             let m = mem(100);
             let (d, env) = dying_env(&m);
-            let mut s = RaftStorage::open(&env, dir()).unwrap();
+            let mut s = RaftStorage::open(&env, dir(), ID).unwrap();
             build_multi_segment(&mut s);
             arm(&d, u64::MAX);
             s.truncate_from(i).unwrap();
@@ -209,7 +212,7 @@ fn qa_crash_at_every_tick_of_a_multi_segment_truncation_and_its_recovery() {
         for budget in 0..=total {
             let m = mem(100);
             let (d, env) = dying_env(&m);
-            let mut s = RaftStorage::open(&env, dir()).unwrap();
+            let mut s = RaftStorage::open(&env, dir(), ID).unwrap();
             build_multi_segment(&mut s);
             arm(&d, budget);
             let t_ok = s.truncate_from(i).is_ok();
@@ -232,7 +235,7 @@ fn qa_crash_at_every_tick_of_a_multi_segment_truncation_and_its_recovery() {
                     m2.write_all(p, b).unwrap();
                 }
                 let (d2, env2) = dying_env(&m2);
-                drop(RaftStorage::open(&env2, dir()).unwrap());
+                drop(RaftStorage::open(&env2, dir(), ID).unwrap());
                 d2.ticks.load(Ordering::SeqCst)
             };
             for rb in 0..rec_total {
@@ -243,7 +246,7 @@ fn qa_crash_at_every_tick_of_a_multi_segment_truncation_and_its_recovery() {
                 }
                 let (d2, env2) = dying_env(&m2);
                 arm(&d2, rb);
-                let _ = RaftStorage::open(&env2, dir());
+                let _ = RaftStorage::open(&env2, dir(), ID);
                 m2.crash();
                 let rctx = format!("{ctx}, recovery crashed at tick {rb}/{rec_total}");
                 let mut s2 = try_open(&m2).unwrap_or_else(|e| panic!("{rctx}: second reopen: {e}"));
@@ -282,7 +285,7 @@ fn qa_repeated_truncate_crash_reopen_append_cycles() {
         for cycle in 0..150 {
             let ctx = format!("seed {seed} cycle {cycle}");
             let (d, env) = dying_env(&m);
-            let mut s = RaftStorage::open(&env, dir()).unwrap_or_else(|e| panic!("{ctx}: {e}"));
+            let mut s = RaftStorage::open(&env, dir(), ID).unwrap_or_else(|e| panic!("{ctx}: {e}"));
             assert_eq!(
                 all(&s),
                 model,
@@ -363,7 +366,7 @@ fn qa_append_after_late_or_duplicate_messages_write_nothing_and_cut_nothing() {
     let m = mem(300);
     drop(log_1_to_6(&m));
     let (d, env) = dying_env(&m);
-    let mut s = RaftStorage::open(&env, dir()).unwrap();
+    let mut s = RaftStorage::open(&env, dir(), ID).unwrap();
     let before = all(&s);
     arm(&d, u64::MAX);
     // every subrange of the log, re-sent late, is a no-op
@@ -732,11 +735,11 @@ fn qa_state_file_damage_is_always_an_error() {
             b
         }),
     ];
-    let mut v2 = good.clone();
-    v2[8] = 2;
-    let crc = crc32(&v2[..STATE_LEN - 4]);
-    v2[STATE_LEN - 4..].copy_from_slice(&crc.to_le_bytes());
-    cases.push(("version 2", v2));
+    let mut newer = good.clone();
+    newer[8] = STATE_VERSION as u8 + 1;
+    let crc = crc32(&newer[..STATE_LEN - 4]);
+    newer[STATE_LEN - 4..].copy_from_slice(&crc.to_le_bytes());
+    cases.push(("newer version", newer));
     for (what, bytes) in cases {
         for with_log in [false, true] {
             let m = mem(700);
@@ -806,14 +809,14 @@ fn qa_a_crash_at_every_tick_of_first_open_never_bricks_the_node() {
     let total = {
         let m = mem(802);
         let (d, env) = dying_env(&m);
-        drop(RaftStorage::open(&env, dir()).unwrap());
+        drop(RaftStorage::open(&env, dir(), ID).unwrap());
         d.ticks.load(Ordering::SeqCst)
     };
     for b in 0..total {
         let m = mem(802);
         let (d, env) = dying_env(&m);
         arm(&d, b);
-        assert!(RaftStorage::open(&env, dir()).is_err());
+        assert!(RaftStorage::open(&env, dir(), ID).is_err());
         m.crash();
         let s = try_open(&m).unwrap_or_else(|e| panic!("tick {b}/{total}: {e}"));
         assert_eq!(s.hard_state(), HardState::default());
@@ -917,7 +920,7 @@ fn qa_a_failure_at_any_tick_of_any_write_poisons_every_later_write() {
             let m = mem(1000);
             drop(log_1_to_6(&m));
             let (d, env) = dying_env(&m);
-            let mut s = RaftStorage::open(&env, dir()).unwrap();
+            let mut s = RaftStorage::open(&env, dir(), ID).unwrap();
             arm(&d, u64::MAX);
             do_op(&mut s, k).unwrap();
             d.ticks.load(Ordering::SeqCst)
@@ -927,7 +930,7 @@ fn qa_a_failure_at_any_tick_of_any_write_poisons_every_later_write() {
             let m = mem(1000);
             drop(log_1_to_6(&m));
             let (d, env) = dying_env(&m);
-            let mut s = RaftStorage::open(&env, dir()).unwrap();
+            let mut s = RaftStorage::open(&env, dir(), ID).unwrap();
             arm(&d, b);
             assert!(do_op(&mut s, k).is_err(), "{k:?} tick {b}");
             // every write is now refused with the poison message, even ones

@@ -13,6 +13,8 @@ fn eref(m: &Arc<MemEnv>) -> EnvRef {
     m.clone()
 }
 
+const ID: NodeId = 1;
+
 fn dir() -> &'static Path {
     Path::new("node")
 }
@@ -38,7 +40,7 @@ fn all(s: &RaftStorage) -> Vec<Entry> {
 }
 
 fn open(m: &Arc<MemEnv>) -> RaftStorage {
-    RaftStorage::open(&eref(m), dir()).unwrap()
+    RaftStorage::open(&eref(m), dir(), ID).unwrap()
 }
 
 fn kind(r: io::Result<()>) -> io::ErrorKind {
@@ -219,7 +221,7 @@ fn a_missing_state_file_with_a_log_is_refused() {
     let m = mem(9);
     drop(filled(&m, SEGMENT_BYTES));
     m.remove_file(&dir().join("state")).unwrap();
-    let err = RaftStorage::open(&eref(&m), dir()).unwrap_err();
+    let err = RaftStorage::open(&eref(&m), dir(), ID).unwrap_err();
     assert!(err.to_string().contains("vote twice"), "{err}");
 }
 
@@ -286,7 +288,7 @@ fn damage_before_an_intact_frame_is_corruption_not_a_reset() {
     s.append(&[e(1, 2, "second")]).unwrap();
     drop(s);
     poke(&m, &seg_path(&m), SEG_HEADER + FRAME_HEAD as u64 + 2, 0xFF);
-    let err = RaftStorage::open(&eref(&m), dir()).unwrap_err();
+    let err = RaftStorage::open(&eref(&m), dir(), ID).unwrap_err();
     assert!(Corruption::of(&err).is_some(), "{err}");
 }
 
@@ -297,7 +299,7 @@ fn a_damaged_state_file_is_corruption() {
     s.set_hard_state(hs(9, Some(1))).unwrap();
     drop(s);
     poke(&m, &dir().join("state"), 13, 0xFF);
-    let err = RaftStorage::open(&eref(&m), dir()).unwrap_err();
+    let err = RaftStorage::open(&eref(&m), dir(), ID).unwrap_err();
     assert!(Corruption::of(&err).is_some(), "{err}");
 }
 
@@ -307,7 +309,7 @@ fn a_failed_write_poisons_until_restart() {
     drop(open(&m));
     let dying = Dying::new(&m, u64::MAX);
     let env: EnvRef = Arc::new(DyingEnv(dying.clone()));
-    let mut s = RaftStorage::open(&env, dir()).unwrap();
+    let mut s = RaftStorage::open(&env, dir(), ID).unwrap();
     // die on the very next mutating call
     *dying.budget.lock().unwrap() = 0;
     assert!(s.set_hard_state(hs(1, None)).is_err());
@@ -450,7 +452,7 @@ fn ticks_for(seed: u64, ops: &[Op]) -> u64 {
     let m = mem(seed);
     let dying = Dying::new(&m, u64::MAX);
     let env: EnvRef = Arc::new(DyingEnv(dying.clone()));
-    let mut s = RaftStorage::open(&env, dir()).unwrap();
+    let mut s = RaftStorage::open(&env, dir(), ID).unwrap();
     s.set_segment_bytes(160);
     for op in ops {
         run(&mut s, op).unwrap();
@@ -469,7 +471,7 @@ fn qa_a_crash_at_every_write_and_fsync_loses_nothing_acknowledged() {
             let env: EnvRef = Arc::new(DyingEnv(dying.clone()));
             let mut acked = Model::default();
             let mut died = None;
-            match RaftStorage::open(&env, dir()) {
+            match RaftStorage::open(&env, dir(), ID) {
                 Err(_) => died = Some(None),
                 Ok(mut s) => {
                     s.set_segment_bytes(160);
@@ -484,7 +486,7 @@ fn qa_a_crash_at_every_write_and_fsync_loses_nothing_acknowledged() {
             }
             let ctx = format!("seed {seed}, budget {budget}/{total}");
             let mut s =
-                RaftStorage::open(&eref(&m), dir()).unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                RaftStorage::open(&eref(&m), dir(), ID).unwrap_or_else(|e| panic!("{ctx}: {e}"));
             let got = read_model(&s);
             match died {
                 Some(Some(op)) => {
@@ -569,7 +571,7 @@ fn qa_random_damage_never_panics() {
             }
             m.write_all(path, &b).unwrap();
         }
-        let Ok(mut s) = RaftStorage::open(&eref(&m), dir()) else {
+        let Ok(mut s) = RaftStorage::open(&eref(&m), dir(), ID) else {
             continue;
         };
         let got = all(&s);
@@ -590,7 +592,7 @@ fn qa_random_damage_never_panics() {
         s.set_hard_state(hs(t, None)).unwrap();
         s.append(&[e(t, s.last_index() + 1, "after")]).unwrap();
         drop(s);
-        RaftStorage::open(&eref(&m), dir()).unwrap();
+        RaftStorage::open(&eref(&m), dir(), ID).unwrap();
     }
 }
 
@@ -634,7 +636,7 @@ fn sec_a_bad_override_segment_changes_nothing_before_failing() {
     head.extend(encode_frame(salt, &[e(99, 1, "evil")]));
     let evil = dir().join(format!("log-{:020}.seg", 2));
     m.write_all(&evil, &head).unwrap();
-    assert!(RaftStorage::open(&eref(&m), dir()).is_err());
+    assert!(RaftStorage::open(&eref(&m), dir(), ID).is_err());
     m.remove_file(&evil).unwrap();
     let mut after = m.image();
     after.remove(&evil);
@@ -663,9 +665,11 @@ fn sec_a_torn_frame_of_hostile_data_recovers_in_linear_time() {
     let len = m.open_read(&p).unwrap().len().unwrap();
     poke(&m, &p, len - 100, b'!');
     let start = std::time::Instant::now();
-    let r = RaftStorage::open(&eref(&m), dir());
+    let r = RaftStorage::open(&eref(&m), dir(), ID);
     assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
+        // about 3s in a debug build; the quadratic scan took minutes. The
+        // room between is for a busy machine.
+        start.elapsed() < std::time::Duration::from_secs(30),
         "{:?}",
         start.elapsed()
     );
@@ -685,7 +689,7 @@ fn sec_the_last_segment_number_doesnt_wrap() {
     f.extend(record::salted_crc(salt, &ids).to_le_bytes());
     f.extend(encode_frame(salt, &[e(1, 1, "a"), e(1, 2, "b")]));
     m.create_dir_all(dir()).unwrap();
-    m.write_all(&dir().join("state"), &encode_state(hs(1, None), (0, 0)))
+    m.write_all(&dir().join("state"), &encode_state(ID, hs(1, None), (0, 0)))
         .unwrap();
     m.write_all(&dir().join(format!("log-{seq:020}.seg")), &f)
         .unwrap();
@@ -699,8 +703,145 @@ fn sec_the_last_segment_number_doesnt_wrap() {
 fn a_second_open_of_the_same_directory_is_refused() {
     let m = mem(70);
     let s = open(&m);
-    let err = RaftStorage::open(&eref(&m), dir()).unwrap_err();
+    let err = RaftStorage::open(&eref(&m), dir(), ID).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::WouldBlock, "{err}");
     drop(s);
     open(&m);
 }
+
+// ---- a process killed before its fsync, then a power loss ----
+
+#[test]
+fn a_vote_recovered_from_the_page_cache_survives_a_power_loss() {
+    let m = mem(80);
+    let mut s = open(&m);
+    s.set_hard_state(hs(5, None)).unwrap();
+    drop(s);
+    // voting for 1 in term 6, killed between the rename and the directory
+    // sync: the OS has the new state, the disk doesn't
+    let tmp = dir().join("state.tmp");
+    let mut f = m.create_truncate(&tmp).unwrap();
+    f.write_all(&encode_state(ID, hs(6, Some(1)), (0, 0)))
+        .unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    m.rename(&tmp, &dir().join("state")).unwrap();
+
+    let mut s = open(&m);
+    assert_eq!(s.hard_state(), hs(6, Some(1)));
+    s.set_hard_state(hs(6, Some(1))).unwrap(); // candidate 1 asks again
+    drop(s);
+    m.crash();
+    let mut s = open(&m);
+    assert_eq!(s.hard_state(), hs(6, Some(1)));
+    assert!(s.set_hard_state(hs(6, Some(2))).is_err(), "voted twice");
+}
+
+#[test]
+fn a_frame_recovered_from_the_page_cache_survives_a_power_loss() {
+    let m = mem(81);
+    let mut s = open(&m);
+    s.set_hard_state(hs(1, None)).unwrap();
+    s.append(&[e(1, 1, "a")]).unwrap();
+    let p = seg_path(&m);
+    let one = m.read_all(&p).unwrap();
+    s.append(&[e(1, 2, "b")]).unwrap();
+    let two = m.read_all(&p).unwrap();
+    drop(s);
+    // the second append, killed before its fsync
+    m.write_all(&p, &one).unwrap();
+    m.open_append(&p)
+        .unwrap()
+        .write_all(&two[one.len()..])
+        .unwrap();
+
+    let mut s = open(&m);
+    // the leader sends it again: already there, so it's acknowledged
+    s.append_after(1, &[e(1, 2, "b")]).unwrap();
+    drop(s);
+    m.crash();
+    assert_eq!(all(&open(&m)), vec![e(1, 1, "a"), e(1, 2, "b")]);
+}
+
+#[test]
+fn a_cut_recovered_from_the_page_cache_survives_a_power_loss() {
+    let m = mem(82);
+    let mut s = open(&m);
+    s.set_hard_state(hs(1, None)).unwrap();
+    s.append(&[e(1, 1, "a")]).unwrap();
+    let p = seg_path(&m);
+    let one = m.read_all(&p).unwrap().len() as u64;
+    s.append(&[e(1, 2, "b")]).unwrap();
+    drop(s);
+    // truncate_from(2), killed before its fsync
+    m.open_rw(&p).unwrap().set_len(one).unwrap();
+
+    let s = open(&m);
+    assert_eq!(s.last_index(), 1);
+    drop(s);
+    m.crash();
+    assert_eq!(all(&open(&m)), vec![e(1, 1, "a")]);
+}
+
+#[test]
+fn a_directory_belongs_to_one_node() {
+    let m = mem(83);
+    let mut s = open(&m);
+    s.set_hard_state(hs(3, Some(2))).unwrap();
+    drop(s);
+    let before = m.image();
+    let err = RaftStorage::open(&eref(&m), dir(), 2).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert!(err.to_string().contains("belongs to node 1"), "{err}");
+    assert_eq!(m.image(), before);
+    assert_eq!(open(&m).hard_state(), hs(3, Some(2)));
+}
+
+#[test]
+fn a_crash_while_finishing_a_truncation_keeps_the_entries_it_copied() {
+    // truncate_from(3) cuts a frame in half: entries 1 and 2 are copied to
+    // segment 2, then segment 1 goes. Killed before the copy's fsync, the
+    // next open sees the copy in the OS cache and finishes the job. It must
+    // not remove the original while the copy can still be lost.
+    let first = [e(1, 1, "a"), e(1, 2, "b"), e(1, 3, "c")];
+    let (seg1, seg2) = {
+        let m = mem(84);
+        let mut s = open(&m);
+        s.set_hard_state(hs(1, None)).unwrap();
+        s.append(&first).unwrap();
+        let seg1 = m.read_all(&seg_path(&m)).unwrap();
+        s.truncate_from(3).unwrap();
+        (seg1, m.read_all(&seg_path(&m)).unwrap())
+    };
+    let name = |seq: u64| dir().join(format!("log-{seq:020}.seg"));
+    let mut finished = false;
+    for budget in 0.. {
+        let m = mem(85);
+        let mut s = open(&m);
+        s.set_hard_state(hs(1, None)).unwrap();
+        drop(s);
+        m.write_all(&name(1), &seg1).unwrap();
+        let head = SEG_HEADER as usize;
+        m.write_all(&name(2), &seg2[..head]).unwrap();
+        m.open_append(&name(2))
+            .unwrap()
+            .write_all(&seg2[head..])
+            .unwrap();
+
+        let dying = Dying::new(&m, budget);
+        let env: EnvRef = Arc::new(DyingEnv(dying.clone()));
+        finished = RaftStorage::open(&env, dir(), ID).is_ok();
+        m.crash();
+        let got = all(&open(&m));
+        assert!(
+            got == first || got == first[..2],
+            "budget {budget}: {got:?}"
+        );
+        if finished {
+            break;
+        }
+    }
+    assert!(finished);
+}
+
+mod kills;
