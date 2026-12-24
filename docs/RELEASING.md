@@ -6,6 +6,26 @@ GitHub Release. The tag must match the version in `Cargo.toml`,
 `app/src-tauri/tauri.conf.json`, `sdk/python/pyproject.toml` and
 `sdk/node/package.json`.
 
+## Signing the Mac app
+
+Without Apple secrets the app and the `youdahedb-server` inside it are ad-hoc
+signed, and macOS blocks the first open. With all six of these repository
+secrets, the workflow signs both with a Developer ID, notarizes, staples the
+ticket to the app and the `.dmg`, and fails if Gatekeeper rejects either. With
+only some of them it fails and names the missing ones.
+
+| secret | value |
+|---|---|
+| `APPLE_CERTIFICATE` | the "Developer ID Application" certificate and its private key, exported as a `.p12`, in base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | the password chosen for that export |
+| `APPLE_SIGNING_IDENTITY` | the certificate's name: `Developer ID Application: NAME (TEAMID)` |
+| `APPLE_ID` | the Apple Account email |
+| `APPLE_PASSWORD` | an app-specific password, not the account's own |
+| `APPLE_TEAM_ID` | the 10-character Team ID |
+
+To try them without releasing, run the workflow by hand (Actions > Release >
+Run workflow): it builds, signs and checks the app and publishes nothing.
+
 ## Publishing the SDKs
 
 After the GitHub Release is published, the `pypi` and `npm` jobs upload the
