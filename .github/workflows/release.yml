@@ -12,6 +12,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/check_registries*.py
       - .github/release-smoke.sh
   workflow_dispatch:
 
@@ -271,6 +272,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Test the registry check
+        run: python3 .github/check_registries_test.py
       - name: Versions match
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
@@ -431,3 +434,29 @@ jobs:
         run: |
           npm --version
           npm publish "./sdk-dist/youdahedb-${TAG#v}.tgz" --provenance --access public
+
+  # The release is only done when people can install it (#214): npm once
+  # stayed on 0.1.5 after v0.1.6 and only the status page showed it. Runs
+  # even when a publish job failed, to say which registry is behind.
+  registries-serve:
+    name: npm and PyPI serve the release
+    needs: [sdk-registries, pypi, npm]
+    if: ${{ !cancelled() && needs.sdk-registries.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: sdk
+          path: sdk-dist
+      - name: Check
+        env:
+          TAG: ${{ github.ref_name }}
+          NPM: ${{ needs.sdk-registries.outputs.npm }}
+          NPM_RESULT: ${{ needs.npm.result }}
+          PYPI: ${{ needs.sdk-registries.outputs.pypi }}
+          PYPI_RESULT: ${{ needs.pypi.result }}
+        run: python3 .github/check_registries.py "${TAG#v}" sdk-dist
