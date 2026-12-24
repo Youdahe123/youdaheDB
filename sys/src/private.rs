@@ -6,7 +6,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::Path;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 const TOKEN_QUERY: u32 = 0x0008;
 const TOKEN_USER: i32 = 1; // TOKEN_INFORMATION_CLASS::TokenUser
@@ -258,7 +258,7 @@ pub fn is_private(f: &File) -> io::Result<bool> {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
     let _free = Local(descriptor);
-    if dacl.cast_const() == null() {
+    if dacl.is_null() {
         return Ok(false); // no list at all: everyone has full access
     }
     // SAFETY: a non-null `dacl` points into `descriptor`, freed on return

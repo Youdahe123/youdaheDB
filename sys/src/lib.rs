@@ -3,6 +3,8 @@
 //! The engine forbids unsafe code. Calling the operating system needs it, so
 //! the calls live here, each behind a safe function. Empty on other systems.
 #![cfg(windows)]
+// clippy.toml sends engine code through Env; this crate is what's under it
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 mod private;
