@@ -189,7 +189,7 @@ jobs:
         if: matrix.target != 'x86_64-apple-darwin'
         working-directory: app/src-tauri
         env:
-          YOUDAHEDB_TEST_SERVER: ${{ github.workspace }}/app/src-tauri/binaries/youdahedb-server-${{ matrix.target }}
+          YOUDAHEDB_TEST_SERVER: ${{ github.workspace }}/app/src-tauri/binaries/youdahedb-server-${{ matrix.target }}${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           cargo test --release --locked --target ${{ matrix.target }} -- --include-ignored
 
@@ -251,6 +251,8 @@ jobs:
         shell: pwsh
         run: |
           $msi = Get-ChildItem "app/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi" | Select-Object -First 1
+          New-Item -ItemType Directory smoke | Out-Null
+          Copy-Item $msi.FullName smoke   # to try by hand from a pull request
           .github/windows-smoke.ps1 -Msi $msi.FullName -Out smoke
 
       - uses: actions/upload-artifact@v7
