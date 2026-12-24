@@ -325,6 +325,20 @@ async fn switch_database(s: State<'_, Sidecar>, name: String, create: bool) -> R
         .map_err(|e| e.to_string())?
 }
 
+/// Windows only: the native title bar matches the dark window on a light
+/// desktop, and a screen too small for the window gets it maximized
+/// (`preventOverflow` leaves the title bar's height under the taskbar).
+fn fit_windows(w: &tauri::WebviewWindow) -> tauri::Result<()> {
+    w.set_theme(Some(tauri::Theme::Dark))?;
+    if let Some(m) = w.current_monitor()? {
+        let (screen, window) = (m.work_area().size, w.outer_size()?);
+        if window.width > screen.width || window.height > screen.height {
+            w.maximize()?;
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -337,10 +351,10 @@ fn main() {
             app.manage(sidecar);
             #[cfg(unix)]
             quit_on_signals(app.handle().clone())?;
-            // the native title bar matches the dark window on a light desktop
-            #[cfg(windows)]
-            if let Some(w) = app.get_webview_window("main") {
-                w.set_theme(Some(tauri::Theme::Dark))?;
+            if cfg!(windows) {
+                if let Some(w) = app.get_webview_window("main") {
+                    fit_windows(&w)?;
+                }
             }
             Ok(())
         })
