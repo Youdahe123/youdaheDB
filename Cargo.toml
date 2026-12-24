@@ -1,6 +1,6 @@
 [package]
 name = "youdaheDB"
-version = "0.1.6"
+version = "0.1.7"
 license = "MIT"
 description = "An LSM storage engine written from scratch in Rust, with no dependencies."
 repository = "https://github.com/Youdahe123/youdaheDB"

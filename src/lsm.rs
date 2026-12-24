@@ -547,6 +547,16 @@ impl LsmTree {
             None => segments.last().map_or(0, |last| last + 1).max(version.log),
         };
 
+        // The last process may have been killed before its fsyncs. What it
+        // wrote reads back from the OS's cache, but a power loss would still
+        // take it away: a log's records, or the name of a log or table made
+        // just before the kill. So make all of it durable before anything is
+        // built on it. (The manifest's own edits are, by compact_log below.)
+        for path in &logs {
+            env.open_rw(path)?.sync_all()?;
+        }
+        env.sync_dir(&dir.join(MANIFEST_NAME))?;
+
         // Everything checked out; now write. A .tmp table is a flush that
         // never finished (its data is still in the wal) and a MANIFEST.tmp is
         // a rewrite that never renamed.
@@ -1392,6 +1402,9 @@ impl LsmTree {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod kills;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
