@@ -538,6 +538,9 @@ Reverse it and a crash in that window destroys data that exists in neither place
 **3. A tombstone halts the read path.**
 Fall through one into an older layer and deleted keys resurrect.
 
+**4. Opening writes the newest log again before building on it.**
+After a failed fsync, the lost bytes can still read back, and another fsync can succeed without storing them ([#211](https://github.com/Youdahe123/youdaheDB/issues/211)). Trust them and the next power loss takes acknowledged writes, or leaves a log that won't open. So every open copies the newest log to a new file, fsyncs it and renames it into place.
+
 **4. The hash must be stable across restarts.**
 Rust's default `HashMap` hasher is seeded per process. A Bloom filter written today would reject its own keys tomorrow — a silent read failure no single-process test can catch. The same rule governs shard routing: an unstable hash relocates every key on restart.
 

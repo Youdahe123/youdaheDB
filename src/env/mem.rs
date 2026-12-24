@@ -9,8 +9,11 @@
 //!   directory's entries durable. [`MemEnv::crash`] throws away everything
 //!   that wasn't, and releases every lock.
 //!
-//! Directories themselves are durable as soon as they're created. No fault
-//! injection yet; choosing which unsynced state survives is #29's job.
+//! Directories themselves are durable as soon as they're created. Choosing
+//! which unsynced state survives is #29's job.
+//!
+//! Two disk faults can be injected (#211): a sync that fails
+//! ([`MemEnv::fail_sync`]) and a full disk ([`MemEnv::set_full`]).
 //!
 //! The RNG is deterministic per seed only for single-threaded runs: with
 //! threads, the order of draws follows the scheduler.
@@ -36,6 +39,83 @@ use super::{Env, EnvFile, EnvLock, EnvThread, ThreadBody};
 struct Inode {
     data: Vec<u8>,
     durable: Vec<u8>,
+    // the byte ranges written since the last sync, failed or not: all that
+    // the next sync stores
+    dirty: Vec<(usize, usize)>,
+}
+
+impl Inode {
+    fn mark_dirty(&mut self, start: usize, end: usize) {
+        match self.dirty.last_mut() {
+            Some(last) if last.1 == start => last.1 = end,
+            _ if start < end => self.dirty.push((start, end)),
+            _ => {}
+        }
+    }
+
+    fn resize(&mut self, len: usize) {
+        let old = self.data.len();
+        self.data.resize(len, 0);
+        self.mark_dirty(old, len.max(old));
+    }
+
+    fn sync(&mut self) {
+        let len = self.data.len();
+        self.durable.resize(len, 0);
+        for (start, end) in std::mem::take(&mut self.dirty) {
+            let (start, end) = (start.min(len), end.min(len));
+            self.durable[start..end].copy_from_slice(&self.data[start..end]);
+        }
+    }
+
+    // The kernel marks the pages clean although they never reached the disk,
+    // so no later sync stores them.
+    fn fail_sync(&mut self, after: FailedSync) {
+        self.dirty.clear();
+        if let FailedSync::Reverts = after {
+            self.data = self.durable.clone();
+        }
+    }
+}
+
+/// What a file reads as after its sync failed, until the next power loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedSync {
+    /// The bytes that were lost are still readable (ext4, XFS).
+    StaysReadable,
+    /// The file goes back to what the disk holds (Btrfs).
+    Reverts,
+}
+
+#[derive(Default)]
+struct Faults {
+    // the sync that fails, counted down to 1; 0 is none
+    sync: Mutex<Option<(u64, FailedSync)>>,
+    full: std::sync::atomic::AtomicBool,
+}
+
+impl Faults {
+    // how the sync starting now fails, if it does
+    fn sync_fails(&self) -> Option<FailedSync> {
+        let mut plan = lock(&self.sync);
+        let (nth, after) = (*plan)?;
+        *plan = (nth > 1).then_some((nth - 1, after));
+        (nth == 1).then_some(after)
+    }
+
+    fn check_space(&self) -> io::Result<()> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "no space left on device (simulated)",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn sync_failed() -> io::Error {
+    io::Error::other("input/output error (simulated)")
 }
 
 type InodeRef = Arc<Mutex<Inode>>;
@@ -60,6 +140,7 @@ pub struct MemEnv {
     clock_nanos: AtomicU64,
     rng: AtomicU64,
     logger: Logger,
+    faults: Arc<Faults>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -125,6 +206,7 @@ impl MemEnv {
             clock_nanos: AtomicU64::new(0),
             rng: AtomicU64::new(seed),
             logger: Logger::stderr(),
+            faults: Arc::default(),
         };
         lock(&env.state)
             .dirs
@@ -136,6 +218,25 @@ impl MemEnv {
     pub fn advance(&self, by: Duration) {
         self.clock_nanos
             .fetch_add(by.as_nanos() as u64, Ordering::SeqCst);
+    }
+
+    /// Makes the `nth` sync from now (1 is the next), of a file or a
+    /// directory, fail once. The file's unsynced bytes are then lost for good,
+    /// even though a retry succeeds. A directory's entries stay unsynced, and
+    /// a later sync does store them.
+    pub fn fail_sync(&self, nth: u64, after: FailedSync) {
+        *lock(&self.faults.sync) = Some((nth, after));
+    }
+
+    /// Cancels a planned failure. True if it hadn't happened yet.
+    pub fn clear_fail_sync(&self) -> bool {
+        lock(&self.faults.sync).take().is_some()
+    }
+
+    /// While the disk is full every write to a file fails. Syncs, renames and
+    /// deletes still work.
+    pub fn set_full(&self, full: bool) {
+        self.faults.full.store(full, Ordering::SeqCst);
     }
 
     /// Simulated power loss: every file keeps only the bytes it last synced,
@@ -158,6 +259,7 @@ impl MemEnv {
                         Arc::new(Mutex::new(Inode {
                             data: bytes.clone(),
                             durable: bytes,
+                            dirty: Vec::new(),
                         }))
                     })
                     .clone();
@@ -184,6 +286,7 @@ impl MemEnv {
             let mut inode = lock(&inode);
             inode.data = bytes.to_vec();
             inode.durable = bytes.to_vec();
+            inode.dirty.clear();
         }
         state.dir(&parent, path)?.durable.insert(name, inode);
         Ok(())
@@ -219,12 +322,15 @@ impl MemEnv {
             Mode::Append | Mode::Truncate => state.lookup_or_create(path)?,
         };
         if let Mode::Truncate = mode {
-            lock(&inode).data.clear();
+            let mut inode = lock(&inode);
+            inode.data.clear();
+            inode.dirty.clear();
         }
         Ok(Box::new(MemFile {
             inode,
             pos: 0,
             mode,
+            faults: self.faults.clone(),
         }))
     }
 }
@@ -241,6 +347,7 @@ struct MemFile {
     inode: InodeRef,
     pos: u64,
     mode: Mode,
+    faults: Arc<Faults>,
 }
 
 impl Read for MemFile {
@@ -262,6 +369,7 @@ impl Write for MemFile {
         if let Mode::Read = self.mode {
             return Err(io::Error::other("file not opened for writing"));
         }
+        self.faults.check_space()?;
         let mut inode = lock(&self.inode);
         if let Mode::Append = self.mode {
             self.pos = inode.data.len() as u64;
@@ -269,9 +377,10 @@ impl Write for MemFile {
         let start = self.pos as usize;
         let end = start + buf.len();
         if inode.data.len() < end {
-            inode.data.resize(end, 0);
+            inode.resize(end);
         }
         inode.data[start..end].copy_from_slice(buf);
+        inode.mark_dirty(start, end);
         self.pos = end as u64;
         Ok(buf.len())
     }
@@ -303,7 +412,11 @@ impl Seek for MemFile {
 impl EnvFile for MemFile {
     fn sync_all(&self) -> io::Result<()> {
         let mut inode = lock(&self.inode);
-        inode.durable = inode.data.clone();
+        if let Some(after) = self.faults.sync_fails() {
+            inode.fail_sync(after);
+            return Err(sync_failed());
+        }
+        inode.sync();
         Ok(())
     }
 
@@ -311,7 +424,7 @@ impl EnvFile for MemFile {
         if let Mode::Read = self.mode {
             return Err(io::Error::other("file not opened for writing"));
         }
-        lock(&self.inode).data.resize(len as usize, 0);
+        lock(&self.inode).resize(len as usize);
         Ok(())
     }
 
@@ -414,6 +527,9 @@ impl Env for MemEnv {
         let (parent, _) = split(path)?;
         let mut state = self.live()?;
         let dir = state.dir(&parent, path)?;
+        if self.faults.sync_fails().is_some() {
+            return Err(sync_failed());
+        }
         dir.durable = dir.entries.clone();
         Ok(())
     }
@@ -1368,5 +1484,62 @@ mod tests {
         assert_eq!(r.read(&mut buf).unwrap(), 0);
         assert!(r.write(b"x").is_err());
         assert!(r.set_len(0).is_err());
+    }
+
+    #[test]
+    fn a_failed_sync_loses_its_bytes_even_if_a_retry_succeeds() {
+        for after in [FailedSync::StaysReadable, FailedSync::Reverts] {
+            let env = MemEnv::new(1);
+            let path = Path::new("f");
+            let mut f = env.open_append(path).unwrap();
+            f.write_all(b"one").unwrap();
+            f.sync_all().unwrap();
+            env.sync_dir(path).unwrap();
+
+            env.fail_sync(1, after);
+            f.write_all(b"two").unwrap();
+            assert!(f.sync_all().is_err());
+            let readable: &[u8] = match after {
+                FailedSync::StaysReadable => b"onetwo",
+                FailedSync::Reverts => b"one",
+            };
+            assert_eq!(env.read_all(path).unwrap(), readable);
+
+            f.sync_all().unwrap();
+            f.write_all(b"three").unwrap();
+            f.sync_all().unwrap();
+            env.crash();
+            let kept: &[u8] = match after {
+                FailedSync::StaysReadable => b"one\0\0\0three",
+                FailedSync::Reverts => b"onethree",
+            };
+            assert_eq!(env.read_all(path).unwrap(), kept);
+        }
+    }
+
+    #[test]
+    fn a_failed_directory_sync_can_be_retried() {
+        let env = MemEnv::new(1);
+        let path = Path::new("f");
+        env.open_append(path).unwrap();
+        env.fail_sync(1, FailedSync::StaysReadable);
+        assert!(env.sync_dir(path).is_err());
+        assert!(!env.clear_fail_sync());
+        env.sync_dir(path).unwrap();
+        env.crash();
+        assert!(env.exists(path));
+    }
+
+    #[test]
+    fn bytes_cut_and_grown_again_are_stored_as_zeros() {
+        let env = MemEnv::new(1);
+        let path = Path::new("f");
+        env.write_all(path, b"abcdef").unwrap();
+        let f = env.open_rw(path).unwrap();
+        f.set_len(2).unwrap();
+        f.set_len(4).unwrap();
+        f.sync_all().unwrap();
+        env.crash();
+        assert_eq!(env.read_all(path).unwrap(), b"ab\0\0");
     }
 }
