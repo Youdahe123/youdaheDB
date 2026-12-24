@@ -121,7 +121,10 @@
       if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
     drawTabs();
-    if (v === 'data' && S.ready && S.colls && !S.coll && S.colls.length) openColl(S.colls[0]);
+    if (v === 'data' && S.ready && !S.coll) {
+      if (S.colls && S.colls.length) openColl(S.colls[0]);
+      else loadColls();     // code may have made the first one since we looked
+    }
     if (v === 'status') refreshDisk();
     if (tut) tut.show(v === 'tutorial');
     chrome();
