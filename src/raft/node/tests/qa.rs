@@ -325,3 +325,167 @@ fn qa_an_election_that_cant_be_stored_never_happened() {
     assert_eq!(n.role(), &Role::Follower { leader: None });
     assert_eq!(n.term(), 0);
 }
+
+/// The rules, written a second time and as plainly as possible, for one node
+/// with an empty log. Restarts keep `term` and `vote` and nothing else.
+#[derive(Default)]
+struct Rules {
+    term: Term,
+    vote: Option<NodeId>,
+    leading: bool,
+    // who voted for us, while we are a candidate
+    votes: Option<BTreeSet<NodeId>>,
+    leader: Option<NodeId>,
+}
+
+impl Rules {
+    fn restart(&mut self) {
+        (self.leading, self.votes, self.leader) = (false, None, None);
+    }
+
+    /// The reply it owes, or None if this message must stop the node.
+    fn step(&mut self, m: &Message, n: u64) -> Option<Option<Body>> {
+        let known = m.to == 1 && (2..=n).contains(&m.from) && m.term != Term::MAX;
+        if !known {
+            return Some(None);
+        }
+        if m.term > self.term {
+            (self.term, self.vote) = (m.term, None);
+            self.restart();
+        }
+        let current = m.term == self.term;
+        match m.body {
+            Body::RequestVote { .. } => {
+                let granted = current && self.vote.is_none_or(|v| v == m.from);
+                if granted {
+                    self.vote = Some(m.from);
+                }
+                Some(Some(Body::VoteReply { granted }))
+            }
+            Body::Heartbeat => {
+                if current {
+                    if self.leading || self.leader.is_some_and(|l| l != m.from) {
+                        return None;
+                    }
+                    self.votes = None;
+                    self.leader = Some(m.from);
+                }
+                Some(Some(Body::HeartbeatReply))
+            }
+            Body::VoteReply { granted: true } if current => {
+                if let Some(v) = &mut self.votes {
+                    v.insert(m.from);
+                    if 2 * v.len() as u64 > n {
+                        (self.leading, self.votes) = (true, None);
+                    }
+                }
+                Some(None)
+            }
+            _ => Some(None),
+        }
+    }
+
+    fn role(&self) -> Role {
+        match &self.votes {
+            _ if self.leading => Role::Leader,
+            Some(votes) => Role::Candidate {
+                votes: votes.clone(),
+            },
+            None => Role::Follower {
+                leader: self.leader,
+            },
+        }
+    }
+}
+
+/// Stale, repeated and impossible messages from voters and strangers, in any
+/// order, with power losses in between: after each one the node is exactly
+/// where the rules say, and so is its disk.
+#[test]
+fn qa_any_messages_in_any_order_leave_the_node_where_the_rules_say() {
+    let (mut won, mut stopped, mut granted_after_restart) = (0, 0, 0);
+    for seed in 0..300 {
+        let n = 1 + seed % 5;
+        let m = mem(seed);
+        let mut r = seed;
+        let mut node = start(&m, 1, n);
+        let mut rules = Rules::default();
+        let mut restarted = false;
+        for i in 0..200 {
+            let ctx = format!("seed {seed}, {n} nodes, message {i}");
+            let mut draw = |below: u64| rng(&mut r) % below;
+            match draw(20) {
+                0 => {
+                    drop(node);
+                    m.crash();
+                    node = start(&m, 1, n);
+                    rules.restart();
+                    restarted = true;
+                }
+                1 | 2 if !rules.leading => {
+                    let o = time_out(&m, &mut node);
+                    rules.restart();
+                    rules.term += 1;
+                    rules.vote = Some(1);
+                    rules.leading = n == 1;
+                    rules.votes = (n > 1).then(|| BTreeSet::from([1]));
+                    assert_eq!(o.messages.len() as u64, n - 1, "{ctx}");
+                    restarted = false;
+                }
+                _ => {
+                    let term = match draw(12) {
+                        0 => Term::MAX,
+                        1 | 2 => rules.term.saturating_sub(1),
+                        3 => rules.term + 1,
+                        _ => rules.term,
+                    };
+                    let body = match draw(6) {
+                        0 | 1 => Body::VoteReply { granted: true },
+                        2 => Body::VoteReply { granted: false },
+                        3 => Body::Heartbeat,
+                        4 => Body::HeartbeatReply,
+                        _ => Body::RequestVote {
+                            last_index: 0,
+                            last_term: 0,
+                        },
+                    };
+                    // 0 and n + 1 are strangers, 1 is the node itself
+                    let to = 1 + (draw(10) == 0) as u64;
+                    let message = msg(draw(n + 2), to, term, body);
+                    let got = node.step(message.clone());
+                    let Some(want) = rules.step(&message, n) else {
+                        assert!(got.is_err(), "{ctx}: {message:?}");
+                        stopped += 1;
+                        drop(node);
+                        node = start(&m, 1, n);
+                        rules.restart();
+                        continue;
+                    };
+                    let mut got = got.unwrap_or_else(|e| panic!("{ctx}: {message:?}: {e}"));
+                    if rules.leading && want.is_none() && !got.messages.is_empty() {
+                        // just won: it says so at once
+                        assert_eq!(got.messages.len() as u64, n - 1, "{ctx}");
+                        assert!(got.messages.iter().all(|m| m.body == Body::Heartbeat));
+                        got.messages.clear();
+                        won += 1;
+                    }
+                    let want = want.map(|b| msg(1, message.from, rules.term, b));
+                    assert_eq!(got.messages, Vec::from_iter(want), "{ctx}: {message:?}");
+                    let yes = Body::VoteReply { granted: true };
+                    let voted = got.messages.iter().any(|m| m.body == yes);
+                    granted_after_restart += (voted && restarted) as u32;
+                }
+            }
+            assert_eq!(node.role(), &rules.role(), "{ctx}");
+            let disk = node.storage.hard_state();
+            assert_eq!(
+                (disk.term, disk.voted_for),
+                (rules.term, rules.vote),
+                "{ctx}"
+            );
+        }
+    }
+    assert!(won > 100, "{won}");
+    assert!(stopped > 100, "{stopped}");
+    assert!(granted_after_restart > 100, "{granted_after_restart}");
+}

@@ -60,6 +60,10 @@ impl Config {
         if self.election_min >= self.election_max {
             return bad("the raft election timeout needs a range: min must be below max");
         }
+        // the random part is drawn in nanoseconds, as a u64
+        if u64::try_from(self.election_max.as_nanos()).is_err() {
+            return bad("the raft election timeout is too long");
+        }
         // a follower should survive a lost heartbeat or two
         if self.heartbeat.is_zero() || self.heartbeat > self.election_min / 3 {
             return bad("the raft heartbeat must be above 0 and at most a third of election_min");

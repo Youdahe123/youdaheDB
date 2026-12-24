@@ -84,12 +84,14 @@ fn leader(m: &Arc<MemEnv>, n: u64) -> Node {
 
 #[test]
 fn a_config_that_cant_work_is_refused() {
-    let bad: [fn(&mut Config); 5] = [
+    let bad: [fn(&mut Config); 6] = [
         |c| c.voters = BTreeSet::from([2, 3]),
         |c| c.election_max = c.election_min,
         |c| c.heartbeat = Duration::ZERO,
         |c| c.heartbeat = c.election_min,
         |c| c.id = 2, // someone else's storage
+        // 2^64 ns wide: once cut to a u64 the range would be 0
+        |c| c.election_max = c.election_min + Duration::new(18446744073, 709551616),
     ];
     for (i, f) in bad.iter().enumerate() {
         let env: EnvRef = mem(1);
