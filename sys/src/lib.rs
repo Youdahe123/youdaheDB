@@ -5,6 +5,10 @@
 #![cfg(windows)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+mod private;
+
+pub use private::{create_private, is_private};
+
 #[link(name = "bcryptprimitives", kind = "raw-dylib")]
 extern "system" {
     // BOOL ProcessPrng(PBYTE pbData, SIZE_T cbData);

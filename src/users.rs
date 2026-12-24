@@ -104,8 +104,14 @@ impl UsersFile {
             return Err(invalid(
                 path,
                 None,
-                "readable by other users; run `chmod 600` on it (its verifiers let anyone \
-                 who also sniffs a login impersonate that user)",
+                if cfg!(windows) {
+                    "readable by other users; run `icacls FILE /inheritance:r /grant:r \
+                     %USERNAME%:F` on it (its verifiers let anyone who also sniffs a login \
+                     impersonate that user)"
+                } else {
+                    "readable by other users; run `chmod 600` on it (its verifiers let anyone \
+                     who also sniffs a login impersonate that user)"
+                },
             ));
         }
         let mut bytes = Vec::new();

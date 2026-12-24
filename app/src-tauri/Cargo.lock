@@ -4233,6 +4233,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "youdaheDB",
+ "youdahedb-sys",
 ]
 
 [[package]]

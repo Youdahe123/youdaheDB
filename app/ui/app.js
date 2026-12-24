@@ -9,7 +9,8 @@
   var invoke = tauri ? tauri.invoke : null;
   var YJ = window.YJ, YQ = window.YQ;
 
-  if (!/Mac/.test(navigator.platform || navigator.userAgent)) $('lights').hidden = true;
+  // elsewhere the system draws its own title bar above, name included
+  if (!YKeys.mac) { $('lights').hidden = true; document.querySelector('.title .name').hidden = true; }
 
   /* ── helpers ── */
   function h(tag, cls, text) {
@@ -167,7 +168,7 @@
     var name = projName();
     Array.prototype.forEach.call(document.querySelectorAll('.c-proj'), function (el) { el.textContent = name; });
     var detail = S.view === 'data' && S.coll ? S.coll : VIEWS[S.view].name;
-    $('t-crumb').textContent = '— ' + name + ' · ' + detail;
+    $('t-crumb').textContent = (YKeys.mac ? '— ' : '') + name + ' · ' + detail;
     $('s-coll').textContent = S.view === 'data' && S.coll ? S.coll + ' · page ' + (S.pageNo + 1) : '';
   }
 
@@ -1097,7 +1098,7 @@
       if (patch) body.append(h('div', 'msgline', 'A merge patch (RFC 7396): the fields you list are set, null removes one, the rest stay as they are.'));
       body.append(ed2.el);
       var r2 = h('div', 'btnrow');
-      var sv = btn(patch ? 'Apply patch' : 'Save', 'pri', save, '⌘S');
+      var sv = btn(patch ? 'Apply patch' : 'Save', 'pri', save, YKeys.fix('⌘S'));
       r2.append(sv, btn('Cancel', '', cancel, 'Esc'));
       body.append(r2, errEl);
       ed2.focus();
@@ -1136,7 +1137,7 @@
       body.append(ed3.el);
       body.append(h('div', 'meta', d.newColl ? 'Names are 1 to 64 of A-Z a-z 0-9 _ -. The collection exists once its first document is in.' : 'The id must be new in this collection. The generated one sorts after older ones.'));
       var r3 = h('div', 'btnrow');
-      var ins = btn('Insert', 'pri', insert, '⌘S');
+      var ins = btn('Insert', 'pri', insert, YKeys.fix('⌘S'));
       r3.append(ins, btn('Cancel', '', cancelNew, 'Esc'));
       body.append(r3, errEl);
       if (d.newColl) ic.focus(); else { ed3.focus(); ed3.ta.selectionStart = ed3.ta.selectionEnd = 4; }
@@ -1172,7 +1173,7 @@
   var history = [];
   try { history = JSON.parse(localStorage.getItem(HKEY) || '[]'); } catch (e) { history = []; }
   var qta = $('q-text'), qhl = $('q-hl');
-  qta.value = localStorage.getItem('youdahedb.query.text') || '# one query per line; ⌘↵ runs the line at the cursor\ncollections\n';
+  qta.value = localStorage.getItem('youdahedb.query.text') || YKeys.fix('# one query per line; ⌘↵ runs the line at the cursor\ncollections\n');
   function qpaint() {
     qhl.innerHTML = YQ.highlight(qta.value);
     var n = qta.value.split('\n').length, g = '';

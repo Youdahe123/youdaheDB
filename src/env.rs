@@ -126,11 +126,13 @@ pub trait Env: Send + Sync + 'static {
     /// where the OS has no secure source this is an error.
     fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()>;
     /// Creates a new file only its owner can read or write (mode 0600 on
-    /// unix). `AlreadyExists` if the path is taken: never opens an existing
+    /// unix, an access list naming only the current user on Windows).
+    /// `AlreadyExists` if the path is taken: never opens an existing
     /// file, so a racing writer or a planted link can't be reused.
     fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
     /// Whether nobody but the owner may read or write `path` (no group or
-    /// other permission bits on unix; always true where there are none).
+    /// other permission bits on unix; on Windows administrators and the
+    /// system may too, as root may on unix).
     fn is_private(&self, path: &Path) -> io::Result<bool>;
 }
 
@@ -355,28 +357,31 @@ impl Env for StdEnv {
     }
 
     fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).read(true).create_new(true);
-        #[cfg(unix)]
+        #[cfg(windows)]
+        return youdahedb_sys::create_private(path).map(boxed);
+        #[cfg(not(windows))]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            let mut opts = OpenOptions::new();
+            opts.write(true).read(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(path).map(boxed)
         }
-        opts.open(path).map(boxed)
     }
 
     fn is_private(&self, path: &Path) -> io::Result<bool> {
-        let meta = fs::metadata(path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            Ok(meta.permissions().mode() & 0o077 == 0)
+            Ok(fs::metadata(path)?.permissions().mode() & 0o077 == 0)
         }
-        #[cfg(not(unix))]
-        {
-            let _ = meta;
-            Ok(true)
-        }
+        #[cfg(windows)]
+        return youdahedb_sys::is_private(&File::open(path)?);
+        #[cfg(not(any(unix, windows)))]
+        fs::metadata(path).map(|_| true)
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {

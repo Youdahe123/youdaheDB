@@ -29,7 +29,8 @@ app/
   serialized and an older server's can't land after a newer one's. A clean
   stop rewrites the file with the login alone, without `port`.
 - **On quit** (or SIGTERM / SIGINT / SIGHUP to the app) it sends the server
-  SIGTERM, waits 5 s, then kills it. On Windows it terminates the process.
+  SIGTERM, waits 5 s, then kills it. On Windows it terminates the process,
+  which comes to the same thing: the server has no SIGTERM handler.
   Either way is safe: every acknowledged write is already fsynced in the WAL.
 - **If the server dies**, the window says so, with its exit status and last
   message, and offers a restart. A server left running by a crashed app is
@@ -37,9 +38,11 @@ app/
 - **Connect to another server** by address, saved as a project. Without
   TLS (#126, not built yet) anything other than loopback shows a warning.
 
-**Windows:** logins have a secure random source there now, but the `.msi` is
-still left out of releases until the rest of
-[#146](https://github.com/Youdahe123/youdaheDB/issues/146) is done.
+**Windows** ([#146](https://github.com/Youdahe123/youdaheDB/issues/146)): the
+window has the system's own title bar, shortcuts use Ctrl, and
+`credential.json`, `projects.json` and `users` get an access list with only
+the current user on it. The `.msi` isn't signed, so SmartScreen warns on the
+first run (**More info**, then **Run anyway**).
 
 App-data folder: `~/Library/Application Support/dev.youdahedb.desktop` on macOS,
 `%APPDATA%\dev.youdahedb.desktop` on Windows, `~/.local/share/dev.youdahedb.desktop`
@@ -218,16 +221,16 @@ built first: Tauri's build script checks that it exists.
 ```sh
 cd app/src-tauri
 cargo tauri build                    # this OS's installers
-cargo tauri build --bundles dmg      # or appimage
+cargo tauri build --bundles dmg      # or appimage, msi
 ```
 
 Output lands in `app/src-tauri/target/release/bundle/`. macOS builds use an
 ad-hoc signature: they are not notarized, so macOS may still require you to
 approve the app once in Privacy & Security. Releases are signed and notarized
-once the Apple secrets are set ([RELEASING.md](../docs/RELEASING.md)). Windows support is deferred to #146.
+once the Apple secrets are set ([RELEASING.md](../docs/RELEASING.md)).
 
-CI publishes `.dmg` installers for Apple silicon and Intel, and an `.AppImage`
-on every `v*` tag through the public GitHub Release.
+CI publishes `.dmg` installers for Apple silicon and Intel, an `.AppImage` and
+an `.msi` (installed and used once first, `.github/windows-smoke.ps1`) on every `v*` tag through the public GitHub Release.
 
 ## Icons
 

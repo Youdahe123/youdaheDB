@@ -337,6 +337,11 @@ fn main() {
             app.manage(sidecar);
             #[cfg(unix)]
             quit_on_signals(app.handle().clone())?;
+            // the native title bar matches the dark window on a light desktop
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                w.set_theme(Some(tauri::Theme::Dark))?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
