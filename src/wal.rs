@@ -1,7 +1,7 @@
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
-use crate::env::{EnvFile, EnvRef};
+use crate::env::{self, EnvFile, EnvRef};
 use crate::record::{self, Corruption, Damage, HEADER_LEN, WAL_MAGIC, WAL_MAGIC_V1};
 
 // single operation in the log, None value means the key was deleted
@@ -146,6 +146,23 @@ impl Wal {
         Ok(())
     }
 
+    /// Starts the log at `path`, which must not exist, to follow this one.
+    /// Its name appears only once its header is durable.
+    ///
+    /// If the new file can't be written, this log still works. If it can't be
+    /// put in place, the next open may or may not find it, and would take it
+    /// for the newest. So nothing more may go into this one.
+    pub fn next(&mut self, path: &str) -> io::Result<Wal> {
+        let header = record::header(WAL_MAGIC, record::new_salt(&*self.env));
+        env::write_tmp(&self.env, Path::new(path), &header)?;
+        let next =
+            env::install_tmp(&self.env, Path::new(path)).and_then(|()| Wal::open(&self.env, path));
+        if next.is_err() {
+            self.poisoned = true;
+        }
+        next
+    }
+
     pub fn is_poisoned(&self) -> bool {
         self.poisoned
     }
@@ -173,23 +190,37 @@ impl Wal {
     //   Refuse to open and leave the file untouched, so nothing is lost.
     #[cfg(test)]
     pub fn replay(path: &str) -> io::Result<Vec<WalEntry>> {
-        Self::replay_segment(&crate::env::std_env(), path, true)
+        let env = crate::env::std_env();
+        let (entries, good) = Self::read_segment(&env, path, true)?;
+        if env.exists(Path::new(path)) {
+            Self::replace_newest(&env, path, &good)?;
+        }
+        Ok(entries)
     }
 
-    /// Replays one log file. Only the newest segment can have been torn by a
-    /// crash: in an older one a torn tail or header means data written after
-    /// it, in later segments, sits behind damage, so it is an error.
-    pub fn replay_segment(env: &EnvRef, path: &str, newest: bool) -> io::Result<Vec<WalEntry>> {
-        let mut file = match env.open_rw(Path::new(path)) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+    /// Reads one log file and changes nothing. Returns its entries and its
+    /// good bytes: everything up to a torn tail.
+    ///
+    /// Only the newest segment can have been torn by a crash: in an older one
+    /// a torn tail means data written after it, in later segments, sits
+    /// behind damage, so it is an error.
+    pub fn read_segment(
+        env: &EnvRef,
+        path: &str,
+        newest: bool,
+    ) -> io::Result<(Vec<WalEntry>, Vec<u8>)> {
+        let file_path = Path::new(path);
+        // Read once, and only ever used from memory: after a failed fsync a
+        // second read could return different bytes (see `replace_newest`)
+        let mut bytes = Vec::new();
+        match env.open_read(file_path) {
+            Ok(mut file) => file.read_to_end(&mut bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
             Err(e) => return Err(e),
         };
-        let file_path = Path::new(path);
-        let len = file.len()?;
+        let len = bytes.len() as u64;
 
-        let mut header = vec![0u8; len.min(HEADER_LEN) as usize];
-        BufReader::new(&mut file).read_exact(&mut header)?;
+        let header = &bytes[..len.min(HEADER_LEN) as usize];
         let magic_len = header.len().min(8);
         // all zeros: some filesystems (XFS) grow the file before the header's
         // fsync lands, so power loss there leaves zeros instead of a prefix
@@ -202,34 +233,73 @@ impl Wal {
             // Crashed while writing the header itself. The header is fsynced
             // before any record goes in, so this file never held an acked
             // write, wherever it sits among the segments.
-            file.set_len(0)?;
-            file.sync_all()?;
-            return Ok(vec![]);
+            return Ok((vec![], vec![]));
         }
 
         // a full header that fails its crc is corruption, never a torn tail
         let (magic, salt) =
-            record::parse_header_any(file_path, &header, &[WAL_MAGIC, WAL_MAGIC_V1])?;
+            record::parse_header_any(file_path, header, &[WAL_MAGIC, WAL_MAGIC_V1])?;
         let unit: record::ReadUnit = if magic == WAL_MAGIC {
             record::read_batch
         } else {
             record::read_one
         };
-        let (records, torn_at) =
-            record::read_log_with(&**env, &mut file, file_path, salt, HEADER_LEN, len, unit)?;
-        if let (Some(pos), false) = (torn_at, newest) {
-            return Err(Corruption::error(file_path, pos, Damage::Truncated));
-        }
+        let (records, torn_at) = record::read_log_with(
+            &**env,
+            &mut io::Cursor::new(&bytes),
+            file_path,
+            salt,
+            HEADER_LEN,
+            len,
+            unit,
+        )?;
         if let Some(pos) = torn_at {
-            // cut it off, or new appends land behind the garbage and are
-            // unreachable on the next replay
-            file.set_len(pos)?;
-            file.sync_all()?;
+            if !newest {
+                return Err(Corruption::error(file_path, pos, Damage::Truncated));
+            }
+            bytes.truncate(pos as usize);
         }
-        Ok(records
+        let entries = records
             .into_iter()
             .map(|(key, value)| WalEntry { key, value })
-            .collect())
+            .collect();
+        Ok((entries, bytes))
+    }
+
+    /// Replaces the newest log with a freshly written copy of `good`, the
+    /// bytes [`Wal::read_segment`] returned for it (#211).
+    ///
+    /// The last process may have stopped on a failed fsync. The kernel can
+    /// then mark the lost bytes clean: they still read back, and another fsync
+    /// succeeds without storing them. Only writing them again does. It also
+    /// cuts off a torn tail, which new appends would otherwise land behind.
+    ///
+    /// The older logs don't need it: a log whose fsync failed is poisoned, and
+    /// a poisoned log is never rotated, so it is always the newest.
+    ///
+    /// The copy takes over the same name. Under the next one, a power loss
+    /// could still tear the original, which would no longer be the newest log
+    /// and so not allowed a torn tail.
+    pub fn replace_newest(env: &EnvRef, path: &str, good: &[u8]) -> io::Result<()> {
+        let fresh;
+        let bytes = if good.is_empty() {
+            fresh = record::header(WAL_MAGIC, record::new_salt(&**env));
+            &fresh[..]
+        } else {
+            good
+        };
+        let path = Path::new(path);
+        env::write_tmp(env, path, bytes).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "opening the database writes a copy of {}, which needs {} bytes free: {e}",
+                    path.display(),
+                    bytes.len()
+                ),
+            )
+        })?;
+        env::install_tmp(env, path)
     }
 
     /// Bytes this handle has appended to the log, headers included. Not the
@@ -786,8 +856,9 @@ mod tests {
         for bytes in [&[][..], &WAL_MAGIC[..3], &[0u8; HEADER_LEN as usize][..]] {
             std::fs::write(path, bytes).unwrap();
             assert_eq!(
-                Wal::replay_segment(&crate::env::std_env(), path, false)
+                Wal::read_segment(&crate::env::std_env(), path, false)
                     .unwrap()
+                    .0
                     .len(),
                 0
             );

@@ -153,6 +153,36 @@ pub fn spawn_os_thread(name: &str, body: ThreadBody) -> io::Result<Box<dyn EnvTh
 
 pub type EnvRef = Arc<dyn Env>;
 
+/// Where [`write_tmp`] puts the new contents of `path`.
+pub(crate) fn tmp_path(path: &Path) -> PathBuf {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    PathBuf::from(tmp)
+}
+
+/// First half of replacing a file whole: writes and syncs `bytes` next to
+/// `path`. `path` itself isn't touched, so after an error the caller can
+/// carry on with it, and try again later.
+pub(crate) fn write_tmp(env: &EnvRef, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = tmp_path(path);
+    let written = env.create_truncate(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    if written.is_err() {
+        let _ = env.remove_file(&tmp);
+    }
+    written
+}
+
+/// Second half: puts the file [`write_tmp`] wrote at `path`. A crash leaves
+/// the old file or the whole new one. After an error it could be either, so
+/// the caller must not build on `path` until it is reopened.
+pub(crate) fn install_tmp(env: &EnvRef, path: &Path) -> io::Result<()> {
+    env.rename(&tmp_path(path), path)?;
+    env.sync_dir(path)
+}
+
 /// The shared production environment.
 pub fn std_env() -> EnvRef {
     static ENV: OnceLock<EnvRef> = OnceLock::new();

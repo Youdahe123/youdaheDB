@@ -108,6 +108,8 @@ format = "text"
 ## Not configurable
 
 - **fsync:** every acknowledged write is fsynced. There is no setting to skip it, because that would silently give up durability.
+- **Failed fsync:** the write returns an error, and so does every write after it until the database is reopened. After that, the failed write is either there and durable, or gone. This can't help with a drive that reports a flush it didn't do, or one that loses data it already stored.
+- **Disk space to open:** opening writes a new copy of the newest log, usually about 1 MiB and at most about 18 MiB. On a full disk the open fails, changes nothing and says how much it needs.
 - **WAL segment size and group-commit caps:** fixed.
 - **Block size:** part of the on-disk format.
 - **Passwords:** the config only names the users file ([#117](https://github.com/Youdahe123/youdaheDB/issues/117)). It never holds secrets itself, so `--print-config` is always safe to share.

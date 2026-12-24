@@ -2,7 +2,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::env::{EnvLock, EnvRef};
+use crate::env::{tmp_path, EnvLock, EnvRef};
 use crate::log::log_warn;
 use crate::manifest::{self, Edit, Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::memtable::{Lookup, MemTable};
@@ -60,6 +60,14 @@ fn is_tmp_table(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.starts_with("sst-") && name.ends_with(TMP_SUFFIX))
+}
+
+// a copy of a log that never replaced it
+fn is_tmp_log(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "tmp") && {
+        let log = path.with_extension("");
+        segment_seq(&log).is_some() || log.file_name().is_some_and(|n| n == LEGACY_WAL)
+    }
 }
 
 /// Leveled compaction settings (#10).
@@ -425,11 +433,11 @@ impl LsmTree {
         // Startup reads and checks everything before it writes anything, so
         // an open that fails partway leaves the directory exactly as it was.
         let mut on_disk = Vec::new();
-        let mut tmp_tables = Vec::new();
+        let mut leftovers = Vec::new();
         let mut segments = Vec::new();
         for path in env.read_dir(&dir)? {
-            if is_tmp_table(&path) {
-                tmp_tables.push(path);
+            if is_tmp_table(&path) || is_tmp_log(&path) {
+                leftovers.push(path);
             } else if let Some(id) = sst_id(&path) {
                 on_disk.push(id);
             } else if let Some(seq) = segment_seq(&path) {
@@ -527,8 +535,11 @@ impl LsmTree {
         }
         logs.extend(live_segments.iter().map(|&seq| dir.join(segment_name(seq))));
         let mut memtable = MemTable::with_capacity(opts.memtable_size.max(1));
+        let mut newest_log = Vec::new();
         for (i, path) in logs.iter().enumerate() {
-            for entry in Wal::replay_segment(env, utf8(path)?, i + 1 == logs.len())? {
+            let (entries, good) = Wal::read_segment(env, utf8(path)?, i + 1 == logs.len())?;
+            newest_log = good;
+            for entry in entries {
                 match entry.value {
                     Some(value) => memtable.put(entry.key, value),
                     None => memtable.delete(&entry.key),
@@ -536,13 +547,11 @@ impl LsmTree {
             }
         }
         // Keep appending to the newest live segment while it has room (its
-        // torn tail, if any, was just cut off); a fresh one otherwise. A new
+        // torn tail, if any, is cut off below); a fresh one otherwise. A new
         // segment per open would pile up files on a database that restarts
         // often without flushing.
         let wal_seq = match live_segments.last() {
-            Some(&last) if env.open_read(&dir.join(segment_name(last)))?.len()? < SEGMENT_MAX => {
-                last
-            }
+            Some(&last) if (newest_log.len() as u64) < SEGMENT_MAX => last,
             Some(&last) => last + 1,
             None => segments.last().map_or(0, |last| last + 1).max(version.log),
         };
@@ -552,8 +561,13 @@ impl LsmTree {
         // take it away: a log's records, or the name of a log or table made
         // just before the kill. So make all of it durable before anything is
         // built on it. (The manifest's own edits are, by compact_log below.)
-        for path in &logs {
-            env.open_rw(path)?.sync_all()?;
+        // The newest log is written again, because its last fsync may have
+        // failed rather than never run, and then syncing it isn't enough.
+        if let Some((newest, older)) = logs.split_last() {
+            for path in older {
+                env.open_rw(path)?.sync_all()?;
+            }
+            Wal::replace_newest(env, utf8(newest)?, &newest_log)?;
         }
         env.sync_dir(&dir.join(MANIFEST_NAME))?;
 
@@ -567,6 +581,9 @@ impl LsmTree {
             }
             None => Manifest::create(env, &dir, version.clone())?,
         };
+        // before the edit below: the last one's fsync may have failed too, and
+        // an edit after one that then vanishes would make both unreadable
+        manifest.compact_log()?;
         if let Some(&newest) = adopted.last() {
             log_warn!(env, "manifest: adopting uncommitted tables {adopted:?}");
             manifest.append(&Edit {
@@ -577,10 +594,14 @@ impl LsmTree {
                 rsv: None,
             })?;
         }
-        manifest.compact_log()?;
 
         let mut removed = manifest::remove_tmp(env, &dir)?;
-        for path in &tmp_tables {
+        // the newest log's copy went to the same name, and has been renamed
+        let reused = logs.last().map(|path| tmp_path(path));
+        for path in leftovers
+            .iter()
+            .filter(|&path| Some(path) != reused.as_ref())
+        {
             env.remove_file(path)?;
             removed = true;
         }
@@ -640,10 +661,8 @@ impl LsmTree {
                 "the log failed an earlier write; reopen the database",
             ));
         }
-        let wal = Wal::open(
-            &self.env,
-            utf8(&self.dir.join(segment_name(self.wal_seq + 1)))?,
-        )?;
+        let path = self.dir.join(segment_name(self.wal_seq + 1));
+        let wal = self.wal.next(utf8(&path)?)?;
         self.retired_wal_bytes += self.wal.bytes_written();
         self.wal = wal;
         self.wal_seq += 1;
