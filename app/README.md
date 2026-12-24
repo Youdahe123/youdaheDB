@@ -223,7 +223,8 @@ cargo tauri build --bundles dmg      # or appimage
 
 Output lands in `app/src-tauri/target/release/bundle/`. macOS builds use an
 ad-hoc signature: they are not notarized, so macOS may still require you to
-approve the app once in Privacy & Security. Windows support is deferred to #146.
+approve the app once in Privacy & Security. Releases are signed and notarized
+once the Apple secrets are set ([RELEASING.md](../docs/RELEASING.md)). Windows support is deferred to #146.
 
 CI publishes `.dmg` installers for Apple silicon and Intel, and an `.AppImage`
 on every `v*` tag through the public GitHub Release.

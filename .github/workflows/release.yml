@@ -1,9 +1,9 @@
 # Release binaries (#124). On a v* tag: build the server, CLI and MCP server
-# for every platform, smoke-test each build, build the desktop app's
-# ad-hoc-signed Mac and Linux installers (#132: .dmg, .AppImage; Windows waits
-# for #146), then publish one GitHub Release with every archive, installer and
-# SHA256SUMS. A pull request that changes this file builds and smoke-tests
-# without publishing.
+# for every platform, smoke-test each build, build the desktop app's Mac and
+# Linux installers (#132: .dmg, notarized when the Apple secrets are set
+# (#213), and .AppImage; Windows waits for #146), then publish one GitHub
+# Release with every archive, installer and SHA256SUMS. A pull request that
+# changes this file builds and smoke-tests without publishing.
 name: Release
 
 on:
@@ -12,7 +12,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/check_registries*.py
       - .github/release-smoke.sh
+      - .github/mac-notarize.sh
   workflow_dispatch:
 
 permissions:
@@ -102,14 +104,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The desktop app (app/, #132): ad-hoc-signed Mac and Linux installers.
+  # The desktop app (app/, #132): Mac and Linux installers. The Mac ones are
+  # signed and notarized when the Apple secrets are set (docs/RELEASING.md).
   # Windows waits for the runtime and security fixes in #146.
   # app/scripts/sidecar.sh builds the server for the same target, and Tauri
   # bundles it as the sidecar.
   app:
     name: app (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90   # signed builds wait for Apple's notary twice
     strategy:
       fail-fast: false
       matrix:
@@ -126,9 +129,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # steps' `if` can't read secrets directly
-      SIGNED: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -144,6 +144,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev libxdo-dev libssl-dev patchelf file
+
+      # Sets SIGNED to yes or no; fails now, not after the build, when only
+      # some of the secrets are there
+      - name: Apple secrets
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          signed="$(.github/mac-notarize.sh secrets)"
+          echo "SIGNED=$signed" >> "$GITHUB_ENV"
 
       # the app, the server and the tag must all name one version
       - name: Version
@@ -204,20 +219,19 @@ jobs:
           cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} \
             --config '{"build":{"beforeBuildCommand":null}}' --config "$signing" -- --locked
 
-      # A tagged Mac release must pass Gatekeeper once Developer ID signing is
-      # configured: never publish an app macOS will call damaged.
-      - name: Verify Gatekeeper accepts the app
+      # Tauri staples the app's ticket, but only signs the .dmg around it.
+      # Then never publish an app or a .dmg macOS would block.
+      - name: Notarize the .dmg and check what people download
         if: runner.os == 'macOS' && env.SIGNED == 'yes'
-        working-directory: app/src-tauri
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          app="$(find "target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app' -print -quit)"
-          dmg="$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          info="$(codesign -dv "$app" 2>&1)"
-          [[ "$info" == *"TeamIdentifier=${{ secrets.APPLE_TEAM_ID }}"* ]]
-          spctl -a -vvv -t exec "$app"
-          xcrun stapler validate "$app"
-          [ -z "$dmg" ] || spctl -a -vvv -t open --context context:primary-signature "$dmg"
+          dmg="$(find "app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg" \
+            -maxdepth 1 -name '*.dmg' -print -quit)"
+          .github/mac-notarize.sh dmg "$dmg"
+          .github/mac-notarize.sh verify "$dmg" "${{ steps.version.outputs.version }}"
 
       - name: Warn when the Mac app is only ad-hoc signed
         if: runner.os == 'macOS' && env.SIGNED != 'yes'
@@ -271,6 +285,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Test the registry check
+        run: python3 .github/check_registries_test.py
       - name: Versions match
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
@@ -431,3 +447,29 @@ jobs:
         run: |
           npm --version
           npm publish "./sdk-dist/youdahedb-${TAG#v}.tgz" --provenance --access public
+
+  # The release is only done when people can install it (#214): npm once
+  # stayed on 0.1.5 after v0.1.6 and only the status page showed it. Runs
+  # even when a publish job failed, to say which registry is behind.
+  registries-serve:
+    name: npm and PyPI serve the release
+    needs: [sdk-registries, pypi, npm]
+    if: ${{ !cancelled() && needs.sdk-registries.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: sdk
+          path: sdk-dist
+      - name: Check
+        env:
+          TAG: ${{ github.ref_name }}
+          NPM: ${{ needs.sdk-registries.outputs.npm }}
+          NPM_RESULT: ${{ needs.npm.result }}
+          PYPI: ${{ needs.sdk-registries.outputs.pypi }}
+          PYPI_RESULT: ${{ needs.pypi.result }}
+        run: python3 .github/check_registries.py "${TAG#v}" sdk-dist

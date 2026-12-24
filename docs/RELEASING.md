@@ -6,6 +6,26 @@ GitHub Release. The tag must match the version in `Cargo.toml`,
 `app/src-tauri/tauri.conf.json`, `sdk/python/pyproject.toml` and
 `sdk/node/package.json`.
 
+## Signing the Mac app
+
+Without Apple secrets the app and the `youdahedb-server` inside it are ad-hoc
+signed, and macOS blocks the first open. With all six of these repository
+secrets, the workflow signs both with a Developer ID, notarizes, staples the
+ticket to the app and the `.dmg`, and fails if Gatekeeper rejects either. With
+only some of them it fails and names the missing ones.
+
+| secret | value |
+|---|---|
+| `APPLE_CERTIFICATE` | the "Developer ID Application" certificate and its private key, exported as a `.p12`, in base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | the password chosen for that export |
+| `APPLE_SIGNING_IDENTITY` | the certificate's name: `Developer ID Application: NAME (TEAMID)` |
+| `APPLE_ID` | the Apple Account email |
+| `APPLE_PASSWORD` | an app-specific password, not the account's own |
+| `APPLE_TEAM_ID` | the 10-character Team ID |
+
+To try them without releasing, run the workflow by hand (Actions > Release >
+Run workflow): it builds, signs and checks the app and publishes nothing.
+
 ## Publishing the SDKs
 
 After the GitHub Release is published, the `pypi` and `npm` jobs upload the
@@ -15,6 +35,12 @@ a registry.
 
 Each registry is opt-in. A registry that isn't set up is skipped with a
 `::notice::`, so it never makes a release fail. Do the setup once.
+
+The last job, `npm and PyPI serve the release`, then reads both registries the
+way `npm` and `pip` do. It fails if one that is switched on doesn't serve the
+new version within about 15 minutes, or serves files that differ from the
+GitHub release. The GitHub release is already out by then: fix the registry,
+then use "Re-run failed jobs" on the same run. Don't tag again.
 
 ### PyPI (Trusted Publishing, no token)
 
@@ -36,26 +62,22 @@ normal one.
 
 ### npm
 
-npm trusted publishing (OIDC) can only be configured on a package that already
-exists. Use a token for the first release, then switch to OIDC.
+Use trusted publishing (OIDC). Publishing with a token failed with `EOTP` for
+v0.1.6, and npm is removing direct publishing with tokens in January 2027.
 
-1. Create an account at https://www.npmjs.com/signup and turn on 2FA
-   (Account > Two-Factor Authentication).
-2. First release, with a token: go to Access Tokens > Generate New Token >
-   Granular Access Token. Give it Read and write permission on packages, the
-   shortest expiry you're comfortable with, and turn on "Bypass two-factor
-   authentication" so CI can publish. Store it without echoing it:
-   `gh secret set NPM_TOKEN --repo Youdahe123/youdaheDB` (paste the token when
-   it asks).
-3. After `youdahedb` is on npm, go to npmjs.com > youdahedb > Settings >
-   Trusted Publisher and choose GitHub Actions. Set the organization or user to
-   `Youdahe123`, the repository to `youdaheDB` and the workflow filename to
-   `release.yml`. Leave the environment empty. Then:
-   - `gh variable set NPM_TRUSTED_PUBLISHING --body true --repo Youdahe123/youdaheDB`
-   - `gh secret delete NPM_TOKEN --repo Youdahe123/youdaheDB`, and revoke the
-     token on npmjs.com
-   - Optionally, under the package's Settings > Publishing access, choose
-     "Require two-factor authentication and disallow tokens".
+1. On npmjs.com > youdahedb > Settings > Trusted publishing, add a GitHub
+   Actions publisher: organization or user `Youdahe123`, repository
+   `youdaheDB`, workflow filename `release.yml`, environment empty, and allow
+   `npm publish` (new publishers only get `npm stage publish` by default).
+2. Add a second one the same way for `npm-publish.yml`, the workflow that
+   publishes an existing release to npm by hand.
+3. `gh variable set NPM_TRUSTED_PUBLISHING --body true --repo Youdahe123/youdaheDB`
+4. `gh secret delete NPM_TOKEN --repo Youdahe123/youdaheDB`, and revoke the
+   token on npmjs.com.
+5. Publish within 2 days: npm expires a publisher that hasn't published once
+   by then, and you have to delete it and add it again.
+6. Optionally, under the package's Settings > Publishing access, choose
+   "Require two-factor authentication and disallow tokens".
 
 As long as `NPM_TOKEN` is set, the job uses the token. Without it, the job uses
 OIDC when `NPM_TRUSTED_PUBLISHING` is `true`. In both cases the package is
