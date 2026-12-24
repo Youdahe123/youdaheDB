@@ -8,7 +8,8 @@
 //!
 //! On disk, in one directory:
 //!
-//! - `state`: the term and vote (plus a snapshot base for #27), one
+//! - `state`: the term and vote (plus a snapshot base for #27, and the id
+//!   of the node it belongs to), one
 //!   checksummed record, replaced atomically: written to `state.tmp`,
 //!   fsynced, renamed over, then the directory synced.
 //! - `log-<seq>.seg`: log segments. A header (magic, salt, sequence
@@ -23,6 +24,11 @@
 //! frame stays crash-safe: the entries to keep are first written to a new
 //! segment, and only then is the old tail removed. A crash in between
 //! leaves both, and recovery lets the new one win.
+//!
+//! A process can die with a write still only in the OS's cache. The next
+//! process reads it back as if it were safe, and a power loss then takes it
+//! away. So [`RaftStorage::open`] makes everything it recovered durable
+//! before anyone can act on it.
 //!
 //! Callers must persist a higher term ([`RaftStorage::set_hard_state`])
 //! before appending entries from it: an entry's term may not exceed the
@@ -71,9 +77,11 @@ impl fmt::Debug for Entry {
 
 const STATE_MAGIC: [u8; 8] = *b"YDBRAFTS";
 const LOG_MAGIC: [u8; 8] = *b"YDBRAFTL";
-const STATE_VERSION: u32 = 1;
-// magic, version, term, vote flag, vote, snapshot index, snapshot term, crc
-const STATE_LEN: usize = 8 + 4 + 8 + 1 + 8 + 8 + 8 + 4;
+// 2 added the node id
+const STATE_VERSION: u32 = 2;
+// magic, version, term, vote flag, vote, snapshot index, snapshot term,
+// node id, crc
+const STATE_LEN: usize = 8 + 4 + 8 + 1 + 8 + 8 + 8 + 8 + 4;
 // record header (magic, salt, crc), then seq, first index and their crc
 const SEG_HEADER: u64 = record::HEADER_LEN + 8 + 8 + 4;
 const FRAME_HEAD: usize = 12;
@@ -111,6 +119,7 @@ struct Meta {
 pub struct RaftStorage {
     env: EnvRef,
     dir: PathBuf,
+    id: NodeId,
     hard: HardState,
     // the snapshot the log starts after (#27); (0, 0) until then
     base: (Index, Term),
@@ -129,6 +138,7 @@ impl fmt::Debug for RaftStorage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RaftStorage")
             .field("dir", &self.dir)
+            .field("id", &self.id)
             .field("hard", &self.hard)
             .field("first_index", &self.first_index())
             .field("last_index", &self.last_index())
@@ -143,7 +153,11 @@ impl RaftStorage {
     /// recovers: a torn last frame is dropped, overridden segment tails are
     /// removed. Anything else that doesn't read back cleanly is an error,
     /// never a reset: a node that starts over at term 0 could vote twice.
-    pub fn open(env: &EnvRef, dir: &Path) -> io::Result<RaftStorage> {
+    ///
+    /// The directory belongs to node `id` from its first open on. Opening it
+    /// as another node is refused (InvalidInput, nothing written): the votes
+    /// in it are not that node's.
+    pub fn open(env: &EnvRef, dir: &Path, id: NodeId) -> io::Result<RaftStorage> {
         env.create_dir_all(dir)?;
         env.sync_dir(dir)?;
         let lock = env.lock_file(&dir.join("LOCK")).map_err(|e| {
@@ -157,7 +171,6 @@ impl RaftStorage {
             }
         })?;
         let state = dir.join("state");
-        let tmp = dir.join("state.tmp");
         let mut seg_files = BTreeMap::new();
         for p in env.read_dir(dir)? {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -175,6 +188,7 @@ impl RaftStorage {
         let mut s = RaftStorage {
             env: env.clone(),
             dir: dir.to_path_buf(),
+            id,
             hard: HardState::default(),
             base: (0, 0),
             segs: BTreeMap::new(),
@@ -185,9 +199,20 @@ impl RaftStorage {
             segment_bytes: SEGMENT_BYTES,
         };
         if env.exists(&state) {
-            let (hard, base) = read_state(env, &state)?;
+            let (owner, hard, base) = read_state(env, &state)?;
+            if owner != id {
+                return Err(invalid(format!(
+                    "raft directory {} belongs to node {owner}, not node {id}",
+                    dir.display()
+                )));
+            }
             s.hard = hard;
             s.base = base;
+            // the process that wrote this may have died before its rename
+            // was durable. Granting that vote again writes nothing, so it
+            // has to be made durable here. This also clears a leftover
+            // state.tmp, and syncs the segments' directory entries.
+            s.write_state(hard, base)?;
         } else if seg_files.is_empty() {
             // a brand-new node: the state goes down before anything else, so
             // from here on a missing state file always means damage
@@ -202,14 +227,14 @@ impl RaftStorage {
                     .to_string(),
             ));
         }
-        if env.exists(&tmp) {
-            // a state write that never got renamed: it was never acknowledged
-            env.remove_file(&tmp)?;
-            env.sync_dir(&tmp)?;
-        }
         let last_seq = seg_files.keys().next_back().copied();
         for (seq, path) in seg_files {
             s.load_segment(seq, path, Some(seq) == last_seq)?;
+        }
+        // the same for the log: a frame, or a cut, that was never fsynced.
+        // Every segment, since a cut can be in any of them.
+        for seg in s.segs.values() {
+            env.open_rw(&seg.path)?.sync_all()?;
         }
         if let Some(seg) = s.segs.values().next_back() {
             s.active = Some(env.open_append(&seg.path)?);
@@ -577,7 +602,7 @@ impl RaftStorage {
         let tmp = self.dir.join("state.tmp");
         {
             let mut f = self.env.create_truncate(&tmp)?;
-            f.write_all(&encode_state(hs, base))?;
+            f.write_all(&encode_state(self.id, hs, base))?;
             f.sync_all()?;
         }
         self.env.rename(&tmp, &path)?;
@@ -789,7 +814,7 @@ fn invalid(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
-fn encode_state(hs: HardState, base: (Index, Term)) -> [u8; STATE_LEN] {
+fn encode_state(id: NodeId, hs: HardState, base: (Index, Term)) -> [u8; STATE_LEN] {
     let mut b = Vec::with_capacity(STATE_LEN);
     b.extend(STATE_MAGIC);
     b.extend(STATE_VERSION.to_le_bytes());
@@ -798,12 +823,13 @@ fn encode_state(hs: HardState, base: (Index, Term)) -> [u8; STATE_LEN] {
     b.extend(hs.voted_for.unwrap_or(0).to_le_bytes());
     b.extend(base.0.to_le_bytes());
     b.extend(base.1.to_le_bytes());
+    b.extend(id.to_le_bytes());
     let crc = crc32(&b);
     b.extend(crc.to_le_bytes());
     b.try_into().expect("STATE_LEN")
 }
 
-fn read_state(env: &EnvRef, path: &Path) -> io::Result<(HardState, (Index, Term))> {
+fn read_state(env: &EnvRef, path: &Path) -> io::Result<(NodeId, HardState, (Index, Term))> {
     let mut b = Vec::new();
     env.open_read(path)?
         .take(STATE_LEN as u64 + 1)
@@ -828,6 +854,7 @@ fn read_state(env: &EnvRef, path: &Path) -> io::Result<(HardState, (Index, Term)
         return Err(Corruption::error(path, 29, Damage::UnknownFormat));
     }
     Ok((
+        u64_at(&b, 45),
         HardState {
             term: u64_at(&b, 12),
             voted_for: voted,
