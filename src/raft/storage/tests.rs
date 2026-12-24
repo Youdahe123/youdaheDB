@@ -843,3 +843,5 @@ fn a_crash_while_finishing_a_truncation_keeps_the_entries_it_copied() {
     }
     assert!(finished);
 }
+
+mod kills;

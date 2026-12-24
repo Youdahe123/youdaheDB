@@ -23,6 +23,9 @@ pub(crate) struct Dying {
     pub(crate) ticks: AtomicU64,
     /// How long every fsync takes on the virtual clock: a slow disk.
     pub(crate) sync_nanos: AtomicU64,
+    /// Only the process dies: what it wrote but never synced stays readable,
+    /// until the next power loss.
+    pub(crate) kill_only: AtomicBool,
 }
 
 fn dead_err() -> io::Error {
@@ -37,6 +40,7 @@ impl Dying {
             dead: AtomicBool::new(false),
             ticks: AtomicU64::new(0),
             sync_nanos: AtomicU64::new(0),
+            kill_only: AtomicBool::new(false),
         })
     }
     fn check(&self) -> io::Result<()> {
@@ -51,7 +55,9 @@ impl Dying {
         let mut b = lock(&self.budget);
         if *b == 0 {
             self.dead.store(true, Ordering::SeqCst);
-            self.mem.crash();
+            if !self.kill_only.load(Ordering::SeqCst) {
+                self.mem.crash();
+            }
             return Err(dead_err());
         }
         *b -= 1;
