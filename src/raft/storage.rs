@@ -30,6 +30,12 @@
 //! away. So [`RaftStorage::open`] makes everything it recovered durable
 //! before anyone can act on it.
 //!
+//! For the newest segment that takes more than a sync. If its last fsync
+//! failed, the kernel may have marked the lost bytes clean: they still read
+//! back, and another fsync succeeds without storing them (#211). So recovery
+//! writes that segment again and swaps the copy in. The older ones don't need
+//! it: a failed fsync poisons the storage, which then starts no new segment.
+//!
 //! Callers must persist a higher term ([`RaftStorage::set_hard_state`])
 //! before appending entries from it: an entry's term may not exceed the
 //! stored term.
@@ -39,7 +45,7 @@ use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use crate::env::{EnvFile, EnvLock, EnvRef};
+use crate::env::{self, EnvFile, EnvLock, EnvRef};
 use crate::record::{self, crc32, Corruption, Damage};
 
 pub type NodeId = u64;
@@ -653,7 +659,6 @@ impl RaftStorage {
             ));
         }
         // read and check its frames before changing anything on disk
-        let mut torn_at = None;
         let mut frames = Vec::new();
         let mut off = SEG_HEADER as usize;
         while off < bytes.len() {
@@ -669,7 +674,6 @@ impl RaftStorage {
                         return Err(Corruption::error(&path, off as u64, damage));
                     }
                     // a torn last frame: never acknowledged
-                    torn_at = Some(off as u64);
                     break;
                 }
             }
@@ -709,19 +713,27 @@ impl RaftStorage {
                 ));
             }
         }
-        if let Some(at) = torn_at {
-            let f = self.env.open_rw(&path)?;
-            f.set_len(at)?;
-            f.sync_all()?;
+        if overrides && frames.is_empty() {
+            // a truncation that crashed before its copy was durable:
+            // it never happened, and the older log stands
+            self.env.remove_file(&path)?;
+            self.env.sync_dir(&path)?;
+            return Ok(());
+        }
+        if newest {
+            // from the bytes that were just checked, without a torn tail
+            env::write_tmp(&self.env, &path, &bytes[..off]).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "opening raft storage writes a copy of {}, which needs {off} bytes free: {e}",
+                        path.display()
+                    ),
+                )
+            })?;
+            env::install_tmp(&self.env, &path)?;
         }
         if overrides {
-            if frames.is_empty() {
-                // a truncation that crashed before its copy was durable:
-                // it never happened, and the older log stands
-                self.env.remove_file(&path)?;
-                self.env.sync_dir(&path)?;
-                return Ok(());
-            }
             // this segment overrides the older ones from `first` on:
             // finish the truncation that wrote it. That removes the only
             // other copy of its entries, so it has to be durable first.

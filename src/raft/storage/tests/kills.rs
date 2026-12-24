@@ -1,7 +1,12 @@
 //! A process kill leaves unsynced writes readable; a later power loss takes
 //! them away. Here the first happens at every write of a workload and the
 //! second at every write of the recovery that follows.
+//!
+//! A sync that fails does the same more quietly (#211): the bytes stay
+//! readable, and syncing them again succeeds without storing them. So the
+//! sweep also fails every sync of the workload in turn instead of killing it.
 use super::*;
+use crate::env::mem::FailedSync;
 use std::sync::atomic::Ordering;
 
 fn dying(m: &Arc<MemEnv>, budget: u64, kill_only: bool) -> (Arc<Dying>, EnvRef) {
@@ -11,9 +16,23 @@ fn dying(m: &Arc<MemEnv>, budget: u64, kill_only: bool) -> (Arc<Dying>, EnvRef) 
     (d, env)
 }
 
-/// Runs `ops` in a process killed at its `budget`-th write. Returns what was
-/// acknowledged, and what the operation in flight would have made of it.
-fn killed(m: &Arc<MemEnv>, ops: &[Op], budget: u64) -> (Model, Option<(Op, Model)>) {
+/// What ends the first process, at the nth write or sync.
+#[derive(Clone, Copy, Debug)]
+enum First {
+    Killed,
+    SyncFails(FailedSync),
+}
+
+/// Runs `ops` in a process that ends at its `nth` write or sync. Returns what
+/// was acknowledged, and what the operation in flight would have made of it.
+fn cut_short(m: &Arc<MemEnv>, ops: &[Op], how: First, nth: u64) -> (Model, Option<(Op, Model)>) {
+    let budget = match how {
+        First::Killed => nth,
+        First::SyncFails(after) => {
+            m.fail_sync(nth + 1, after);
+            u64::MAX
+        }
+    };
     let (_, env) = dying(m, budget, true);
     let mut acked = Model::default();
     let Ok(mut s) = RaftStorage::open(&env, dir(), ID) else {
@@ -32,14 +51,16 @@ fn killed(m: &Arc<MemEnv>, ops: &[Op], budget: u64) -> (Model, Option<(Op, Model
 
 /// The recovery after the kill is itself cut short at each of its writes, by
 /// a power loss or (`kill_only`) by a second kill with the power loss later.
-fn sweep(kill_only: bool) -> Vec<String> {
+fn sweep(how: First, kill_only: bool) -> Vec<String> {
     let mut lost = Vec::new();
     for seed in [21, 22] {
         let ops = workload(seed);
         for first in 0..=ticks_for(seed, &ops) {
+            let mut finished = false;
             for second in 0.. {
                 let m = mem(seed);
-                let (acked, flight) = killed(&m, &ops, first);
+                let (acked, flight) = cut_short(&m, &ops, how, first);
+                finished = m.clear_fail_sync();
                 let (_, env) = dying(&m, second, kill_only);
                 let recovered = RaftStorage::open(&env, dir(), ID).map(|s| read_model(&s));
                 if recovered.is_err() && kill_only {
@@ -47,7 +68,7 @@ fn sweep(kill_only: bool) -> Vec<String> {
                     drop(open(&m));
                 }
                 m.crash();
-                let ctx = format!("seed {seed}, killed at {first}, recovery cut at {second}");
+                let ctx = format!("seed {seed}, {how:?} at {first}, recovery cut at {second}");
                 let got = match RaftStorage::open(&eref(&m), dir(), ID) {
                     Ok(s) => read_model(&s),
                     Err(e) => {
@@ -71,6 +92,9 @@ fn sweep(kill_only: bool) -> Vec<String> {
                     break; // past the last write of the recovery
                 }
             }
+            if finished {
+                break; // past the last sync of the workload
+            }
         }
     }
     lost
@@ -82,12 +106,20 @@ fn none_lost(lost: Vec<String>) {
 
 #[test]
 fn qa_a_kill_then_a_power_loss_at_any_write_of_the_recovery_loses_nothing_acknowledged() {
-    none_lost(sweep(false));
+    none_lost(sweep(First::Killed, false));
 }
 
 #[test]
 fn qa_two_kills_then_a_power_loss_lose_nothing_acknowledged() {
-    none_lost(sweep(true));
+    none_lost(sweep(First::Killed, true));
+}
+
+#[test]
+fn a_failed_sync_then_a_power_loss_loses_nothing_acknowledged() {
+    for after in [FailedSync::StaysReadable, FailedSync::Reverts] {
+        none_lost(sweep(First::SyncFails(after), false));
+        none_lost(sweep(First::SyncFails(after), true));
+    }
 }
 
 /// The smallest case the sweep above finds. `truncate_from(3)` copies entries
