@@ -21,6 +21,8 @@ pub(crate) struct Dying {
     pub(crate) budget: Mutex<u64>,
     pub(crate) dead: AtomicBool,
     pub(crate) ticks: AtomicU64,
+    /// How long every fsync takes on the virtual clock: a slow disk.
+    pub(crate) sync_nanos: AtomicU64,
 }
 
 fn dead_err() -> io::Error {
@@ -34,6 +36,7 @@ impl Dying {
             budget: Mutex::new(budget),
             dead: AtomicBool::new(false),
             ticks: AtomicU64::new(0),
+            sync_nanos: AtomicU64::new(0),
         })
     }
     fn check(&self) -> io::Result<()> {
@@ -54,6 +57,10 @@ impl Dying {
         *b -= 1;
         self.ticks.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+    fn sync_delay(&self) {
+        let d = self.sync_nanos.load(Ordering::SeqCst);
+        self.mem.advance(Duration::from_nanos(d));
     }
     fn wrap(self: &Arc<Self>, f: Box<dyn EnvFile>) -> Box<dyn EnvFile> {
         Box::new(DyingFile {
@@ -93,6 +100,7 @@ impl Seek for DyingFile {
 impl EnvFile for DyingFile {
     fn sync_all(&self) -> io::Result<()> {
         self.env.tick()?;
+        self.env.sync_delay();
         self.inner.sync_all()
     }
     fn set_len(&self, len: u64) -> io::Result<()> {
@@ -146,6 +154,7 @@ impl Env for DyingEnv {
     }
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.0.tick()?;
+        self.0.sync_delay();
         self.0.mem.sync_dir(path)
     }
     fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>> {

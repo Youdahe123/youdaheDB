@@ -242,6 +242,11 @@ impl RaftStorage {
         Ok(s)
     }
 
+    /// The node this directory belongs to.
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
     pub fn hard_state(&self) -> HardState {
         self.hard
     }
