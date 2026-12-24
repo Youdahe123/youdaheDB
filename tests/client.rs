@@ -600,7 +600,11 @@ fn an_idle_connection_past_max_idle_is_replaced() {
 #[test]
 fn many_threads_share_a_small_pool_with_logins() {
     let srv = start(true);
-    let pool = Pool::new(srv.addr(), fast().login("alice", PASSWORD), 4).unwrap();
+    // 3200 synced writes share 4 connections: a slow disk takes a while
+    let opts = fast()
+        .login("alice", PASSWORD)
+        .checkout_timeout(Duration::from_secs(60));
+    let pool = Pool::new(srv.addr(), opts, 4).unwrap();
     let threads: Vec<_> = (0..16)
         .map(|t| {
             let pool = pool.clone();

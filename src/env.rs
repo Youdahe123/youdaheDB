@@ -280,7 +280,7 @@ impl EnvStream for StdStream {
         self.0.set_write_timeout(timeout)
     }
     fn shutdown(&self) -> io::Result<()> {
-        match self.0.shutdown(Shutdown::Both) {
+        let r = match self.0.shutdown(Shutdown::Both) {
             // macOS refuses Both once the reading side is shut (after
             // shutdown_read), but still shuts the writing side alone, which
             // is what wakes a blocked write; or the peer has already gone
@@ -291,13 +291,21 @@ impl EnvStream for StdStream {
                 }
             }
             r => r,
-        }
+        };
+        #[cfg(windows)]
+        youdahedb_sys::wake_blocked(&self.0);
+        r
     }
     fn shutdown_read(&self) -> io::Result<()> {
-        match self.0.shutdown(Shutdown::Read) {
+        let r = match self.0.shutdown(Shutdown::Read) {
             Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
             r => r,
-        }
+        };
+        // Windows leaves a read that is already waiting asleep. This also
+        // cuts off an answer stuck behind a client that isn't reading.
+        #[cfg(windows)]
+        youdahedb_sys::wake_blocked(&self.0);
+        r
     }
     fn try_clone(&self) -> io::Result<Box<dyn EnvStream>> {
         Ok(Box::new(StdStream(self.0.try_clone()?)))

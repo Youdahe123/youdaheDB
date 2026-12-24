@@ -7,8 +7,10 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+mod net;
 mod private;
 
+pub use net::wake_blocked;
 pub use private::{create_private, is_private};
 
 #[link(name = "bcryptprimitives", kind = "raw-dylib")]

@@ -32,6 +32,7 @@ The file uses a strict subset of TOML:
 - `[section]` headers and `key = value` lines
 - `#` comments
 - double-quoted strings, with the escapes `\"` `\\` `\n` `\t`
+  (so a Windows path is `"C:\\data"` or `"C:/data"`)
 - decimal integers, which may have `_` between digits
 - `true` and `false`
 

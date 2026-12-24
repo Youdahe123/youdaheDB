@@ -8,3 +8,5 @@ supabase/** linguist-documentation
 *.sh text eol=lf
 *.yml text eol=lf
 Cargo.toml text eol=lf
+# a test compares its example with the real defaults, byte for byte
+docs/config.md text eol=lf
