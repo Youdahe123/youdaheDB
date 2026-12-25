@@ -265,7 +265,7 @@ function demoCount(tag, name) {
   let seed = 0;
   for (const c of tag + name) seed = (seed * 31 + c.charCodeAt(0)) | 0;
   const r = rng(seed)();
-  const base = /\.(dmg|AppImage)$/.test(name) ? 60 : /\.(tar\.gz|zip)$/.test(name) ? 14 : /\.(whl|tgz)$/.test(name) ? 6 : 3;
+  const base = /\.(dmg|AppImage|msi)$/.test(name) ? 60 : /\.(tar\.gz|zip)$/.test(name) ? 14 : /\.(whl|tgz)$/.test(name) ? 6 : 3;
   const age = { "v0.1.2": 2.2, "v0.1.3": 1.4, "v0.1.4": 0.6 }[tag] ?? 1;
   return Math.round(base * age * (0.5 + r));
 }

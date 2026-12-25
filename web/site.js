@@ -33,7 +33,7 @@ function palette() {
   var PAGES = [
     { label:'Overview',     hint:'home.html',    href:'home.html' },
     { label:'Get started',  hint:'start.html',   href:'start.html' },
-    { label:'Download',     hint:'Mac · Linux',  href:'download.html' },
+    { label:'Download',     hint:'Mac · Windows · Linux',  href:'download.html' },
     { label:'Docs',         hint:'docs.html',    href:'docs.html' },
     { label:'SDKs',         hint:'Python · TypeScript', href:'sdk.html' },
     { label:'Status',       hint:'status.html',  href:'status.html' },
@@ -253,7 +253,7 @@ function announce() {
     '<div class="in">' +
       '<i class="ann-dot" aria-hidden="true"></i>' +
       '<div class="ann-rot"><div class="ann-msg on"><span class="tag">New</span>' +
-        '<span><b>youdaheDB is open</b><span class="ann-sub">, download for Mac &amp; Linux.</span></span></div></div>' +
+        '<span><b>youdaheDB is open</b><span class="ann-sub">, download for Mac, Windows &amp; Linux.</span></span></div></div>' +
       '<a class="ann-cta" href="download.html">Download &rarr;</a>' +
       '<div class="ann-x" role="button" tabindex="0" aria-label="Dismiss">&times;</div>' +
     '</div>';

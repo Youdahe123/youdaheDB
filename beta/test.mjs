@@ -377,7 +377,7 @@ test("overview numbers on a seeded cohort", async () => {
     [["waitlist", 6], ["invited", 4], ["signedIn", 2], ["surveyed", 1], ["downloaded", 1], ["public", 4]],
   );
   assert.equal(o.funnel[5].rate, null);
-  assert.deepEqual(o.downloads.byPlatform, { "mac-arm": 2, "mac-intel": 1, linux: 1 });
+  assert.deepEqual(o.downloads.byPlatform, { "mac-arm": 2, "mac-intel": 1, linux: 1, windows: 0 });
   assert.deepEqual(o.downloads.byCountry, [{ code: "US", n: 2 }, { code: "DE", n: 1 }]);
   assert.equal(o.downloads.unknownCountry, 1);
   assert.deepEqual(o.kpi.publicDownloads, { value: 4, last: 3, prev: 1 });
@@ -709,7 +709,7 @@ test("releases: the empty table falls back to the 0.1.4 build", async () => {
   assert.deepEqual(await info.json(), {
     version: "0.1.4",
     size: 4455859,
-    sizes: { "mac-arm": 4455859, "mac-intel": 4767304, linux: 83085816 },
+    sizes: { "mac-arm": 4455859, "mac-intel": 4767304, linux: 83085816, windows: null },
   });
   const dl = await call("installer");
   assert.equal(dl.status, 200);
@@ -747,7 +747,7 @@ test("releases: publish, installer switch, rollback and no re-upload", async () 
   assert.deepEqual(await (await call("release")).json(), {
     version: "0.1.3",
     size: 4005183,
-    sizes: { "mac-arm": 4005183, "mac-intel": 4310297, linux: 82643448 },
+    sizes: { "mac-arm": 4005183, "mac-intel": 4310297, linux: 82643448, windows: null },
   });
   const dl = await call("installer");
   assert.match(dl.headers.get("content-disposition"), /filename="youdaheDB-0\.1\.3-arm64\.dmg"/);
@@ -859,12 +859,28 @@ test("download: each platform redirects to its asset of the current version", as
 
 test("download: unknown platforms and other methods are refused", async () => {
   const { get, sql } = await dlRig();
-  for (const p of ["windows", "", "mac-arm/x", "MAC-ARM", "__proto__", "toString"])
+  for (const p of ["win", "", "mac-arm/x", "MAC-ARM", "__proto__", "toString"])
     assert.equal((await get(p)).status, 404, p);
   assert.equal((await get("mac-arm", { method: "POST" })).status, 405);
   const head = await get("mac-arm", { method: "HEAD" });
   assert.equal(head.status, 302);
   assert.equal(downloads(sql).length, 0);
+});
+
+test("download: Windows gets the .msi, and a 404 for a release without one", async () => {
+  const { get, publish, sql, rel, call } = await dlRig();
+  assert.equal((await get("windows")).status, 404);
+  assert.equal(downloads(sql).length, 0);
+  const list = await rel.github.list();
+  const name = "youdahedb-app-0.1.3-x86_64-pc-windows-msvc.msi";
+  rel.github.list = async () =>
+    list.map((r) => (r.tag_name === "v0.1.3" ? { ...r, assets: [...r.assets, { name, size: 4400000 }] } : r));
+  assert.equal((await publish({ tag: "v0.1.3" })).status, 200);
+  assert.equal((await (await call("release")).json()).sizes.windows, 4400000);
+  const r = await get("windows");
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("location"), GH + "v0.1.3/" + name);
+  assert.deepEqual(downloads(sql).map((e) => e.detail), ["windows 0.1.3 DE"]);
 });
 
 test("download: the event is anonymous: platform, version, country only", async () => {
@@ -1270,7 +1286,7 @@ test("downloads: windows, deltas, grouping and the daily series", async () => {
   assert.equal(d.window.total, 27);
   const sum = (a) => a.reduce((x, y) => x + y, 0);
   assert.equal(sum(Object.values(d.series.byPlatform).flat()), 27);
-  assert.deepEqual(d.byPlatform.map((p) => [p.platform, p.count]), [["mac-arm", 25], ["mac-intel", 1], ["linux", 1]]);
+  assert.deepEqual(d.byPlatform.map((p) => [p.platform, p.count]), [["mac-arm", 25], ["mac-intel", 1], ["linux", 1], ["windows", 0]]);
   assert.deepEqual(d.byVersion.map((v) => [v.version, v.count]), [["0.1.4", 25], ["0.1.3", 2]]);
   assert.equal(d.byCountry.length, 12);
   assert.deepEqual(d.byCountry[0], { code: "US", name: "United States", count: 3, share: 3 / 27 });
@@ -1310,8 +1326,8 @@ test("downloads: needs an admin session", async () => {
 
 test("downloads: GitHub assets split into app, server and SDK", async () => {
   assert.deepEqual(
-    ["a.dmg", "a.AppImage", "a.tar.gz", "a.zip", "a.whl", "a.tgz", "SHA256SUMS", "sql.md"].map(assetKind),
-    ["app", "app", "server", "server", "sdk", "sdk", null, null],
+    ["a.dmg", "a.AppImage", "a.msi", "a.tar.gz", "a.zip", "a.whl", "a.tgz", "SHA256SUMS", "sql.md"].map(assetKind),
+    ["app", "app", "app", "server", "server", "sdk", "sdk", null, null],
   );
   const rel = (tag, date, counts) => ({
     tag_name: tag, published_at: date, html_url: "https://github.com/x/" + tag,

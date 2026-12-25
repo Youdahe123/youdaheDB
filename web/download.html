@@ -8,7 +8,7 @@
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download — youdaheDB</title>
-<meta name="description" content="Download youdaheDB for Mac (Apple silicon and Intel) and Linux.">
+<meta name="description" content="Download youdaheDB for Mac (Apple silicon and Intel), Windows and Linux.">
 <script>
 /* theme: applied before paint so the page never flashes the wrong mode */
 (function(){
@@ -21,8 +21,8 @@
 })();
 </script>
 <link rel="stylesheet" href="app.css?v=status2">
-<link rel="stylesheet" href="beta.css?v=sdk1">
-<script type="module" src="download.js?v=sdk1"></script>
+<link rel="stylesheet" href="beta.css?v=win1">
+<script type="module" src="download.js?v=win1"></script>
 </head>
 <body>
 
@@ -69,7 +69,7 @@
 <main class="wrap">
   <div class="beta-flow dl">
     <section aria-labelledby="dl-title">
-      <div class="meta"><span>Download</span><span id="dl-version" aria-live="polite">Mac · Linux</span></div>
+      <div class="meta"><span>Download</span><span id="dl-version" aria-live="polite">Mac · Windows · Linux</span></div>
       <div class="beta-intro">
         <h1 id="dl-title">Download youdaheDB</h1>
         <p>The desktop app: your databases, the console and the agent, on your own machine. Free and open source.</p>
@@ -83,10 +83,12 @@
         <div class="dl-alts" id="dl-alts">
           <a class="btn" href="/api/download/mac-intel" data-platform="mac-intel">Intel Mac<span class="dl-sz" data-size="mac-intel"></span></a>
           <a class="btn" href="/api/download/linux" data-platform="linux">Linux (AppImage)<span class="dl-sz" data-size="linux"></span></a>
+          <a class="btn" href="/api/download/windows" data-platform="windows" hidden>Windows (beta)<span class="dl-sz" data-size="windows"></span></a>
         </div>
         <p class="help" id="dl-help">Intel Mac? Use the Intel button. Not sure? Apple menu → About This Mac: “Chip: Apple M…” is Apple silicon.<br>
           This build isn’t notarized yet, so macOS blocks the first open. <button type="button" class="link" id="open-steps">How to open it</button>.</p>
         <p class="help" id="dl-linux" hidden>On Linux, make it executable first: <code>chmod +x youdahedb-app-*.AppImage</code>, then run it.</p>
+        <p class="help" id="dl-windows" hidden>For 64-bit Windows 10 or 11. The installer isn’t signed yet, so Windows may warn before it runs: click <b>More info</b>, then <b>Run anyway</b>. This is our first Windows release, so <a href="/feedback.html?from=download">tell us</a> if anything breaks.</p>
       </div>
       <div class="fields dl-next">
         <h2>Next: connect your code</h2>

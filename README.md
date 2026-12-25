@@ -546,7 +546,7 @@ Rust's default `HashMap` hasher is seeded per process. A Bloom filter written to
 
 ### How it's tested
 
-Every pull request runs, on Linux and macOS:
+Every pull request runs, on Linux and macOS (the test suite on Windows too):
 - **The test suite** (`ci.yml`): unit and integration tests, including the model-checked crash tests on the simulated `MemEnv` and the `crash_writer` tests that kill a real process mid-write and check every acknowledged write.
 - **Clippy and rustfmt** (`ci.yml`). Clippy bans direct OS calls in engine code.
 - **Guards** (`qa.yml`):
