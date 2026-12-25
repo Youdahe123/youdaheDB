@@ -1443,6 +1443,10 @@
     setView('tutorial');
   }
 
+  // what's new, once after an update; decided here, before checkUpdate()
+  // or the first launch save anything
+  var news = YNews.mount({ store: store, feedback: function () { openLink('feedback'); } });
+
   /* ── ⌘K: go to a collection or a view ── */
   var pick = 0, picks = [];
   function searchItems(q) {
@@ -1453,6 +1457,7 @@
     [null].concat(S.projects).forEach(function (p) { items.push({ label: p ? p.name : (S.snap ? S.snap.local_name : 'Local'), k: 'project', go: function () { openProject(p); } }); });
     items.push({ label: 'Open tutorial', k: 'help', go: function () { setView('tutorial'); } });
     items.push({ label: 'Replay intro', k: 'help', go: function () { YIntro.replay(); } });
+    items.push({ label: 'What’s new', k: 'help', go: news.show });
     items.push({ label: 'Send feedback', k: 'help', go: function () { openLink('feedback'); } });
     items.push({ label: 'Check for updates: ' + (updatesOn() ? 'on (turn off)' : 'off (turn on)'), k: 'setting', go: toggleUpdates });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
@@ -1493,7 +1498,7 @@
 
   /* ── keys ── */
   document.addEventListener('keydown', function (e) {
-    if (YIntro.open()) return;     // the intro screens cover the app
+    if (YIntro.open() || news.open()) return;     // these cover the app
     var mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('search-in').focus(); return; }
     if (mod && /^[1-5]$/.test(e.key)) { e.preventDefault(); setView(ORDER[+e.key - 1]); return; }
@@ -1527,6 +1532,6 @@
   drawLogs(true);
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
   // Show the local welcome and intro (intro.js) on every launch, while the server starts.
-  YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke, toured: firstLaunch });
+  YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke, toured: firstLaunch, news: news.first });
   if (invoke) { loadProjects(); poll(); checkUpdate(); setInterval(checkUpdate, UPDATE_EVERY); } else offline();
 })();
