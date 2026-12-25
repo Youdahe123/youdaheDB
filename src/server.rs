@@ -37,6 +37,10 @@ use crate::wire::{
 /// it closes every connection outright.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
+/// How long a refused connection's last bytes are read before it closes,
+/// on Windows.
+const REFUSED_DRAIN: Duration = Duration::from_millis(100);
+
 /// How long a failed login waits before it is answered (#117).
 pub const AUTH_FAILURE_DELAY: Duration = Duration::from_secs(1);
 
@@ -713,7 +717,15 @@ impl Conn {
 
     // answers with the error, then closes
     fn fatal<T>(&mut self, id: u32, e: WireError) -> Result<T, Closed> {
-        let _ = self.send(id, &error(e), Duration::from_secs(1));
+        let sent = self.send(id, &error(e), Duration::from_secs(1));
+        // Closing with bytes unread resets the connection, and Windows then
+        // throws away an answer the client hasn't read yet. So take what it
+        // already sent, until it leaves or a short deadline passes.
+        if cfg!(windows) && sent.is_ok() {
+            let deadline = self.env.now() + REFUSED_DRAIN;
+            let mut buf = [0u8; 4096];
+            while self.read_by(&mut buf, deadline).is_ok() {}
+        }
         Err(Closed)
     }
 
