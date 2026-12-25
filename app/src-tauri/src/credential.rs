@@ -108,7 +108,7 @@ fn open_no_follow(path: &Path) -> io::Result<Option<fs::File>> {
     if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Ok(None);
     }
-    let f = match opts.open(path) {
+    let f = match patiently(|| opts.open(path)) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         #[cfg(unix)]
@@ -146,6 +146,25 @@ fn temp_path(path: &Path) -> std::path::PathBuf {
     path.with_file_name(format!("{stem}.{}.{n}.tmp", std::process::id()))
 }
 
+/// Runs `op`, and on Windows tries again for up to a quarter of a second
+/// while it is refused access. A file being replaced can't be opened for an
+/// instant there, and one a program is reading may not be replaceable.
+pub fn patiently<T>(op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry_denied(if cfg!(windows) { 25 } else { 0 }, op)
+}
+
+fn retry_denied<T>(retries: u32, mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..retries {
+        match op() {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+    op()
+}
+
 /// Creates a new file only this user can open (mode 0600 on unix, an access
 /// list with one entry on Windows), never through a symlink.
 pub fn create_private(path: &Path) -> io::Result<fs::File> {
@@ -175,7 +194,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut f = create_private(&tmp)?;
     let written = f.write_all(bytes).and_then(|_| f.sync_all()).and_then(|_| {
         drop(f);
-        fs::rename(&tmp, path)
+        patiently(|| fs::rename(&tmp, path))
     });
     if let Err(e) = written {
         let _ = fs::remove_file(&tmp);
@@ -348,6 +367,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_refusal_is_retried_and_not_forever() {
+        let run = |fail: io::ErrorKind, times: u32| {
+            let mut calls = 0;
+            let r = retry_denied(3, || {
+                calls += 1;
+                if calls <= times {
+                    Err(io::Error::from(fail))
+                } else {
+                    Ok(())
+                }
+            });
+            (r.is_ok(), calls)
+        };
+        assert_eq!(run(io::ErrorKind::PermissionDenied, 2), (true, 3));
+        assert_eq!(run(io::ErrorKind::PermissionDenied, 99), (false, 4));
+        assert_eq!(run(io::ErrorKind::NotFound, 99), (false, 1));
+    }
+
+    #[test]
     fn qa_readers_never_see_a_partial_file_while_it_is_rewritten() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
@@ -362,7 +400,8 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut reads = 0u64;
                     while !stop.load(Ordering::Relaxed) {
-                        let text = fs::read_to_string(&path).expect("file vanished mid-rewrite");
+                        let text = patiently(|| fs::read_to_string(&path))
+                            .expect("file vanished mid-rewrite");
                         let v: serde_json::Value = serde_json::from_str(&text)
                             .unwrap_or_else(|e| panic!("partial file {text:?}: {e}"));
                         assert!(v["port"].as_u64().unwrap() >= 1);

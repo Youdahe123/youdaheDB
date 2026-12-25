@@ -67,7 +67,7 @@ impl Projects {
         f.write_all(serde_json::to_string_pretty(list)?.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, &self.path)?;
+        credential::patiently(|| fs::rename(&tmp, &self.path))?;
         credential::make_private(&self.path)
     }
 
