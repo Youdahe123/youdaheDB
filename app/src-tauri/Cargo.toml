@@ -28,6 +28,10 @@ getrandom = "0.3"
 # the engine, for its client (health pings, remote connect)
 youdaheDB = { path = "../.." }
 
+[target.'cfg(windows)'.dependencies]
+# private files (credential.json, projects.json)
+youdahedb-sys = { path = "../../sys" }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 # SIGTERM / SIGINT / SIGHUP to the app quit it the normal way, which stops the server

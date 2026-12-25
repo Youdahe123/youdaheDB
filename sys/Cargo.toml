@@ -1,0 +1,11 @@
+[package]
+name = "youdahedb-sys"
+version = "0.1.0"
+license = "MIT"
+description = "The Windows system calls youdaheDB needs and std doesn't offer. Empty on other systems."
+repository = "https://github.com/Youdahe123/youdaheDB"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[dependencies]

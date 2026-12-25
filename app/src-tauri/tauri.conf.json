@@ -21,6 +21,7 @@
         "height": 900,
         "minWidth": 960,
         "minHeight": 600,
+        "preventOverflow": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "backgroundColor": "#0a0a0b"

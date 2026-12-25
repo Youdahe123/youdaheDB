@@ -1,5 +1,6 @@
 //! Resource-exhaustion tests for the TCP server (#19), measured on this
-//! process (RSS, thread count), so they run one at a time in their own binary.
+//! process (RSS, thread count), so they run one at a time in their own binary. Unix only: they measure with `ps`.
+#![cfg(unix)]
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::io::{Read, Write};

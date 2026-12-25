@@ -285,11 +285,15 @@ fn a_server_that_never_answers_exits_3() {
     drop(l);
 }
 
+// `mode` only means something on unix
 fn password_file(dir: &TestDir, mode: u32) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.0.join(format!("pw-{mode:o}"));
     std::fs::write(&p, format!("{PASSWORD}\n")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
     p.to_str().unwrap().to_string()
 }
 
@@ -348,6 +352,7 @@ fn login_failures_exit_4() {
     );
 }
 
+#[cfg(unix)] // file modes
 #[test]
 fn a_password_file_others_can_read_is_refused() {
     let srv = start(true);

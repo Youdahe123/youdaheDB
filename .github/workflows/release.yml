@@ -1,8 +1,7 @@
 # Release binaries (#124). On a v* tag: build the server, CLI and MCP server
-# for every platform, smoke-test each build, build the desktop app's Mac and
-# Linux installers (#132: .dmg, notarized when the Apple secrets are set
-# (#213), and .AppImage; Windows waits for #146), then publish one GitHub
-# Release with every archive, installer and SHA256SUMS. A pull request that
+# for every platform, smoke-test each build, build the desktop app's
+# installers (#132: .dmg, notarized when the Apple secrets are set (#213),
+# .AppImage, and .msi (#146)), then publish one GitHub Release with every archive, installer and SHA256SUMS. A pull request that
 # changes this file builds and smoke-tests without publishing.
 name: Release
 
@@ -15,6 +14,7 @@ on:
       - .github/check_registries*.py
       - .github/release-smoke.sh
       - .github/mac-notarize.sh
+      - .github/windows-smoke.ps1
   workflow_dispatch:
 
 permissions:
@@ -104,9 +104,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The desktop app (app/, #132): Mac and Linux installers. The Mac ones are
+  # The desktop app (app/, #132): Mac, Linux and Windows installers. The Mac ones are
   # signed and notarized when the Apple secrets are set (docs/RELEASING.md).
-  # Windows waits for the runtime and security fixes in #146.
+  # The Windows .msi isn't signed yet, so SmartScreen warns on first run.
   # app/scripts/sidecar.sh builds the server for the same target, and Tauri
   # bundles it as the sidecar.
   app:
@@ -126,6 +126,9 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04        # the oldest glibc the AppImage then runs on
             bundle: appimage
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            bundle: msi
     defaults:
       run:
         shell: bash
@@ -186,7 +189,7 @@ jobs:
         if: matrix.target != 'x86_64-apple-darwin'
         working-directory: app/src-tauri
         env:
-          YOUDAHEDB_TEST_SERVER: ${{ github.workspace }}/app/src-tauri/binaries/youdahedb-server-${{ matrix.target }}
+          YOUDAHEDB_TEST_SERVER: ${{ github.workspace }}/app/src-tauri/binaries/youdahedb-server-${{ matrix.target }}${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           cargo test --release --locked --target ${{ matrix.target }} -- --include-ignored
 
@@ -241,7 +244,23 @@ jobs:
         working-directory: app/src-tauri
         run: |
           dir="target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}"
-          test -n "$(find "$dir" -type f \( -name '*.dmg' -o -name '*.AppImage' \) -size +0 -print -quit)"
+          test -n "$(find "$dir" -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.msi' \) -size +0 -print -quit)"
+
+      - name: Install it, use it, uninstall it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem "app/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi" | Select-Object -First 1
+          New-Item -ItemType Directory smoke | Out-Null
+          Copy-Item $msi.FullName smoke   # to try by hand from a pull request
+          .github/windows-smoke.ps1 -Msi $msi.FullName -Out smoke
+
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Windows'
+        with:
+          name: windows-smoke
+          path: smoke
+          retention-days: 7
 
       - name: Collect public installer
         if: startsWith(github.ref, 'refs/tags/v')
@@ -250,6 +269,7 @@ jobs:
           dir="app/src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}"
           ext=dmg
           [ "${{ matrix.bundle }}" = appimage ] && ext=AppImage
+          [ "${{ matrix.bundle }}" = msi ] && ext=msi
           src="$(find "$dir" -maxdepth 1 -type f -name "*.$ext" -print -quit)"
           [ -n "$src" ] || { echo "::error::no .$ext installer in $dir"; exit 1; }
           mkdir -p dist

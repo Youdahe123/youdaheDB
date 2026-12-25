@@ -109,7 +109,15 @@ impl Client {
             match self.stream.read(&mut buf) {
                 Ok(0) => return true,
                 Ok(_) => continue,
-                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => return true,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        // Windows says Aborted when our own write found it gone
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    return true
+                }
                 Err(_) => return false,
             }
         }
@@ -719,11 +727,12 @@ fn editing_an_existing_file_keeps_its_secret() {
 fn config_keys_via_file_flag_and_print_config() {
     let d = TestDir::new();
     let users = d.path("users file with spaces");
+    let toml = users.replace('\\', "\\\\"); // as a TOML string
     let cfg = d.path("c.toml");
     std::fs::write(
         &cfg,
         format!(
-            "[server]\nusers_file = \"{users}\"\nmax_unauthenticated = 10\n\
+            "[server]\nusers_file = \"{toml}\"\nmax_unauthenticated = 10\n\
              max_unauthenticated_per_ip = 3\n"
         ),
     )
@@ -734,7 +743,7 @@ fn config_keys_via_file_flag_and_print_config() {
             .output()
             .unwrap(),
     );
-    assert!(out.contains(&format!("users_file = \"{users}\"")), "{out}");
+    assert!(out.contains(&format!("users_file = \"{toml}\"")), "{out}");
     assert!(out.contains("max_unauthenticated = 10\n"), "{out}");
     assert!(out.contains("max_unauthenticated_per_ip = 3\n"), "{out}");
     // the flag beats the file, wherever it sits
@@ -745,7 +754,10 @@ fn config_keys_via_file_flag_and_print_config() {
             .output()
             .unwrap(),
     );
-    assert!(out.contains(&format!("users_file = \"{other}\"")), "{out}");
+    assert!(
+        out.contains(&format!("users_file = \"{}\"", other.replace('\\', "\\\\"))),
+        "{out}"
+    );
     assert!(out.contains("max_unauthenticated = 10\n"));
     // printed config parses back to the same thing
     let reparsed = Config::parse(&out, "printed").unwrap();
@@ -804,8 +816,9 @@ fn config_keys_via_file_flag_and_print_config() {
 fn add_user_takes_the_path_from_the_config_file() {
     let d = TestDir::new();
     let users = d.path("users");
+    let toml = users.replace('\\', "\\\\"); // as a TOML string
     let cfg = d.path("c.toml");
-    std::fs::write(&cfg, format!("[server]\nusers_file = \"{users}\"\n")).unwrap();
+    std::fs::write(&cfg, format!("[server]\nusers_file = \"{toml}\"\n")).unwrap();
     ok_out(&run_with_stdin(
         &[
             "--config",

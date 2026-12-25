@@ -126,11 +126,13 @@ pub trait Env: Send + Sync + 'static {
     /// where the OS has no secure source this is an error.
     fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()>;
     /// Creates a new file only its owner can read or write (mode 0600 on
-    /// unix). `AlreadyExists` if the path is taken: never opens an existing
+    /// unix, an access list naming only the current user on Windows).
+    /// `AlreadyExists` if the path is taken: never opens an existing
     /// file, so a racing writer or a planted link can't be reused.
     fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>>;
     /// Whether nobody but the owner may read or write `path` (no group or
-    /// other permission bits on unix; always true where there are none).
+    /// other permission bits on unix; on Windows administrators and the
+    /// system may too, as root may on unix).
     fn is_private(&self, path: &Path) -> io::Result<bool>;
 }
 
@@ -263,7 +265,15 @@ impl Read for StdStream {
 
 impl Write for StdStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        // Windows buffers one write whole, however large, so a peer that
+        // never reads would hold megabytes the server's memory budget and
+        // write deadline can't see. In pieces, a full buffer blocks.
+        let n = if cfg!(windows) {
+            buf.len().min(64 << 10)
+        } else {
+            buf.len()
+        };
+        self.0.write(&buf[..n])
     }
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
@@ -278,7 +288,7 @@ impl EnvStream for StdStream {
         self.0.set_write_timeout(timeout)
     }
     fn shutdown(&self) -> io::Result<()> {
-        match self.0.shutdown(Shutdown::Both) {
+        let r = match self.0.shutdown(Shutdown::Both) {
             // macOS refuses Both once the reading side is shut (after
             // shutdown_read), but still shuts the writing side alone, which
             // is what wakes a blocked write; or the peer has already gone
@@ -289,13 +299,21 @@ impl EnvStream for StdStream {
                 }
             }
             r => r,
-        }
+        };
+        #[cfg(windows)]
+        youdahedb_sys::wake_blocked(&self.0);
+        r
     }
     fn shutdown_read(&self) -> io::Result<()> {
-        match self.0.shutdown(Shutdown::Read) {
+        let r = match self.0.shutdown(Shutdown::Read) {
             Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
             r => r,
-        }
+        };
+        // Windows leaves a read that is already waiting asleep. This also
+        // cuts off an answer stuck behind a client that isn't reading.
+        #[cfg(windows)]
+        youdahedb_sys::wake_blocked(&self.0);
+        r
     }
     fn try_clone(&self) -> io::Result<Box<dyn EnvStream>> {
         Ok(Box::new(StdStream(self.0.try_clone()?)))
@@ -332,6 +350,18 @@ impl Env for StdEnv {
     }
 
     fn fill_secure_random(&self, buf: &mut [u8]) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            if youdahedb_sys::fill_secure_random(buf) {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "no secure random source (ProcessPrng failed)",
+                ))
+            }
+        }
+        #[cfg(not(windows))]
         File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(buf))
             .map_err(|e| {
@@ -343,28 +373,31 @@ impl Env for StdEnv {
     }
 
     fn create_private(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).read(true).create_new(true);
-        #[cfg(unix)]
+        #[cfg(windows)]
+        return youdahedb_sys::create_private(path).map(boxed);
+        #[cfg(not(windows))]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            let mut opts = OpenOptions::new();
+            opts.write(true).read(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(path).map(boxed)
         }
-        opts.open(path).map(boxed)
     }
 
     fn is_private(&self, path: &Path) -> io::Result<bool> {
-        let meta = fs::metadata(path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            Ok(meta.permissions().mode() & 0o077 == 0)
+            Ok(fs::metadata(path)?.permissions().mode() & 0o077 == 0)
         }
-        #[cfg(not(unix))]
-        {
-            let _ = meta;
-            Ok(true)
-        }
+        #[cfg(windows)]
+        return youdahedb_sys::is_private(&File::open(path)?);
+        #[cfg(not(any(unix, windows)))]
+        fs::metadata(path).map(|_| true)
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
@@ -414,17 +447,24 @@ impl Env for StdEnv {
     }
 
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            let parent = match path.parent() {
-                Some(p) if !p.as_os_str().is_empty() => p,
-                _ => Path::new("."),
-            };
-            File::open(parent)?.sync_all()?;
-        }
-        #[cfg(not(unix))]
-        let _ = path;
-        Ok(())
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        #[cfg(not(windows))]
+        let dir = File::open(parent)?;
+        // Windows opens a directory only with this flag, and flushes it only
+        // through a handle that may write
+        #[cfg(windows)]
+        let dir = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(parent)?
+        };
+        dir.sync_all()
     }
 
     fn lock_file(&self, path: &Path) -> io::Result<Box<dyn EnvLock>> {

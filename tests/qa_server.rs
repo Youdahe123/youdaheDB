@@ -132,11 +132,29 @@ impl Client {
             match self.s.read(&mut buf) {
                 Ok(0) => return true,
                 Ok(_) => continue,
-                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => return true,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        // Windows says Aborted when our own write found it gone
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    return true
+                }
                 Err(_) => return false,
             }
         }
     }
+}
+
+// The server refused and closed without reading what we sent. That resets the
+// connection, and Windows then drops the BUSY answer we hadn't read yet.
+fn refused_unread(e: &io::Error) -> bool {
+    cfg!(windows)
+        && matches!(
+            e.kind(),
+            io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+        )
 }
 
 fn hello(min: u16, max: u16) -> Request {
@@ -715,8 +733,8 @@ fn max_connections_holds_under_a_connect_storm() {
             let (ready, release) = (ready.clone(), release.clone());
             std::thread::spawn(move || {
                 let mut c = Client::raw_at(addr).unwrap();
-                c.s.write_all(&hello(1, 1).encode(1)).unwrap();
-                let outcome = match c.recv() {
+                let sent = c.s.write_all(&hello(1, 1).encode(1));
+                let outcome = match sent.and_then(|_| c.recv()) {
                     Ok((_, Response::Welcome { .. })) => 'w',
                     Ok((
                         0,
@@ -725,6 +743,7 @@ fn max_connections_holds_under_a_connect_storm() {
                             ..
                         },
                     )) => 'b',
+                    Err(e) if refused_unread(&e) => 'b',
                     other => panic!("{other:?}"),
                 };
                 ready.wait();
@@ -769,9 +788,13 @@ fn the_memory_budget_returns_after_refused_and_abandoned_bodies() {
     let mut busy = 0;
     for c in &mut held {
         let _ = c.s.set_read_timeout(Some(Duration::from_millis(50)));
-        if let Ok((_, r)) = c.recv() {
-            assert_eq!(code(r), ErrorCode::BUSY);
-            busy += 1;
+        match c.recv() {
+            Ok((_, r)) => {
+                assert_eq!(code(r), ErrorCode::BUSY);
+                busy += 1;
+            }
+            Err(e) if refused_unread(&e) => busy += 1,
+            Err(_) => {}
         }
     }
     assert!(busy >= 5, "only {busy} of 10 told BUSY with a 5 MiB budget");

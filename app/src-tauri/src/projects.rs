@@ -3,7 +3,7 @@
 //! `projects.json` in the app-data folder with mode 0600. A password is
 //! saved only when the user asks for it.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -63,14 +63,7 @@ impl Projects {
         }
         let tmp = self.path.with_extension("tmp");
         let _ = fs::remove_file(&tmp);
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
+        let mut f = credential::create_private(&tmp)?;
         f.write_all(serde_json::to_string_pretty(list)?.as_bytes())?;
         f.sync_all()?;
         drop(f);
@@ -194,6 +187,10 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        #[cfg(windows)]
+        assert!(
+            youdahedb_sys::is_private(&fs::File::open(dir.join("projects.json")).unwrap()).unwrap()
+        );
 
         p.remove(&b).unwrap();
         assert_eq!(p.list().unwrap().len(), 1);

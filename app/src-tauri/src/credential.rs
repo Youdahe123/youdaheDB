@@ -119,7 +119,8 @@ fn open_no_follow(path: &Path) -> io::Result<Option<fs::File>> {
 }
 
 /// chmod 600 on an open file (fchmod, so never through a symlink), and only
-/// on a file this user owns. On Windows the app-data folder is per user.
+/// on a file this user owns. On Windows every such file was made by
+/// [`create_private`], and the app-data folder is per user.
 fn make_private_file(f: &fs::File) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -145,7 +146,25 @@ fn temp_path(path: &Path) -> std::path::PathBuf {
     path.with_file_name(format!("{stem}.{}.{n}.tmp", std::process::id()))
 }
 
-/// A mode-0600 temp file of its own in the same folder (created new, so
+/// Creates a new file only this user can open (mode 0600 on unix, an access
+/// list with one entry on Windows), never through a symlink.
+pub fn create_private(path: &Path) -> io::Result<fs::File> {
+    #[cfg(windows)]
+    return youdahedb_sys::create_private(path);
+    #[cfg(not(windows))]
+    {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(path)
+    }
+}
+
+/// A private temp file of its own in the same folder (created new, so
 /// never through a symlink), fsynced, renamed over `path` (which replaces
 /// a symlink there rather than following it), then the folder fsynced: a
 /// reader sees the old file or the new one.
@@ -153,14 +172,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // a temp file left by an app before 0.1.5 crashed mid-write
     let _ = fs::remove_file(path.with_extension("tmp"));
     let tmp = temp_path(path);
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(&tmp)?;
+    let mut f = create_private(&tmp)?;
     let written = f.write_all(bytes).and_then(|_| f.sync_all()).and_then(|_| {
         drop(f);
         fs::rename(&tmp, path)
@@ -234,6 +246,8 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+        #[cfg(windows)]
+        assert!(youdahedb_sys::is_private(&fs::File::open(&path).unwrap()).unwrap());
         let back = Credential::load(&path).unwrap().unwrap();
         assert_eq!(back.password, cred.password);
 

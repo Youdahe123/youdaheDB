@@ -4217,6 +4217,9 @@ dependencies = [
 [[package]]
 name = "youdaheDB"
 version = "0.1.7"
+dependencies = [
+ "youdahedb-sys",
+]
 
 [[package]]
 name = "youdahedb-app"
@@ -4230,7 +4233,12 @@ dependencies = [
  "tauri",
  "tauri-build",
  "youdaheDB",
+ "youdahedb-sys",
 ]
+
+[[package]]
+name = "youdahedb-sys"
+version = "0.1.0"
 
 [[package]]
 name = "zerofrom"

@@ -1,4 +1,6 @@
 /target
+/sys/target
+/sys/Cargo.lock
 data.wal
 *.wal
 /data

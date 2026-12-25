@@ -37,7 +37,10 @@ impl Drop for Dir {
 
 fn cfg(dir: &Dir, extra: &str) -> Config {
     let c = Config::parse(
-        &format!("[storage]\ndir = \"{}\"\n{extra}", dir.s()),
+        &format!(
+            "[storage]\ndir = \"{}\"\n{extra}",
+            dir.s().replace('\\', "\\\\")
+        ),
         "test",
     )
     .unwrap();
@@ -148,7 +151,7 @@ fn print_config_shows_file_then_flags_and_reads_back() {
         "db.toml",
         &format!(
             "[storage]\ndir = \"{}\"\nmemtable_size = \"8MiB\"\n[server]\nmax_connections = 10\n",
-            data.display()
+            data.to_str().unwrap().replace('\\', "\\\\")
         ),
     );
     // the flag comes before --config and still wins
@@ -183,7 +186,7 @@ fn bad_settings_exit_2_naming_where_they_came_from() {
         "db.toml",
         &format!(
             "[storage]\ndir = \"{}\"\n[compaction]\nl0_trigger = 8\nl0_stop = 4\n",
-            data.display()
+            data.to_str().unwrap().replace('\\', "\\\\")
         ),
     );
     for (args, want) in [

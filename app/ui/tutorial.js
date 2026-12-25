@@ -260,7 +260,7 @@
           var sel = function () {
             var r = document.createRange(); r.selectNodeContents(code);
             var s = getSelection(); s.removeAllRanges(); s.addRange(r);
-            done('Selected: press ⌘C');
+            done(YKeys.fix('Selected: press ⌘C'));
           };
           if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done('Copied'); }, sel);
           else sel();

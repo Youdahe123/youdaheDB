@@ -57,7 +57,8 @@ fn kill_after(dir: &Path, run_for: Duration) -> Vec<String> {
     }
     child.kill().unwrap();
     assert!(
-        child.wait().unwrap().code().is_none(),
+        // a killed process on Windows has an exit code like any other
+        child.wait().unwrap().code().is_none() || cfg!(windows),
         "expected death by signal"
     );
     collector.join().unwrap();

@@ -205,9 +205,9 @@
   function drawStep() {
     var s = STEPS[step];
     if (s.view && app) app.setView(s.view);
-    $('tour-h').textContent = s.h;
+    $('tour-h').textContent = YKeys.fix(s.h);
     $('tour-n').textContent = (step + 1) + ' / ' + STEPS.length;
-    rich($('tour-p'), s.p);
+    rich($('tour-p'), YKeys.fix(s.p));
     var dots = $('tour-dots');
     dots.textContent = '';
     STEPS.forEach(function (_, i) {
@@ -260,7 +260,7 @@
     box.style.width = Math.round(r.width) + 'px';
     box.style.height = Math.round(r.height) + 'px';
     box.classList.toggle('low', r.top < 18);
-    $('spot-l').textContent = s.tag;
+    $('spot-l').textContent = YKeys.fix(s.tag);
   }
   setInterval(function () { if (stage === 4) spot(); }, 300);
   window.addEventListener('resize', spot);

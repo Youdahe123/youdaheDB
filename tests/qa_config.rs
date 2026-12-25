@@ -976,7 +976,14 @@ fn open_with_config_refuses_every_invalid_config_without_touching_disk() {
         "[server]\nlisten = \"0.0.0.0:1\"\n",
     ] {
         let dir = Dir::new("refuse");
-        let c = Config::parse(&format!("[storage]\ndir = \"{}\"\n{extra}", dir.s()), "qa").unwrap();
+        let c = Config::parse(
+            &format!(
+                "[storage]\ndir = \"{}\"\n{extra}",
+                dir.s().replace('\\', "\\\\")
+            ),
+            "qa",
+        )
+        .unwrap();
         let e = Engine::open_with_config(&std_env(), &c).err().expect(extra);
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{extra}");
         assert!(!dir.0.exists(), "{extra}");
