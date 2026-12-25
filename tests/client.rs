@@ -630,7 +630,7 @@ fn a_login_against_a_server_without_users_is_auth_failed() {
     // the AUTH pipelined with the Hello must not turn the refusal into a
     // reset (closing with unread bytes does that)
     let srv = start(false);
-    for _ in 0..20 {
+    for _ in 0..100 {
         let e = Client::connect_with(srv.addr(), fast().login("alice", PASSWORD)).unwrap_err();
         assert_eq!(e.code(), Some(ErrorCode::AUTH_FAILED), "{e:?}");
     }

@@ -939,6 +939,7 @@
         { name: "Mac (Apple silicon)", key: "1", values: d["mac-arm"] || zero },
         { name: "Mac (Intel)", key: "2", values: d["mac-intel"] || zero },
         { name: "Linux", key: "3", values: d.linux || zero },
+        { name: "Windows", key: "5", values: d.windows || zero },
       ];
       const total = series.reduce((a, x) => a + x.values.reduce((p, q) => p + q, 0), 0);
       $("dl-meta").textContent = n(total) + " in 30 d · UTC";
@@ -990,6 +991,7 @@
           row("Mac (Apple silicon)", dl.byPlatform["mac-arm"] ?? 0),
           row("Mac (Intel)", dl.byPlatform["mac-intel"] ?? 0),
           row("Linux (AppImage)", dl.byPlatform.linux ?? 0),
+          row("Windows", dl.byPlatform.windows ?? 0),
         ),
         h("div", { class: "section-h" }, "By country · " + n(dl.byCountry.length) + (dl.byCountry.length === 1 ? " country" : " countries")),
         h(
@@ -1418,8 +1420,8 @@
   }
 
   // ── downloads ──
-  const PLATFORM = { "mac-arm": "Mac (Apple silicon)", "mac-intel": "Mac (Intel)", linux: "Linux (AppImage)", other: "Other" };
-  const PKEY = { "mac-arm": "1", "mac-intel": "2", linux: "3", other: "4" };
+  const PLATFORM = { "mac-arm": "Mac (Apple silicon)", "mac-intel": "Mac (Intel)", linux: "Linux (AppImage)", windows: "Windows", other: "Other" };
+  const PKEY = { "mac-arm": "1", "mac-intel": "2", linux: "3", windows: "5", other: "4" };
   // "+12 · +8% vs prev 7 d", or plain words when there's nothing to compare.
   const change = (w, span) =>
     w.prev
@@ -1464,7 +1466,7 @@
         "App downloads, GitHub",
         gh?.available ? n(gh.app) : "—",
         gh?.available ? [n(gh.total) + " all files"] : na(gh),
-        sub(gh?.available ? ".dmg, .AppImage · " + n(gh.releaseCount) + " releases" : gh?.reason || ""),
+        sub(gh?.available ? ".dmg, .AppImage, .msi · " + n(gh.releaseCount) + " releases" : gh?.reason || ""),
       ],
       [
         "pip installs, 30 d",
@@ -1555,7 +1557,7 @@
             : !releases.length
               ? empty("No release matches the filter.")
               : table({
-                  caption: "Download counts per GitHub release. App: .dmg and .AppImage. Server: .tar.gz and .zip. SDK: .whl and .tgz. Checksums and docs aren't counted.",
+                  caption: "Download counts per GitHub release. App: .dmg, .AppImage and .msi. Server: .tar.gz and .zip. SDK: .whl and .tgz. Checksums and docs aren't counted.",
                   rows: releases,
                   sort: st.dl.sort,
                   onSort: (k) => {

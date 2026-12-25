@@ -15,15 +15,19 @@ const LABEL = {
   "mac-arm": "Download for Mac (Apple silicon)",
   "mac-intel": "Download for Mac (Intel)",
   linux: "Download for Linux (AppImage)",
+  windows: "Download for Windows (beta)",
 };
-const SHORT = { "mac-arm": "Mac (Apple silicon)", "mac-intel": "Intel Mac", linux: "Linux (AppImage)" };
+const SHORT = { "mac-arm": "Mac (Apple silicon)", "mac-intel": "Intel Mac", linux: "Linux (AppImage)", windows: "Windows (beta)" };
+const EXT = { linux: ".AppImage", windows: ".msi" };
 const mb = (b) => (b ? (b / 1e6).toFixed(1) + " MB" : "");
 
 // Apple silicon vs Intel can't be told apart reliably, so a Mac (or anything
-// unknown) gets Apple silicon first; a Linux desktop gets the AppImage first.
+// unknown) gets Apple silicon first; a Linux desktop gets the AppImage first,
+// and a Windows PC the .msi once the release is known to have one.
 function detect() {
   const p = (navigator.userAgentData?.platform || navigator.platform || "") + " " + navigator.userAgent;
   if (/android|cros/i.test(p)) return "mac-arm";
+  if (/windows|win32|win64/i.test(p)) return "windows";
   if (/linux|x11/i.test(p)) return "linux";
   return "mac-arm";
 }
@@ -40,14 +44,21 @@ function lead(platform) {
   main.dataset.platform = platform;
   main.href = "/api/download/" + platform;
   $("dl-main-label").textContent = LABEL[platform];
-  $("dl-linux").hidden = platform !== "linux";
+  notes(platform);
 }
-lead(detect());
+// The first-run help for one platform. The Mac lines stay for Linux too.
+function notes(platform) {
+  $("dl-help").hidden = platform === "windows";
+  $("dl-linux").hidden = platform !== "linux";
+  $("dl-windows").hidden = platform !== "windows";
+}
+const here = detect();
+if (here !== "windows") lead(here);
 
 let sizes = {};
 function paintSizes() {
   const p = main.dataset.platform;
-  $("dl-main-size").textContent = (p === "linux" ? ".AppImage" : ".dmg") + (sizes[p] ? " · " + mb(sizes[p]) : "");
+  $("dl-main-size").textContent = (EXT[p] || ".dmg") + (sizes[p] ? " · " + mb(sizes[p]) : "");
   document.querySelectorAll("[data-size]").forEach((el) => {
     const s = sizes[el.dataset.size];
     el.textContent = s ? " · " + mb(s) : "";
@@ -60,8 +71,13 @@ fetch("/api/beta/release")
   .then((r) => {
     if (!r || !/^[0-9A-Za-z.-]{1,40}$/.test(r.version)) return;
     sizes = r.sizes || { "mac-arm": r.size };
-    $("dl-version").textContent = "v" + r.version + " · Mac · Linux";
+    $("dl-version").textContent = "v" + r.version + " · Mac · " + (sizes.windows ? "Windows · " : "") + "Linux";
     $("dl-all").href = REPO + "/releases/tag/v" + r.version;
+    // Its button is hidden until a release with an .msi is current.
+    if (sizes.windows) {
+      $("dl-alts").querySelector('[data-platform="windows"]').hidden = false;
+      if (here === "windows") lead("windows");
+    }
     paintSizes();
   })
   .catch(() => {});
@@ -71,7 +87,7 @@ fetch("/api/beta/release")
 document.querySelectorAll("a[data-platform]").forEach((a) =>
   a.addEventListener("click", () => {
     if (a.dataset.platform.startsWith("mac")) setTimeout(openSteps, 400);
-    else $("dl-linux").hidden = false;
+    else notes(a.dataset.platform);
   }),
 );
 $("open-steps").onclick = openSteps;

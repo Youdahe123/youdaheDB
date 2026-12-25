@@ -10,7 +10,7 @@ import { country } from "./traffic.mjs";
 import { compare } from "./releases.mjs";
 
 const DAY = 86400;
-export const platforms = ["mac-arm", "mac-intel", "linux"];
+export const platforms = ["mac-arm", "mac-intel", "linux", "windows"];
 export const WINDOWS = [7, 30, 90];
 const UA = "youdahedb-admin";
 export const TTL = 10 * 60 * 1000;
@@ -119,7 +119,7 @@ export async function siteDownloads(db, now, days) {
 const soft = (reason, extra = {}) => ({ available: false, reason, ...extra });
 
 export function assetKind(name) {
-  if (/\.(dmg|AppImage)$/i.test(name)) return "app";
+  if (/\.(dmg|AppImage|msi)$/i.test(name)) return "app";
   if (/\.(tar\.gz|zip)$/i.test(name)) return "server";
   if (/\.(whl|tgz)$/i.test(name)) return "sdk";
   return null; // checksums and docs

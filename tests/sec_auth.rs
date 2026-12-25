@@ -566,7 +566,8 @@ fn hanging_up_after_a_bad_proof_still_holds_the_slot() {
 #[test]
 fn oversized_auth_frames_are_refused_before_allocation() {
     let (_d, server) = start(|_| {});
-    for len in [4097u32, 1 << 20, u32::MAX, 0, 5] {
+    // several rounds: a lost refusal is a matter of timing
+    for len in [4097u32, 1 << 20, u32::MAX, 0, 5].repeat(5) {
         let mut c = Client::raw(&server);
         c.send(1, &hello(MECHANISM));
         let mut f = len.to_le_bytes().to_vec();

@@ -95,4 +95,6 @@
 .dl-cmd button{align-self:flex-start;font:11.5px var(--mono);color:var(--t1);border:1px solid var(--line);background:none;padding:3px 10px}
 .dl-cmd button:hover{color:var(--t0);border-color:var(--t4)}
 .beta-flow .dl-small{font:11px/1.7 var(--mono);color:var(--t2);margin-top:12px}
+.dl-alts [hidden]{display:none}
+.dl-alts .btn:last-child:nth-child(odd){grid-column:1/-1}
 @media(max-width:600px){.dl-alts{grid-template-columns:1fr}}

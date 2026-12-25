@@ -53,7 +53,7 @@ const ACTIVE = quote([
 ]);
 const SIGNIN = quote(["code_signin", "email_verify"]);
 const feedbackKinds = ["bug", "idea", "praise", "other"];
-export const platforms = ["mac-arm", "mac-intel", "linux"];
+export const platforms = ["mac-arm", "mac-intel", "linux", "windows"];
 // A public `download` event's detail: "<platform> <version> <country>".
 function parseDownload(detail) {
   const [platform, version, country] = String(detail ?? "").split(" ");

@@ -22,6 +22,7 @@ const SIZED = {
   "mac-arm": /-aarch64-apple-darwin\.dmg$/,
   "mac-intel": /-x86_64-apple-darwin\.dmg$/,
   linux: /-x86_64-unknown-linux-gnu\.AppImage$/,
+  windows: /-x86_64-pc-windows-msvc\.msi$/,
 };
 export async function platformSizes(db, rel) {
   let saved = null;

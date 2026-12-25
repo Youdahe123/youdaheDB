@@ -3,7 +3,7 @@
 ## Public downloads
 
 The waitlist is over: anyone can download. `/download.html` links to
-`GET /api/download/:platform` (`mac-arm`, `mac-intel`, `linux`, no auth),
+`GET /api/download/:platform` (`mac-arm`, `mac-intel`, `linux`, `windows`, no auth),
 which 302-redirects to the GitHub release asset of the current version
 (`beta_settings.current_version`, the version the admin Releases card picks;
 0.1.4 if that's missing):
@@ -11,6 +11,8 @@ which 302-redirects to the GitHub release asset of the current version
 - mac-arm: `youdahedb-app-X-aarch64-apple-darwin.dmg`
 - mac-intel: `youdahedb-app-X-x86_64-apple-darwin.dmg`
 - linux: `youdahedb-app-X-x86_64-unknown-linux-gnu.AppImage`
+- windows: `youdahedb-app-X-x86_64-pc-windows-msvc.msi` (from 0.1.8; a 404 for
+  a release without one, and the page hides its button)
 
 Each GET logs an anonymous `download` event whose detail is
 `<platform> <version> <country>` (Cloudflare's `request.cf.country`, `XX` if
