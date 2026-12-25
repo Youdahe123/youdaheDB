@@ -153,10 +153,14 @@
     cine.pause();
     appInert(false);
     stage = 4;
-    if (reduce) { gate.hidden = true; cv.hidden = true; tour(); return; }
+    if (reduce) { gate.hidden = true; cv.hidden = true; begin(); return; }
     gate.classList.add('gone');
     later(FADE, function () { gate.hidden = true; gate.classList.remove('gone'); cv.hidden = true; });
-    tour();
+    begin();
+  }
+  // news after an update comes first; closing it starts the walkthrough
+  function begin() {
+    if (!(app && app.news && app.news(tour))) tour();
   }
 
 

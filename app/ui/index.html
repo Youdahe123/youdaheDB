@@ -384,12 +384,22 @@
     <button id="s-feedback" type="button">Send feedback</button>
   </footer>
 </div>
+<!-- once after an update (news.js) -->
+<div class="news" id="news" role="dialog" aria-modal="true" aria-labelledby="news-h" hidden>
+  <div class="news-box">
+    <p class="news-v" id="news-v"></p>
+    <h2 id="news-h"></h2>
+    <ul id="news-list"></ul>
+    <div class="btnrow"><button class="btn pri" id="news-ok" type="button">Got it</button><button class="btn" id="news-fb" type="button">Send feedback</button></div>
+  </div>
+</div>
 <div class="spot" id="spot" aria-hidden="true" hidden><span id="spot-l"></span></div>
 <script src="keys.js"></script>
 <script src="json.js"></script>
 <script src="query.js"></script>
 <script src="cine.js"></script>
 <script src="intro.js"></script>
+<script src="news.js"></script>
 <script src="tutorial.js"></script>
 <script src="app.js"></script>
 </body>

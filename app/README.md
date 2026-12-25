@@ -116,6 +116,10 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   out", with **Download** (the download page in your browser) and a dismiss
   that hides that version. Offline, or without curl, nothing shows. Turn
   it off or on with **Check for updates** in ⌘K; off, nothing is fetched.
+- **What's new** (`news.js`): once after an update, when the intro ends, a
+  popup says what changed; closing it starts the walkthrough. A new install
+  doesn't get it. **What's new** in ⌘K opens it again. For a release with
+  news, change `NEWS` there.
 - **Send feedback** in ⌘K and the status bar opens
   `https://youdahedb.dev/feedback.html` in your browser.
 
