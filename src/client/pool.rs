@@ -148,6 +148,11 @@ impl Pool {
         self.checkout()?.get(key)
     }
 
+    /// [`Client::write`] on a pooled connection.
+    pub fn write(&self, batch: &super::Batch) -> Result<()> {
+        self.checkout()?.write(batch)
+    }
+
     pub fn put(&self, key: &str, value: &str) -> Result<()> {
         self.checkout()?.put(key, value)
     }

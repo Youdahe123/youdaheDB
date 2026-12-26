@@ -56,6 +56,12 @@ export interface Traversal {
   }[];
   paths: { nodes: string[]; steps: { label: string; direction: number }[] }[];
 }
+/** One operation of `Client.batch`. */
+export type BatchOp =
+  | readonly ["put", key: string, value: string]
+  | readonly ["delete", key: string]
+  | readonly ["upsert", collection: string, id: string, doc: Document]
+  | readonly ["delete_doc", collection: string, id: string];
 export class DatabaseError extends Error {
   constructor(
     public code: number,
@@ -94,6 +100,27 @@ function count(n: number, max = 1000) {
 }
 const page = ({ after, limit = 100 }: Pagination = {}) =>
   cat(opt(after), u(count(limit)));
+const MAX_BATCH = 10000;
+// the body of a WRITE_BATCH: a count, then each operation's tag and fields
+function batchBody(ops: readonly BatchOp[]) {
+  if (ops.length > MAX_BATCH)
+    throw new RangeError("a batch takes at most " + MAX_BATCH + " operations");
+  const parts = [u(ops.length)];
+  ops.forEach((op, i) => {
+    const wants = { put: 3, delete: 2, upsert: 4, delete_doc: 3 };
+    if (!Object.hasOwn(wants, op[0]) || op.length !== wants[op[0]])
+      throw new TypeError(
+        "batch op " + i + ": use [put, key, value], [delete, key], " +
+          "[upsert, collection, id, doc] or [delete_doc, collection, id]",
+      );
+    if (op[0] === "put") parts.push(byte(1), strings(op[1], op[2]));
+    else if (op[0] === "delete") parts.push(byte(2), str(op[1]));
+    else if (op[0] === "upsert")
+      parts.push(byte(3), strings(op[1], op[2], json(op[3])));
+    else parts.push(byte(4), strings(op[1], op[2]));
+  });
+  return cat(...parts);
+}
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 class Reader {
   pos = 0;
@@ -175,6 +202,8 @@ const derive = promisify(pbkdf2);
 class Connection {
   private input: AsyncIterator<Buffer>;
   private rest: Buffer = Buffer.alloc(0);
+  /** The protocol version agreed on at login. */
+  version = 0;
   constructor(readonly socket: Socket) {
     socket.on("error", () => {}); // the iterator rejects the outstanding read
     this.input = socket[Symbol.asyncIterator]();
@@ -219,7 +248,7 @@ class Connection {
       1,
       cat(
         Buffer.from("YDB\0"),
-        Buffer.from([3, 0, 3, 0]),
+        Buffer.from([3, 0, 4, 0]),
         u(0),
         str(user ? "SCRAM-SHA-256" : "NONE"),
       ),
@@ -269,12 +298,15 @@ class Connection {
         throw new ProtocolError("server signature mismatch");
     }
     const r = await this.receive(129, 1, true);
-    if (r.take(2).readUInt16LE() !== 3 || r.num() !== 0)
-      throw new ProtocolError("expected protocol v3");
+    this.version = r.take(2).readUInt16LE();
+    if (![3, 4].includes(this.version) || r.num() !== 0)
+      throw new ProtocolError("expected protocol v3 or v4");
     r.done();
   }
 }
 
+export const OLD_SERVER =
+  "batch() needs a newer youdaheDB server: update it and try again";
 export const NOT_RUNNING = "youdaheDB isn't running — open the app";
 export const NOT_INSTALLED = "Install or open the youdaheDB app";
 export const DAMAGED = "the desktop login file is damaged, reopen the app";
@@ -519,6 +551,7 @@ export class Client {
         let sent = false;
         try {
           if (!c || c.socket.destroyed) c = await this.open();
+          if (kind === 8 && c.version < 4) throw new ProtocolError(OLD_SERVER);
           sent = true;
           c.send(kind, 4, data);
           const r = await c.receive(want, 4);
@@ -593,6 +626,17 @@ export class Client {
       cat(opt(start), opt(end), u(count(limit))),
       134,
     );
+  }
+  /**
+   * Writes many keys and documents at once: all of them or none. They apply
+   * in order, with one disk sync for the whole batch, so this is far faster
+   * than one call each. At most 10,000 operations and about 4 MiB. An error
+   * like "batch op 17 ..." counts from 0 and means nothing was written.
+   * After a lost connection the batch is sent again, like a put, which can
+   * overwrite a newer value from another client.
+   */
+  async batch(ops: readonly BatchOp[]) {
+    if (ops.length) await this.request(8, batchBody(ops));
   }
   insert(coll: string, id: string, doc: Document) {
     return this.request(16, strings(coll, id, json(doc)));

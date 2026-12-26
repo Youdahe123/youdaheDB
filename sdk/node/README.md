@@ -37,6 +37,21 @@ poolSize (4), timeoutMs (10000), attempts (3) and tls. Credentials enable SCRAM.
 Use `tls: true` or `tls: { ca, servername }` for a TLS endpoint. The standalone
 server currently speaks plaintext TCP.
 
+To write a lot at once, use `batch`. It's all or nothing, with one disk sync for
+the whole batch, so it's much faster than one call each:
+
+```ts
+await db.batch([
+  ["upsert", "people", "ada", { age: 36 }],
+  ["delete_doc", "people", "bob"],
+  ["put", "greeting", "hi"],
+  ["delete", "old-key"],
+]);
+```
+
+A batch takes at most 10,000 operations and about 4 MiB, so split bigger loads.
+It needs a youdaheDB server newer than 0.1.9.
+
 `docs(collection, { after, limit })` returns a page with `rows` as key/value
 pairs and `next` as a cursor or null. Document operations include insert,
 replace, patch, upsert, getDoc and deleteDoc. Use createIndex, indexes, find,

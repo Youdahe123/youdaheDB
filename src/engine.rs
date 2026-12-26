@@ -622,7 +622,7 @@ pub(crate) fn is_system_key(key: &str) -> bool {
     key.starts_with(SYSTEM_PREFIX)
 }
 
-fn check_user_key(key: &str) -> io::Result<()> {
+pub(crate) fn check_user_key(key: &str) -> io::Result<()> {
     if is_system_key(key) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -761,7 +761,6 @@ impl WriteBatch {
     }
 
     /// The batch's size in the log, checked against the 16 MiB limit.
-    #[cfg(test)]
     pub(crate) fn body(&self) -> usize {
         self.body
     }

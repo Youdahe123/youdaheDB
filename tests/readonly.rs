@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use youdaheDB::client::{Client, Error, FindCond, Options};
+use youdaheDB::client::{Batch, Client, Error, FindCond, Options};
 use youdaheDB::env::{std_env, EnvRef};
 use youdaheDB::graph::Dir;
 use youdaheDB::scram::MIN_ITERATIONS;
@@ -107,6 +107,9 @@ fn a_read_only_user_can_read_but_every_write_is_refused() {
     let mut ro = login(&r, "agent");
     read_only("put", ro.put("k", "new"));
     read_only("delete", ro.delete("k"));
+    let mut batch = Batch::new();
+    batch.put("k", "new").upsert("people", "bob", "{}");
+    read_only("batch", ro.write(&batch));
     read_only("insert", ro.insert("people", "bob", "{}"));
     read_only("replace", ro.replace("people", "ada", "{}"));
     read_only("upsert", ro.upsert("people", "ada", "{}"));
