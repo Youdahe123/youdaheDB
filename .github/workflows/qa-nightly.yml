@@ -68,38 +68,54 @@ jobs:
           path: fuzz/artifacts/
 
   mutants:
-    name: mutation testing (shard ${{ matrix.shard }}/4)
+    name: mutation testing (shard ${{ matrix.shard }}/8)
     if: github.event.schedule == '47 7 * * 0' || inputs.mutants
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal
 
-      - name: Cache cargo-mutants
+      - name: Cache cargo-mutants and cargo-nextest
         uses: actions/cache@v6
         with:
-          path: ~/.cargo/bin/cargo-mutants
-          key: mutants-${{ runner.os }}
+          path: |
+            ~/.cargo/bin/cargo-mutants
+            ~/.cargo/bin/cargo-nextest
+          key: mutants-nextest-${{ runner.os }}
 
-      - name: Install cargo-mutants
-        run: command -v cargo-mutants || cargo install cargo-mutants --locked
+      - name: Install cargo-mutants and cargo-nextest
+        run: |
+          command -v cargo-mutants || cargo install cargo-mutants --locked
+          command -v cargo-nextest || cargo install cargo-nextest --locked
 
       # The on-disk formats and the tree, checked by the unit tests. A
       # surviving mutant is a test gap, reported, not a failure.
+      # nextest stops at the first failing test, so a caught mutant doesn't
+      # wait for the rest of the suite, or for a test it left hanging.
+      # Some mutants loop forever while allocating (read_one with size 0):
+      # the 4 GiB limit fails that test before it takes the machine down.
       - name: Mutate
-        run: >
-          cargo mutants --shard ${{ matrix.shard }}/4 --timeout 300 --no-shuffle
-          --file src/record.rs --file src/wal.rs --file src/sstable.rs
-          --file src/manifest.rs --file src/bloom.rs --file src/memtable.rs
-          -- --lib
-        continue-on-error: true
+        env:
+          MALLOC_ARENA_MAX: 2
+        run: |
+          ulimit -v 4194304
+          code=0
+          cargo mutants --shard ${{ matrix.shard }}/8 --sharding round-robin \
+            --test-tool nextest --cargo-test-arg=--max-fail=1:immediate \
+            --cargo-test-arg=--lib --timeout 300 --no-shuffle \
+            --file src/record.rs --file src/wal.rs --file src/sstable.rs \
+            --file src/manifest.rs --file src/bloom.rs --file src/memtable.rs \
+            || code=$?
+          # 2: some mutants survived, 3: some timed out. Anything else (bad
+          # arguments, tests failing with no mutation) means nothing was tested.
+          case $code in 0|2|3) ;; *) exit "$code" ;; esac
 
       - name: Upload the report
         if: always()
