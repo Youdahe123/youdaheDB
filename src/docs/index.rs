@@ -10,7 +10,7 @@
 //! path. Entries are written in the same batch as their document.
 //!
 //! Locks, in order: document stripes (ascending when more than one), the
-//! registry lock, the definitions mutex, then the engine's own. No scan is
+//! registry lock, the large-batch lock, the definitions mutex, then the engine's own. No scan is
 //! held while taking a lock or writing: keys are collected first.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -543,21 +543,28 @@ impl Engine {
     // The index part of a document write, under its stripe lock: deletes
     // for entries the old document had and the new one doesn't, puts for
     // the reverse. A ready index that would take too many entries refuses
-    // the write; a building one fails instead (in the same batch).
+    // the write; a building one fails instead (in the same batch) and is
+    // added to `failing`. One already there, failed by an earlier document
+    // of the same batch, is no longer maintained.
     pub(super) fn index_changes(
         &self,
         coll: &str,
         id: &str,
         old: Option<&Value>,
         new: Option<&Value>,
+        failing: &mut Vec<Failing>,
         batch: &mut WriteBatch,
-    ) -> DocResult<Vec<Failing>> {
+    ) -> DocResult<()> {
         let defs = self.doc_locks().defs_of(coll);
         let mut total = 0;
         // every building index the write pushes over the cap fails, not
         // just the first: one left building would go ready without it
-        let mut failing = Vec::new();
-        let mut order: Vec<&IndexDef> = defs.iter().filter(|d| d.state.maintained()).collect();
+        let earlier = failing.len();
+        let mut order: Vec<&IndexDef> = defs
+            .iter()
+            .filter(|d| d.state.maintained())
+            .filter(|d| !failing.iter().any(|f| f.coll == coll && f.gen == d.gen))
+            .collect();
         // ready indexes count first: a building one gives way to them
         order.sort_by_key(|d| d.state != IndexState::Ready);
         for def in order {
@@ -574,6 +581,7 @@ impl Engine {
                     )));
                 }
                 failing.push(Failing {
+                    coll: coll.to_string(),
                     gen: def.gen,
                     path: def.path.clone(),
                     reason,
@@ -588,7 +596,7 @@ impl Engine {
                 batch.put(k, "");
             }
         }
-        for f in &failing {
+        for f in &failing[earlier..] {
             if let Some(def) = defs.iter().find(|d| d.gen == f.gen) {
                 let failed = IndexDef {
                     state: IndexState::Failed(f.reason.clone()),
@@ -597,7 +605,7 @@ impl Engine {
                 batch.put(&def_key(coll, f.gen), &failed.to_json());
             }
         }
-        Ok(failing)
+        Ok(())
     }
 
     pub(super) fn has_maintained_indexes(&self, coll: &str) -> bool {
@@ -611,16 +619,11 @@ impl Engine {
     // definitions in the batch. If one went ready meanwhile, it can't fail
     // any more: the write is refused, like any write a ready index can't
     // take. Disk and cache change together under the definitions lock.
-    pub(super) fn commit_failing(
-        &self,
-        coll: &str,
-        failing: Vec<Failing>,
-        batch: WriteBatch,
-    ) -> DocResult<()> {
+    pub(super) fn commit_failing(&self, failing: Vec<Failing>, batch: WriteBatch) -> DocResult<()> {
         let mut defs = self.doc_locks().defs();
         for f in &failing {
             let state = defs
-                .get(coll)
+                .get(&f.coll)
                 .and_then(|ds| ds.iter().find(|d| d.gen == f.gen))
                 .map(|d| d.state.clone());
             match state {
@@ -642,7 +645,7 @@ impl Engine {
         }
         self.write_system(batch).map_err(super::batch_error)?;
         for f in failing {
-            set_state_locked(&mut defs, coll, f.gen, IndexState::Failed(f.reason));
+            set_state_locked(&mut defs, &f.coll, f.gen, IndexState::Failed(f.reason));
         }
         Ok(())
     }
@@ -1013,13 +1016,14 @@ impl Engine {
 
 /// A building index a write is failing.
 pub(super) struct Failing {
+    coll: String,
     gen: u64,
     path: String,
     reason: String,
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 fn set_state_locked(
     defs: &mut BTreeMap<String, Arc<Vec<IndexDef>>>,

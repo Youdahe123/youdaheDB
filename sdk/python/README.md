@@ -42,6 +42,21 @@ uses SCRAM when credentials are supplied. Timeout is in seconds. Pass
 `tls=True` or a verifying SSL context when connecting through a TLS endpoint.
 The standalone server currently speaks plaintext TCP.
 
+To write a lot at once, use `batch`. It's all or nothing, with one disk sync for
+the whole batch, so it's much faster than one call each:
+
+```python
+db.batch([
+    ("upsert", "people", "ada", {"age": 36}),
+    ("delete_doc", "people", "bob"),
+    ("put", "greeting", "hi"),
+    ("delete", "old-key"),
+])
+```
+
+A batch takes at most 10,000 operations and about 4 MiB, so split bigger loads.
+It needs a youdaheDB server newer than 0.1.9.
+
 Use `docs(collection, after=cursor, limit=100)` to page. Each page contains
 `rows` as key/value pairs and `next` as a cursor or None. Document operations
 include insert, replace, patch, upsert, get_doc and delete_doc. Use create_index,

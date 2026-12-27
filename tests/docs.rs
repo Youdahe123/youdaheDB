@@ -87,8 +87,9 @@ fn the_server_picks_the_newest_common_version() {
         (1, 2, 2),
         (2, 2, 2),
         (3, 3, 3),
-        (1, 9, 3),
-        (2, 9, 3),
+        (4, 4, 4),
+        (1, 9, 4),
+        (3, 9, 4),
     ] {
         let (_s, r) = raw(addr, min, max);
         assert!(
@@ -96,7 +97,7 @@ fn the_server_picks_the_newest_common_version() {
             "{min}..{max}: {r:?}"
         );
     }
-    for (min, max) in [(4, 9), (0, 0)] {
+    for (min, max) in [(5, 9), (0, 0)] {
         let (mut s, r) = raw(addr, min, max);
         assert_eq!(code(&r), ErrorCode::UNSUPPORTED_VERSION, "{min}..{max}");
         // and the server closes
@@ -279,7 +280,7 @@ fn malformed_document_bodies_are_refused() {
 fn the_client_does_documents() {
     let srv = start();
     let mut c = Client::connect(srv.server.local_addr()).unwrap();
-    assert_eq!(c.protocol_version(), 3);
+    assert_eq!(c.protocol_version(), 4);
     c.insert("users", "ada", r#"{"name":"Ada"}"#).unwrap();
     let e = c.insert("users", "ada", "{}").unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::CONFLICT));

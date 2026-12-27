@@ -1,4 +1,4 @@
-//! The wire protocol, versions 1 to 3 (#19, #127, #147). `docs/protocol.md` is the full
+//! The wire protocol, versions 1 to 4 (#19, #127, #147, #212). `docs/protocol.md` is the full
 //! description; this module encodes and decodes it for the server and for
 //! clients.
 //!
@@ -16,16 +16,17 @@
 use std::io::{self, Read};
 use std::time::Duration;
 
+use crate::docs::{Op, MAX_BATCH_OPS};
 use crate::graph::traverse::{Hop, HopStats, Mode, Path, Step, Way, MAX_HOPS};
 use crate::graph::Dir;
 
 /// First bytes of a Hello body, so a stray client fails at once.
 pub const MAGIC: [u8; 4] = *b"YDB\0";
 /// The newest protocol version this side speaks.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 /// The oldest version this side still speaks. Version 2 adds the document
-/// requests (#127) and version 3 the graph requests (#147); a session at an
-/// older version refuses them.
+/// requests (#127), version 3 the graph requests (#147) and version 4 batch
+/// writes (#212); a session at an older version refuses them.
 pub const MIN_VERSION: u16 = 1;
 /// Bytes of a frame after `len` and before the body: kind, flags, id.
 pub const HEADER_LEN: usize = 6;
@@ -63,6 +64,8 @@ pub mod kind {
     pub const SCAN: u8 = 0x06;
     /// One SCRAM-SHA-256 message from the client, during the handshake (#117).
     pub const AUTH: u8 = 0x07;
+    // batch writes (#212), since version 4
+    pub const WRITE_BATCH: u8 = 0x08;
     /// Version 2: JSON documents (#127).
     pub const DOC_INSERT: u8 = 0x10;
     pub const DOC_GET: u8 = 0x11;
@@ -89,6 +92,7 @@ pub mod kind {
     pub const GRAPH_NODES: u8 = 0x28;
     /// Version 3: multi-hop traversals (#99, #129).
     pub const GRAPH_TRAVERSE: u8 = 0x29;
+    // 0x2A is kept for batched graph writes (#148)
     /// Version 3: one SQL statement over document collections.
     pub const SQL: u8 = 0x30;
     /// Reserved for upgrading the connection to TLS, not yet accepted.
@@ -176,6 +180,11 @@ pub enum Request {
         start: Option<String>,
         end: Option<String>,
         limit: u32,
+    },
+    /// Version 4. Puts, deletes and document writes, all or nothing, at
+    /// most [`MAX_BATCH_OPS`]. Answered with Ok, or one error for them all.
+    WriteBatch {
+        ops: Vec<Op>,
     },
     /// A SCRAM message (client-first or client-final), only between Hello
     /// and Welcome.
@@ -426,6 +435,7 @@ impl Request {
             | Request::GraphNodes { .. }
             | Request::GraphTraverse { .. }
             | Request::Sql { .. } => 3,
+            Request::WriteBatch { .. } => 4,
             _ => 1,
         }
     }
@@ -437,6 +447,7 @@ impl Request {
         match self {
             Request::Put { .. }
             | Request::Delete { .. }
+            | Request::WriteBatch { .. }
             | Request::DocInsert { .. }
             | Request::DocReplace { .. }
             | Request::DocUpsert { .. }
@@ -628,6 +639,22 @@ impl Writer {
     }
 }
 
+// a batch operation's tag, before its fields
+const OP_PUT: u8 = 1;
+const OP_DELETE: u8 = 2;
+const OP_UPSERT: u8 = 3;
+const OP_DELETE_DOC: u8 = 4;
+
+/// Bytes an operation takes in a WRITE_BATCH body.
+pub(crate) fn op_len(op: &Op) -> usize {
+    1 + match op {
+        Op::Put { key, value } => 8 + key.len() + value.len(),
+        Op::Delete { key } => 4 + key.len(),
+        Op::Upsert { coll, id, doc } => 12 + coll.len() + id.len() + doc.len(),
+        Op::DeleteDoc { coll, id } => 8 + coll.len() + id.len(),
+    }
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -718,6 +745,26 @@ impl<'a> Reader<'a> {
         }
         Ok(s)
     }
+    fn op(&mut self) -> Result<Op, WireError> {
+        Ok(match self.u8("operation")? {
+            OP_PUT => Op::Put {
+                key: self.key()?,
+                value: self.json("value")?,
+            },
+            OP_DELETE => Op::Delete { key: self.key()? },
+            OP_UPSERT => Op::Upsert {
+                coll: self.name("collection")?,
+                id: self.name("id")?,
+                doc: self.json("document")?,
+            },
+            OP_DELETE_DOC => Op::DeleteDoc {
+                coll: self.name("collection")?,
+                id: self.name("id")?,
+            },
+            t => return Err(WireError::bad(format!("unknown operation {t}"))),
+        })
+    }
+    // a string up to a largest value
     fn json(&mut self, what: &str) -> Result<String, WireError> {
         let s = self.str(what)?;
         if s.len() > MAX_VALUE_LEN {
@@ -775,6 +822,34 @@ impl Request {
                 w = Writer::frame(kind::PUT, id);
                 w.str(key);
                 w.str(value);
+            }
+            Request::WriteBatch { ops } => {
+                w = Writer::frame(kind::WRITE_BATCH, id);
+                w.u32(ops.len() as u32);
+                for op in ops {
+                    match op {
+                        Op::Put { key, value } => {
+                            w.u8(OP_PUT);
+                            w.str(key);
+                            w.str(value);
+                        }
+                        Op::Delete { key } => {
+                            w.u8(OP_DELETE);
+                            w.str(key);
+                        }
+                        Op::Upsert { coll, id, doc } => {
+                            w.u8(OP_UPSERT);
+                            w.str(coll);
+                            w.str(id);
+                            w.str(doc);
+                        }
+                        Op::DeleteDoc { coll, id } => {
+                            w.u8(OP_DELETE_DOC);
+                            w.str(coll);
+                            w.str(id);
+                        }
+                    }
+                }
             }
             Request::Delete { key } => {
                 w = Writer::frame(kind::DELETE, id);
@@ -1048,6 +1123,23 @@ impl Request {
                 Request::Put { key, value }
             }
             kind::DELETE => Request::Delete { key: r.key()? },
+            kind::WRITE_BATCH => {
+                // the shortest operation is a tag and an empty key
+                let n = r.count("batch count", 5)?;
+                if n > MAX_BATCH_OPS {
+                    return Err(WireError::new(
+                        ErrorCode::TOO_LARGE,
+                        format!("batch of {n} operations is over the limit of {MAX_BATCH_OPS}"),
+                    ));
+                }
+                let mut ops = Vec::with_capacity(n);
+                for i in 0..n {
+                    ops.push(r.op().map_err(|e| {
+                        WireError::new(e.code, format!("batch op {i}: {}", e.message))
+                    })?);
+                }
+                Request::WriteBatch { ops }
+            }
             kind::SCAN => {
                 let start = r.opt("start")?;
                 let end = r.opt("end")?;
@@ -2011,6 +2103,82 @@ mod tests {
         let mut lying = vec![0u8; TRAVERSAL_FIXED];
         lying[TRAVERSAL_FIXED - 8..TRAVERSAL_FIXED - 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(Response::decode(kind::TRAVERSAL, &lying).is_err());
+    }
+
+    #[test]
+    fn batch_bodies_round_trip_and_mangled_ones_are_errors() {
+        let ops = vec![
+            Op::Put {
+                key: "k é".into(),
+                value: "".into(),
+            },
+            Op::Delete { key: "".into() },
+            Op::Upsert {
+                coll: "people".into(),
+                id: "ada".into(),
+                doc: r#"{"a":1}"#.into(),
+            },
+            Op::DeleteDoc {
+                coll: "people".into(),
+                id: "bob".into(),
+            },
+        ];
+        let req = Request::WriteBatch { ops: ops.clone() };
+        assert_eq!(req.since(), 4);
+        assert!(req.is_write());
+        let frame = req.encode(9);
+        let body = &frame[4 + HEADER_LEN..];
+        assert_eq!(body.len(), 4 + ops.iter().map(op_len).sum::<usize>());
+        assert_eq!(Request::decode(kind::WRITE_BATCH, body).unwrap(), req);
+        let code = |b: &[u8]| Request::decode(kind::WRITE_BATCH, b).unwrap_err().code;
+        for cut in 0..body.len() {
+            assert_eq!(code(&body[..cut]), ErrorCode::BAD_REQUEST, "cut at {cut}");
+        }
+        let mut long = body.to_vec();
+        long.push(0);
+        assert_eq!(code(&long), ErrorCode::BAD_REQUEST);
+        // a count that lies, and tags that don't exist
+        assert_eq!(code(&[0xFF, 0xFF, 0xFF, 0xFF, 0]), ErrorCode::BAD_REQUEST);
+        for tag in [0, 5, 255] {
+            let mut b = body.to_vec();
+            b[4] = tag;
+            let e = Request::decode(kind::WRITE_BATCH, &b).unwrap_err();
+            assert_eq!(e.code, ErrorCode::BAD_REQUEST);
+            assert!(e.message.starts_with("batch op 0: "), "{}", e.message);
+        }
+        // the operation limit, exactly
+        for (n, ok) in [(0, true), (MAX_BATCH_OPS, true), (MAX_BATCH_OPS + 1, false)] {
+            let ops = vec![Op::Delete { key: "".into() }; n];
+            let f = split(&Request::WriteBatch { ops }.encode(1));
+            match Request::decode(f.kind, &f.body) {
+                Ok(_) => assert!(ok, "{n}"),
+                Err(e) => assert!(!ok && e.code == ErrorCode::TOO_LARGE, "{n}: {}", e.message),
+            }
+        }
+        // an oversized field is named with its operation
+        let ops = vec![
+            Op::Delete { key: "k".into() },
+            Op::Delete {
+                key: "k".repeat(MAX_KEY_LEN + 1),
+            },
+        ];
+        let f = split(&Request::WriteBatch { ops }.encode(1));
+        let e = Request::decode(f.kind, &f.body).unwrap_err();
+        assert_eq!(e.code, ErrorCode::TOO_LARGE);
+        assert!(e.message.starts_with("batch op 1: "), "{}", e.message);
+        // random damage never panics
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        for _ in 0..5000 {
+            let mut b = body.to_vec();
+            for _ in 0..3 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let i = (seed % b.len() as u64) as usize;
+                b[i] = (seed >> 32) as u8;
+            }
+            let _ = Request::decode(kind::WRITE_BATCH, &b);
+        }
     }
 
     #[test]

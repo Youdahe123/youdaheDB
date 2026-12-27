@@ -33,13 +33,15 @@
 //! **Retries.** Every operation is idempotent, so a transient failure
 //! (the network, `BUSY`, `SHUTTING_DOWN`) is retried on a new connection,
 //! after a random wait that doubles each time ([`Retry`]). One thing to
-//! know: a PUT or DELETE whose answer was lost may have happened. Retrying
+//! know: a PUT, DELETE or batch whose answer was lost may have happened. Retrying
 //! it then writes again, and that can overwrite a newer value another
 //! client wrote in between.
 
+mod batch;
 mod pool;
 
 pub use crate::wire::FindCond;
+pub use batch::Batch;
 pub use pool::{Pool, PooledClient};
 
 use std::collections::VecDeque;
@@ -465,7 +467,7 @@ impl Client {
     }
 
     /// The protocol version of the open connection, 0 when not connected.
-    /// Documents need version 2, graphs version 3.
+    /// Documents need version 2, graphs version 3, batches version 4.
     pub fn protocol_version(&self) -> u16 {
         if self.stream.is_some() {
             self.version
@@ -1040,6 +1042,7 @@ impl Client {
             | Request::Sql { .. } => kind::VALUE,
             Request::Put { .. }
             | Request::Delete { .. }
+            | Request::WriteBatch { .. }
             | Request::DocInsert { .. }
             | Request::DocReplace { .. }
             | Request::DocUpsert { .. }
@@ -1128,12 +1131,7 @@ impl Client {
     /// Answers once the write is durable on the server.
     pub fn put(&mut self, key: &str, value: &str) -> Result<()> {
         check_key(key)?;
-        if value.len() > MAX_VALUE_LEN {
-            return Err(Error::InvalidInput(format!(
-                "value is {} bytes; the limit is {MAX_VALUE_LEN}",
-                value.len()
-            )));
-        }
+        check_value(value)?;
         let req = Request::Put {
             key: key.to_string(),
             value: value.to_string(),
@@ -1525,6 +1523,16 @@ fn check_key(key: &str) -> Result<()> {
         return Err(Error::InvalidInput(format!(
             "key is {} bytes; the limit is {MAX_KEY_LEN}",
             key.len()
+        )));
+    }
+    Ok(())
+}
+
+fn check_value(value: &str) -> Result<()> {
+    if value.len() > MAX_VALUE_LEN {
+        return Err(Error::InvalidInput(format!(
+            "value is {} bytes; the limit is {MAX_VALUE_LEN}",
+            value.len()
         )));
     }
     Ok(())

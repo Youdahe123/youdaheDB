@@ -5,19 +5,19 @@ use crate::env::dying::{Dying, DyingEnv};
 use crate::env::MemEnv;
 use std::time::{Duration, Instant};
 
-fn db(seed: u64) -> (Arc<MemEnv>, Engine) {
+pub(in crate::docs) fn db(seed: u64) -> (Arc<MemEnv>, Engine) {
     let m = Arc::new(MemEnv::new(seed));
     let env: EnvRef = m.clone();
     let e = Engine::open_with_env(&env, "db").unwrap();
     (m, e)
 }
 
-fn j(s: &str) -> Value {
+pub(in crate::docs) fn j(s: &str) -> Value {
     json::parse(s, Limits::default()).unwrap()
 }
 
 // waits until no index of `coll` is building or dropping
-fn settle(e: &Engine, coll: &str) {
+pub(in crate::docs) fn settle(e: &Engine, coll: &str) {
     let t = Instant::now();
     loop {
         let busy = e
@@ -53,7 +53,7 @@ fn find_all(e: &Engine, coll: &str, path: &str, cond: &Cond, page: usize) -> Vec
 }
 
 // the index on disk must be exactly what the documents imply
-fn assert_exact(e: &Engine, coll: &str) {
+pub(in crate::docs) fn assert_exact(e: &Engine, coll: &str) {
     for def in e.indexes(coll).unwrap() {
         let prefix = entry_prefix(coll, def.gen);
         let scan = e

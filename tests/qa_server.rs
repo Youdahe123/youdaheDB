@@ -227,7 +227,7 @@ fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
 #[test]
 fn handshake_errors_echo_the_request_id_and_close() {
     let (_d, _e, server) = start(|_| {});
-    for (min, max) in [(0u16, 0u16), (2, 1), (1, 0), (4, u16::MAX)] {
+    for (min, max) in [(0u16, 0u16), (2, 1), (1, 0), (5, u16::MAX)] {
         let mut c = Client::raw(&server);
         c.s.write_all(&hello(min, max).encode(4242)).unwrap();
         let (id, r) = c.recv().unwrap();
@@ -246,7 +246,7 @@ fn handshake_errors_echo_the_request_id_and_close() {
         (
             77,
             Response::Welcome {
-                version: 3,
+                version: 4,
                 capabilities: 0
             }
         )

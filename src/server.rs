@@ -867,7 +867,7 @@ fn doc_error(e: crate::docs::DocError) -> Response {
     use crate::docs::DocError;
     let code = match &e {
         DocError::Invalid(_) => ErrorCode::INVALID_DOCUMENT,
-        DocError::TooLarge(_) => ErrorCode::TOO_LARGE,
+        DocError::TooLarge(_) | DocError::BatchTooLarge(_) => ErrorCode::TOO_LARGE,
         DocError::Conflict => ErrorCode::CONFLICT,
         DocError::NotFound => ErrorCode::NOT_FOUND,
         DocError::Building(_) => ErrorCode::INDEX_BUILDING,
@@ -1037,6 +1037,17 @@ fn execute(shared: &Shared, req: Request, readonly: bool) -> (Response, Option<R
             .put(&key, &value)
             .map_or_else(engine_error, |()| Response::Ok),
         Request::Delete { key } => db.delete(&key).map_or_else(engine_error, |()| Response::Ok),
+        Request::WriteBatch { ops } => match db.write_ops(&ops) {
+            Ok(()) => Response::Ok,
+            Err(e) => {
+                // the code of what went wrong, the message naming the operation
+                let message = e.to_string();
+                match doc_error(e.error) {
+                    Response::Error { code, .. } => Response::Error { code, message },
+                    r => r,
+                }
+            }
+        },
         Request::DocInsert { coll, id, doc } => {
             match crate::docs::parse_document(&doc).and_then(|d| db.doc_insert(&coll, &id, &d)) {
                 Ok(()) => Response::Ok,

@@ -1,4 +1,4 @@
-"""Native youdaheDB v3 client. Each checked-out socket serves one request at a time."""
+"""Native youdaheDB client (protocol v3 and v4). Each checked-out socket serves one request at a time."""
 
 import asyncio
 import base64
@@ -54,6 +54,28 @@ def _page(after, limit):
     if not 1 <= limit <= 1000:
         raise ValueError("limit must be 1 to 1000")
     return _opt(after) + _u(limit)
+
+
+_MAX_BATCH = 10_000
+_BATCH_OPS = {"put": (1, 2), "delete": (2, 1), "upsert": (3, 3), "delete_doc": (4, 2)}
+
+
+def _batch(ops):
+    """The body of a WRITE_BATCH: a count, then each operation's tag and fields."""
+    if len(ops) > _MAX_BATCH:
+        raise ValueError(f"a batch takes at most {_MAX_BATCH} operations")
+    parts = [_u(len(ops))]
+    for i, (name, *args) in enumerate(ops):
+        tag, arity = _BATCH_OPS.get(name, (0, 0))
+        if not tag or len(args) != arity:
+            raise ValueError(
+                f"batch op {i}: use put(key, value), delete(key), "
+                "upsert(collection, id, doc) or delete_doc(collection, id)"
+            )
+        if name == "upsert":
+            args[2] = _json(args[2])
+        parts += [bytes([tag]), _strings(*args)]
+    return b"".join(parts)
 
 
 class _Reader:
@@ -149,7 +171,8 @@ def _receive(sock, kind, request_id, handshake=False):
 
 
 def _login(sock, user, password):
-    hello = struct.pack("<4sHHI", b"YDB\0", 3, 3, 0)
+    """Says hello, logs in, and returns the protocol version agreed on."""
+    hello = struct.pack("<4sHHI", b"YDB\0", 3, 4, 0)
     _send(sock, 1, 1, hello + _s("SCRAM-SHA-256" if user else "NONE"))
     if user:
         nonce = secrets.token_hex(24)
@@ -185,11 +208,14 @@ def _login(sock, user, password):
             raise ProtocolError("server signature mismatch")
         r.done()
     r = _receive(sock, 129, 1, True)
-    if r.num(2) != 3 or r.num() != 0:
-        raise ProtocolError("expected protocol v3")
+    version = r.num(2)
+    if version not in (3, 4) or r.num() != 0:
+        raise ProtocolError("expected protocol v3 or v4")
     r.done()
+    return version
 
 
+OLD_SERVER = "batch() needs a newer youdaheDB server: update it and try again"
 NOT_RUNNING = "youdaheDB isn't running — open the app"
 NOT_INSTALLED = "Install or open the youdaheDB app"
 DAMAGED = "the desktop login file is damaged, reopen the app"
@@ -346,11 +372,11 @@ class Client:
             self._closed = True
             while True:
                 try:
-                    sock = self._pool.get_nowait()
+                    entry = self._pool.get_nowait()
                 except queue.Empty:
                     break
-                if sock:
-                    sock.close()
+                if entry:
+                    entry[0].close()
 
     def _connect(self):
         try:
@@ -381,12 +407,12 @@ class Client:
         return True
 
     def _open(self):
+        """A logged-in socket and the protocol version it speaks."""
         sock = self._connect()
         try:
             if self._tls:
                 sock = self._tls.wrap_socket(sock, server_hostname=self._address[0])
-            _login(sock, *self._login)
-            return sock
+            return sock, _login(sock, *self._login)
         except BaseException:
             sock.close()
             raise
@@ -395,7 +421,7 @@ class Client:
         if self._closed:
             raise RuntimeError("client closed")
         try:
-            sock = self._pool.get(timeout=self._timeout)
+            sock, version = self._pool.get(timeout=self._timeout) or (None, 0)
         except queue.Empty:
             raise TimeoutError("pool checkout timed out") from None
         try:
@@ -405,7 +431,9 @@ class Client:
                     if self._closed:
                         raise RuntimeError("client closed")
                     if not sock:
-                        sock = self._open()
+                        sock, version = self._open()
+                    if kind == 8 and version < 4:
+                        raise ProtocolError(OLD_SERVER)
                     sent = True
                     _send(sock, kind, 4, data)
                     r = _receive(sock, want, 4)
@@ -455,7 +483,7 @@ class Client:
                     if sock:
                         sock.close()
                 else:
-                    self._pool.put_nowait(sock)
+                    self._pool.put_nowait(sock and (sock, version))
 
     def ping(self):
         self._call(2, want=130)
@@ -477,6 +505,21 @@ class Client:
         if not 1 <= limit <= 1000:
             raise ValueError("limit must be 1 to 1000")
         return self._call(6, _opt(start) + _opt(end) + _u(limit), 134)
+
+    def batch(self, ops):
+        """Writes many keys and documents at once: all of them or none.
+
+        Each operation is a sequence: ("put", key, value), ("delete", key),
+        ("upsert", collection, id, doc) or ("delete_doc", collection, id).
+        They apply in order, with one disk sync for the whole batch, so this
+        is far faster than one call each. At most 10,000 operations and about
+        4 MiB. An error like "batch op 17 ..." counts from 0 and means nothing
+        was written. After a lost connection the batch is sent again, like a
+        put, which can overwrite a newer value from another client.
+        """
+        ops = list(ops)
+        if ops:
+            self._call(8, _batch(ops))
 
     def insert(self, collection, id, doc):
         self._call(16, _strings(collection, id, _json(doc)))

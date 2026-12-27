@@ -1,6 +1,6 @@
-# youdaheDB wire protocol, versions 1 to 3
+# youdaheDB wire protocol, versions 1 to 4
 
-The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)) and version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)); everything else is the same in all three. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
+The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)) version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)) and version 4 [batch writes](#batch-writes) ([#212](https://github.com/Youdahe123/youdaheDB/issues/212)); everything else is the same in all four. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
 
 ## Frames
 
@@ -35,7 +35,7 @@ A body with a field cut short, a string length past the end, invalid UTF-8, a pr
    - `capabilities: u32`, reserved, send 0
    - `mechanism: str`, how the client will authenticate
 2. If the mechanism is `SCRAM-SHA-256`, the client logs in with AUTH frames (see [Logging in](#logging-in)).
-3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak: `min(max_version, 3)`, if that is at least `min_version` and at least 1. The connection speaks that version until it closes. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
+3. The server answers **Welcome** (`version: u16`, `capabilities: u32`), with the highest version both sides speak: `min(max_version, 4)`, if that is at least `min_version` and at least 1. The connection speaks that version until it closes. The Welcome carries the Hello's id. With no version in common the server answers `UNSUPPORTED_VERSION` and closes.
 4. Any request other than AUTH before a Welcome is answered `HANDSHAKE_REQUIRED`, and the server closes. Every error during the handshake closes the connection, `BAD_REQUEST` included (a bad magic, a truncated Hello, flags set).
 
 A server offers exactly one mechanism:
@@ -92,6 +92,7 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x05` | DELETE | `key: str` | OK |
 | `0x06` | SCAN | `start: opt str`, `end: opt str`, `limit: u32` | ROWS |
 | `0x07` | AUTH | `data: str`, a SCRAM message; only between Hello and Welcome (afterwards `BAD_REQUEST`) | AUTH_REPLY |
+| `0x08` | WRITE_BATCH | see [Batch writes](#batch-writes) | OK |
 | `0x10` | DOC_INSERT | `collection: str`, `id: str`, `doc: str` | OK |
 | `0x11` | DOC_GET | `collection: str`, `id: str` | VALUE |
 | `0x12` | DOC_REPLACE | `collection: str`, `id: str`, `doc: str` | OK |
@@ -116,11 +117,11 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x29` | GRAPH_TRAVERSE | see [Traversals](#traversals) | TRAVERSAL |
 | `0x7F` | STARTTLS | reserved | – |
 
-Kinds `0x10`–`0x1B` need version 2 and kinds `0x20`–`0x29` version 3. On an older connection they are answered `BAD_REQUEST`, or `TOO_LARGE` if a field is over the decode limits, and the connection stays open.
+Kinds `0x10`–`0x1B` need version 2 kinds `0x20`–`0x29` version 3, and kind `0x08` version 4. On an older connection they are answered `BAD_REQUEST`, or `TOO_LARGE` if a field is over the decode limits, and the connection stays open.
 
 Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. Upgrading: a database written before #127 that holds such keys keeps them on disk, but they can no longer be read through the key-value API. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
 
-PUT and DELETE are acknowledged once the write is durable: in the write-ahead log and fsynced. If the connection drops before the answer arrives, the client cannot know whether the write happened. Both are idempotent, so retrying is safe.
+PUT, DELETE and WRITE_BATCH are acknowledged once the write is durable: in the write-ahead log and fsynced. If the connection drops before the answer arrives, the client cannot know whether the write happened. All three are idempotent, so retrying is safe, though a retry can overwrite a newer value another client wrote in between.
 
 ## Responses
 
@@ -165,6 +166,37 @@ What each request does:
 Each write is atomic and acknowledged once durable, like PUT. Writes to one document are serialized, so two inserts of one id can't both succeed and concurrent patches don't lose each other's changes. A malformed name, id, document or patch is answered `INVALID_DOCUMENT`, with a message giving the byte offset of a JSON error.
 
 Retrying after a dropped connection: replace, upsert and patch give the same result twice. A retried insert may answer `CONFLICT` for its own first attempt, and a retried delete `NOT_FOUND`; read the document to tell. The Rust client never resends an insert.
+
+## Batch writes
+
+WRITE_BATCH writes many keys and documents in one request, all or nothing, with one fsync. The body is `count: u32`, then that many operations, each a tag and its fields:
+
+| tag: `u8` | operation | fields |
+|---|---|---|
+| 1 | put | `key: str`, `value: str` |
+| 2 | delete | `key: str` |
+| 3 | upsert a document | `collection: str`, `id: str`, `doc: str` |
+| 4 | delete a document | `collection: str`, `id: str` |
+
+- **Order:** operations apply in order, and the last one on a key or document wins. Keys and documents can mix, and collections too.
+- **Atomic:** a crash leaves the whole batch or none of it, and so does an error. A SCAN sees all of it or none; separate GETs can straddle it. It isn't a transaction: nothing in it can depend on what is stored.
+- **Missing targets:** deleting a key or document that doesn't exist is fine, unlike DOC_DELETE.
+- **Limits:** 10,000 operations, the usual limits on each key, value and document, and the usual request frame, about 4 MiB. The batch may take at most 16 MiB in the log with its documents' index entries, so many documents with large indexed arrays can pass it. Over a limit: `TOO_LARGE`.
+- **Errors:** the code is what the operation alone would get. The message names the first operation at fault, counting from 0: `batch op 17 (people/ada): ...`. Nothing was written, except that after `ENGINE` the outcome is unknown, as for a PUT.
+- **Indexes:** a document that a ready index can't take refuses the batch. An index still being built is marked failed instead, as for a single write.
+
+Measured with one client loading 1 KiB documents over loopback on an M-series Mac (`cargo test --release --test bench_batch -- --ignored --nocapture`), and a second client writing one small document at a time meanwhile:
+
+| documents per batch | documents/s | with one index | second client's median write | p99 |
+|---|---|---|---|---|
+| no batch | 253 | 255 | 8 ms | 9 ms |
+| 10 | 2,067 | 2,068 | 8 ms | 16 ms |
+| 100 | 10,973 | 10,459 | 11 ms | 20 ms |
+| 1,000 | 28,951 | 31,466 | 20 ms | 229 ms |
+
+Batches of about 100 get most of the speed without holding up other writers for long.
+
+An empty batch is answered OK. Kind `0x2A` is kept for batched graph writes.
 
 ## Graphs
 
@@ -264,7 +296,7 @@ Every write keeps index entries in the same atomic batch as its document, so aft
 | 11 | NOT_FOUND | no | version 2: DOC_REPLACE, DOC_PATCH or DOC_DELETE of a document that doesn't exist; DROP_INDEX or FIND with no such index. Version 3: removing a node or edge that doesn't exist, or an edge to a missing node |
 | 12 | INVALID_DOCUMENT | no | version 2: a bad collection name, id, document, patch, index path or find condition. Version 3: a bad graph name, node id, label, properties or neighbours cursor |
 | 13 | INDEX_BUILDING | no | version 2: FIND on an index still being built; retry later |
-| 14 | READ_ONLY | no | the logged-in user is read-only and the request writes: PUT, DELETE, DOC_INSERT, DOC_REPLACE, DOC_UPSERT, DOC_PATCH, DOC_DELETE, CREATE_INDEX, DROP_INDEX, GRAPH_ADD_NODE, GRAPH_REMOVE_NODE, GRAPH_ADD_EDGE, GRAPH_REMOVE_EDGE, and SQL unless the statement starts with the SELECT keyword and parses as a SELECT. Nothing ran |
+| 14 | READ_ONLY | no | the logged-in user is read-only and the request writes: PUT, DELETE, WRITE_BATCH, DOC_INSERT, DOC_REPLACE, DOC_UPSERT, DOC_PATCH, DOC_DELETE, CREATE_INDEX, DROP_INDEX, GRAPH_ADD_NODE, GRAPH_REMOVE_NODE, GRAPH_ADD_EDGE, GRAPH_REMOVE_EDGE, and SQL unless the statement starts with the SELECT keyword and parses as a SELECT. Nothing ran |
 
 A client must treat a code it doesn't know as a generic failure: new codes can arrive without a new version.
 

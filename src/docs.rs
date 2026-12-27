@@ -19,11 +19,13 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::engine::{Engine, WriteBatch};
 
+pub mod batch;
 pub mod enc;
 pub mod index;
 pub mod sql;
 
 use crate::json::{self, Limits, Value};
+pub use batch::{BatchError, Op, MAX_BATCH_OPS};
 pub use index::{Cond, FindPage, IndexDef, IndexState};
 
 /// Lock stripes for single-document read-modify-write.
@@ -47,6 +49,8 @@ pub enum DocError {
     /// The normalized document is over [`MAX_DOC_LEN`] bytes (or has more
     /// than the parser's item limit of members and elements).
     TooLarge(usize),
+    /// A batch over the limit on its operations or its size in the log.
+    BatchTooLarge(String),
     /// Insert of an id that already exists.
     Conflict,
     /// Replace or patch of a document that doesn't exist; or a find or
@@ -72,6 +76,7 @@ impl std::fmt::Display for DocError {
                 Limits::default().max_items
             ),
             DocError::Conflict => f.write_str("a document with that id already exists"),
+            DocError::BatchTooLarge(why) => write!(f, "the batch is too large: {why}"),
             DocError::NotFound => f.write_str("no document with that id"),
             DocError::Building(p) => write!(
                 f,
@@ -97,6 +102,9 @@ pub(crate) struct Locks {
     stripes: Vec<Mutex<()>>,
     // first inserts take this too, so a collection is registered once
     registry: Mutex<()>,
+    // held by the one batch being built that is past `batch::LARGE`; taken
+    // after the stripes and the registry, before the definitions
+    large: Mutex<()>,
     indexes: index::Indexes,
 }
 
@@ -105,6 +113,7 @@ impl Default for Locks {
         Locks {
             stripes: (0..STRIPES).map(|_| Mutex::new(())).collect(),
             registry: Mutex::new(()),
+            large: Mutex::new(()),
             indexes: index::Indexes::default(),
         }
     }
@@ -250,8 +259,15 @@ impl Engine {
         new: Option<(&Value, String)>,
     ) -> DocResult<()> {
         let mut batch = WriteBatch::new();
-        let failing =
-            self.index_changes(coll, id, old, new.as_ref().map(|(v, _)| *v), &mut batch)?;
+        let mut failing = Vec::new();
+        self.index_changes(
+            coll,
+            id,
+            old,
+            new.as_ref().map(|(v, _)| *v),
+            &mut failing,
+            &mut batch,
+        )?;
         let _registry = match new {
             None => {
                 batch.delete(&doc_key(coll, id));
@@ -271,15 +287,18 @@ impl Engine {
                 }
             }
         };
+        self.commit_doc_batch(failing, batch)
+    }
+
+    fn commit_doc_batch(&self, failing: Vec<index::Failing>, batch: WriteBatch) -> DocResult<()> {
         if failing.is_empty() {
-            self.write_system(batch).map_err(batch_error)?;
+            self.write_system(batch).map_err(batch_error)
         } else {
             // the indexes' states are checked and changed under the
             // definitions lock, held through the commit, so the backfill
             // can't mark one ready in between
-            self.commit_failing(coll, failing, batch)?;
+            self.commit_failing(failing, batch)
         }
-        Ok(())
     }
 
     // the stored document, read only when an index needs it
