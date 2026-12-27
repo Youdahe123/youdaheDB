@@ -880,4 +880,72 @@ mod tests {
         assert_eq!(wal.bytes_written(), 0);
         std::fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn a_batch_at_the_size_limit_is_written_and_one_byte_past_is_refused() {
+        let path = "test_wal_batch_limit.wal";
+        let _ = std::fs::remove_file(path);
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
+        let full = "v".repeat(record::MAX_VALUE_LEN);
+        // five entries of 9 bytes besides their values
+        let last = "v".repeat(record::MAX_BATCH_BODY - 3 * full.len() - 5 * 9 - 100);
+        let over = format!("{last}v");
+        let short = &full[..100];
+        let batch = |last| {
+            [
+                ("a", Some(&*full)),
+                ("b", Some(&*full)),
+                ("c", Some(&*full)),
+                ("d", Some(short)),
+                ("e", Some(last)),
+            ]
+        };
+        let before = wal.len();
+        let err = wal.append_batch(&batch(&over)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(wal.len(), before, "a refused batch writes nothing");
+        wal.append_batch(&batch(&last)).unwrap();
+        assert_eq!(
+            wal.len() - before,
+            16 + record::MAX_BATCH_BODY as u64,
+            "exactly at the limit"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_version_1_log_says_so_and_takes_no_appends() {
+        let path = "test_wal_v1_legacy.wal";
+        std::fs::write(path, record::header(WAL_MAGIC_V1, 7)).unwrap();
+        let mut wal = Wal::open(&crate::env::std_env(), path).unwrap();
+        assert!(wal.is_legacy());
+        assert!(wal.put("k", "v").is_err());
+        assert!(!wal.is_poisoned(), "refused before writing");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_cannot_undo_a_failed_write_is_poisoned() {
+        let path = "test_wal_poisoned.wal";
+        let _ = std::fs::remove_file(path);
+        let env = crate::env::std_env();
+        let mut wal = Wal::open(&env, path).unwrap();
+        assert!(!wal.is_poisoned());
+        // a read-only handle: neither the write nor the cut back can work
+        wal.file = env.open_read(Path::new(path)).unwrap();
+        assert!(wal.put("k", "v").is_err());
+        assert!(wal.is_poisoned());
+        drop(wal);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    // only "no such file" means an empty log. Any other error has to stop the
+    // open, or a log that couldn't be read would look like one with no writes
+    #[test]
+    fn a_log_that_cannot_be_opened_is_an_error_and_a_missing_one_is_empty() {
+        let env = crate::env::std_env();
+        let (entries, good) = Wal::read_segment(&env, "test_wal_missing.wal", true).unwrap();
+        assert!(entries.is_empty() && good.is_empty());
+        assert!(Wal::read_segment(&env, "test_wal\0bad_name.wal", true).is_err());
+    }
 }
