@@ -134,7 +134,7 @@ async fn update_check(app: tauri::AppHandle) -> Result<Option<update::Available>
     let current = app.package_info().version.to_string();
     tauri::async_runtime::spawn_blocking(move || update::check(&current))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
 }
 
 /* ── data: documents, indexes, find and key-value reads ── */

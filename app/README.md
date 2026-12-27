@@ -107,9 +107,8 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
 - **First launch** opens the Tutorial once the intro's walkthrough is
   finished or closed (a `localStorage` flag; the intro itself still runs
   every launch).
-- **Update available**: at most once a day (the time of the last answer is
-  kept; on launch and every 6 h it looks whether a day has passed) the app
-  runs the OS's `curl -q`
+- **Update available**: on every launch and every 6 h after (10 minutes
+  after a check that got no answer) the app runs the OS's `curl -q`
   for `https://youdahedb.dev/api/beta/release` (`update.rs`; the app has no
   HTTP client and the endpoint sends no CORS header, so the webview's CSP
   stays closed). A newer version shows a slim banner, "youdaheDB vX.Y.Z is
