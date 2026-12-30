@@ -1396,7 +1396,7 @@
   // 6 h after, never when turned off in ⌘K. With no answer nothing shows, and
   // it asks again in 10 minutes. Dismissing hides that version. "Check for
   // updates now" always says what it found.
-  var UPDATE_EVERY = 6 * 3600 * 1000, UPDATE_RETRY = 10 * 60 * 1000, updRetry = 0, updAsk = 0;
+  var UPDATE_EVERY = 6 * 3600 * 1000, UPDATE_RETRY = 10 * 60 * 1000, updRetry = 0, updAsk = 0, updNow = false;
   var UKEY = 'youdahedb.update.dismissed', ULAST = 'youdahedb.update.last',
     UOFF = 'youdahedb.update.off';
   function store(k, v) {
@@ -1412,18 +1412,21 @@
     $('upd').hidden = false;
   }
   function checkUpdate(now) {
-    if (!invoke || (!now && !updatesOn())) return;
+    if (!invoke || (!now && (!updatesOn() || updNow))) return; // "now" is still asking: its answer does for both
+    updNow = !!now;
     clearTimeout(updRetry);
     var ask = ++updAsk;
     if (now) banner('Checking for updates…');
     invoke('update_check').then(function (u) {
       store(ULAST, String(Date.now()));
       if (ask !== updAsk) return; // a later check answers for this one
+      updNow = false;
       var v = u && u.version;
       if (v && (now || (updatesOn() && store(UKEY) !== v))) banner('youdaheDB v' + v + ' is out', v);
       else if (now) banner('You’re on the latest version.');
     }, function () {
       if (ask !== updAsk) return;
+      updNow = false;
       if (now) banner('Couldn’t check for updates. Are you online?');
       updRetry = setTimeout(function () { checkUpdate(); }, UPDATE_RETRY);
     });
@@ -1435,7 +1438,7 @@
   $('upd-dl').onclick = function () { openLink('download'); };
   $('upd-x').onclick = function () {
     $('upd').hidden = true;
-    updAsk++; // an answer still on its way doesn't bring it back
+    updAsk++; updNow = false; // an answer still on its way doesn't bring it back
     if ($('upd').dataset.version) store(UKEY, $('upd').dataset.version);
   };
 

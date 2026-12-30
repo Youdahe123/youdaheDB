@@ -134,3 +134,17 @@ test('check now always answers, also when turned off, and closing it dismisses n
   await settle();
   assert.equal(w.shows(), null);
 });
+
+test('a check on its own does not leave "Checking for updates…" up', async () => {
+  for (const [answer, says] of [[none, /latest version/], [fails, /Couldn’t check/], [out('0.2.0'), /v0\.2\.0 is out/]]) {
+    const w = updates(answer);
+    w.checkUpdate(true);
+    w.checkUpdate();
+    await settle();
+    assert.match(w.shows(), says);
+    // and checks on its own still run after it
+    const asked = w.asked;
+    w.checkUpdate(); await settle();
+    assert.equal(w.asked, asked + 1);
+  }
+});
