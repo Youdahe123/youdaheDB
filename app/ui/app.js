@@ -1293,6 +1293,7 @@
       Q.ms += r.ms != null ? r.ms : performance.now() - t0;
       Q.pages++;
       drawResults();
+      if (!more) ask.ran();
     }).catch(function (e) {
       if (id !== active) return;
       var msg = errText(e), loc = /line 1, column (\d+)/.exec(msg);
@@ -1445,7 +1446,16 @@
 
   // what's new, once after an update; decided here, before checkUpdate()
   // or the first launch save anything
-  var news = YNews.mount({ store: store, feedback: function () { openLink('feedback'); } });
+  var news = YNews.mount({ store: store, answer: function (q, then) { ask.open(q, then); } });
+  // the question card; `ran` counts queries that worked
+  var ask = YAsk.mount({
+    store: store,
+    send: function (q, message, email) {
+      if (!invoke) return Promise.reject('Not connected to the app.');
+      return invoke('send_feedback', { question: q, message: message, email: email });
+    },
+    busy: function () { return !invoke || YIntro.open() || news.open() || !$('pt-tour-wrap').hidden; }
+  });
 
   /* ── ⌘K: go to a collection or a view ── */
   var pick = 0, picks = [];

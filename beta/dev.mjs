@@ -128,7 +128,10 @@ createServer(async (req, res) => {
     // Public downloads redirect to the real GitHub asset; DL_COUNTRY fakes
     // Cloudflare's country header.
     if (url.pathname.startsWith("/api/download/")) {
-      const result = await download(new Request(url, { method: req.method }), {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = req.method === "POST" ? Buffer.concat(chunks) : undefined;
+      const result = await download(new Request(url, { method: req.method, body }), {
         db,
         ip: "loopback",
         country: process.env.DL_COUNTRY,

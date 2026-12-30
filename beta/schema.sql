@@ -48,6 +48,16 @@ CREATE TABLE IF NOT EXISTS beta_feedback (
   status TEXT NOT NULL DEFAULT 'new'
 );
 
+-- The email asked for before a download. Same as migration 0007.
+CREATE TABLE IF NOT EXISTS download_emails (
+  email TEXT PRIMARY KEY,       -- trimmed, lower case, not verified
+  first_at INTEGER NOT NULL,    -- unix seconds
+  last_at INTEGER NOT NULL,
+  downloads INTEGER NOT NULL DEFAULT 1,
+  platform TEXT NOT NULL,       -- the latest download's
+  version TEXT NOT NULL
+);
+
 -- Append-only history for the admin dashboard. Sessions are deleted on expiry
 -- and logout, so they can't answer "who signed in". Never holds IPs, codes or
 -- passcodes; code_fail keeps at most a keyed, truncated hash of the IP.
