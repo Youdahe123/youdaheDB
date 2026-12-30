@@ -1,4 +1,4 @@
-//! Elections, one rule at a time and then a whole simulated cluster: every
+//! Elections and replication, one rule at a time and then a whole simulated cluster: every
 //! node has its own disk, clock and randomness, and the network is a queue
 //! that can delay, reorder, drop, duplicate and cut.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
@@ -52,6 +52,56 @@ fn ask(from: NodeId, to: NodeId, term: Term, last: (Term, Index)) -> Message {
     )
 }
 
+/// A heartbeat from a leader with an empty log.
+fn beat(seq: u64) -> Body {
+    append(seq, (0, 0), &[])
+}
+
+/// Entries of these terms, after an entry `prev` (index, term).
+fn append(seq: u64, prev: (Index, Term), terms: &[Term]) -> Body {
+    Body::Append {
+        seq,
+        prev_index: prev.0,
+        prev_term: prev.1,
+        entries: entries(prev.0 + 1, terms),
+    }
+}
+
+fn entries(first: Index, terms: &[Term]) -> Vec<Entry> {
+    let entry = |(index, &term)| Entry {
+        term,
+        index,
+        data: Vec::new(),
+    };
+    (first..).zip(terms).map(entry).collect()
+}
+
+fn append_reply(seq: u64, prev_index: Index, result: AppendResult) -> Body {
+    Body::AppendReply {
+        seq,
+        prev_index,
+        result,
+    }
+}
+
+/// The good answer to a heartbeat.
+fn matched(seq: u64, prev_index: Index) -> Body {
+    append_reply(seq, prev_index, AppendResult::Matched(prev_index))
+}
+
+fn is_beat(m: &Message) -> bool {
+    matches!(&m.body, Body::Append { entries, .. } if entries.is_empty())
+}
+
+fn log_of(n: &Node) -> Vec<Entry> {
+    let s = n.storage();
+    if s.last_index() < s.first_index() {
+        return Vec::new();
+    }
+    s.entries(s.first_index(), s.last_index() + 1, usize::MAX)
+        .unwrap()
+}
+
 fn granted(o: &Output) -> bool {
     match o.messages[..] {
         [Message {
@@ -76,7 +126,7 @@ fn leader(m: &Arc<MemEnv>, n: u64) -> Node {
         .unwrap();
     assert_eq!(node.role(), &Role::Leader);
     assert_eq!(o.messages.len() as u64, n - 1);
-    assert!(o.messages.iter().all(|m| m.body == Body::Heartbeat));
+    assert!(o.messages.iter().all(is_beat));
     node
 }
 
@@ -219,8 +269,8 @@ fn a_higher_term_makes_anyone_a_follower() {
             last_term: 0,
         },
         Body::VoteReply { granted: true },
-        Body::Heartbeat,
-        Body::HeartbeatReply,
+        beat(1),
+        matched(1, 0),
     ];
     for body in bodies {
         let m = mem(9);
@@ -240,9 +290,12 @@ fn a_higher_term_makes_anyone_a_follower() {
 #[test]
 fn an_old_leader_or_candidate_is_told_the_new_term() {
     let mut n = start(&mem(11), 1, 3);
-    let _ = n.step(msg(2, 1, 5, Body::Heartbeat)).unwrap();
-    let o = n.step(msg(3, 1, 4, Body::Heartbeat)).unwrap();
-    assert_eq!(o.messages, [msg(1, 3, 5, Body::HeartbeatReply)]);
+    let _ = n.step(msg(2, 1, 5, beat(1))).unwrap();
+    let o = n.step(msg(3, 1, 4, beat(1))).unwrap();
+    assert_eq!(
+        o.messages,
+        [msg(1, 3, 5, append_reply(1, 0, AppendResult::StaleTerm))]
+    );
     let o = n.step(ask(3, 1, 4, (9, 9))).unwrap();
     assert_eq!(
         o.messages,
@@ -256,7 +309,7 @@ fn a_candidate_yields_to_the_leader_of_its_term() {
     let m = mem(12);
     let mut n = start(&m, 1, 3);
     let _ = time_out(&m, &mut n);
-    let _ = n.step(msg(2, 1, 1, Body::Heartbeat)).unwrap();
+    let _ = n.step(msg(2, 1, 1, beat(1))).unwrap();
     assert_eq!(n.role(), &Role::Follower { leader: Some(2) });
 }
 
@@ -264,24 +317,24 @@ fn a_candidate_yields_to_the_leader_of_its_term() {
 fn two_leaders_in_one_term_stop_the_node() {
     let m = mem(13);
     let mut n = leader(&m, 3);
-    let err = n.step(msg(3, 1, 1, Body::Heartbeat)).unwrap_err();
+    let err = n.step(msg(3, 1, 1, beat(1))).unwrap_err();
     assert!(err.to_string().contains("two raft leaders"), "{err}");
     m.advance(1000 * MS);
     assert!(n.tick().is_err(), "a stopped node must send nothing");
 
     let mut f = start(&mem(14), 1, 3);
-    let _ = f.step(msg(2, 1, 1, Body::Heartbeat)).unwrap();
-    assert!(f.step(msg(3, 1, 1, Body::Heartbeat)).is_err());
+    let _ = f.step(msg(2, 1, 1, beat(1))).unwrap();
+    assert!(f.step(msg(3, 1, 1, beat(1))).is_err());
 }
 
 #[test]
 fn strangers_and_the_last_term_are_ignored() {
     let mut n = start(&mem(15), 1, 3);
     for m in [
-        msg(9, 1, 50, Body::Heartbeat),
-        msg(1, 1, 50, Body::Heartbeat),
-        msg(2, 3, 50, Body::Heartbeat),
-        msg(2, 1, Term::MAX, Body::Heartbeat),
+        msg(9, 1, 50, beat(1)),
+        msg(1, 1, 50, beat(1)),
+        msg(2, 3, 50, beat(1)),
+        msg(2, 1, Term::MAX, beat(1)),
     ] {
         assert_eq!(n.step(m).unwrap(), Output::default());
         assert_eq!(n.term(), 0);
@@ -348,24 +401,17 @@ fn a_disk_slower_than_the_timeout_doesnt_block_elections() {
     assert_eq!((n.role(), n.term()), (&Role::Leader, 1));
 }
 
-/// Storage in term 2 whose log holds entries of these terms.
+/// Storage in term 2, or the last of `terms`, whose log holds entries of
+/// these terms.
 fn storage_with(m: &Arc<MemEnv>, id: NodeId, terms: &[Term]) -> RaftStorage {
     let env: EnvRef = m.clone();
     let mut s = RaftStorage::open(&env, dir(), id).unwrap();
     s.set_hard_state(HardState {
-        term: 2,
+        term: terms.last().map_or(2, |&t| t.max(2)),
         voted_for: None,
     })
     .unwrap();
-    let entries: Vec<Entry> = (1..)
-        .zip(terms)
-        .map(|(index, &term)| Entry {
-            term,
-            index,
-            data: Vec::new(),
-        })
-        .collect();
-    s.append(&entries).unwrap();
+    s.append(&entries(1, terms)).unwrap();
     s
 }
 
@@ -415,7 +461,7 @@ fn a_vote_refused_because_its_taken_buys_no_time() {
 #[test]
 fn a_followers_slow_write_doesnt_use_up_its_timeout() {
     let nanos = (200 * MS).as_nanos() as u64;
-    for m1 in [ask(1, 3, 1, (0, 0)), msg(1, 3, 1, Body::Heartbeat)] {
+    for m1 in [ask(1, 3, 1, (0, 0)), msg(1, 3, 1, beat(1))] {
         let m = mem(23);
         let dying = Dying::new(&m, u64::MAX);
         let mut n = node_on(Arc::new(DyingEnv(dying.clone())), 3, 3).unwrap();
@@ -433,8 +479,9 @@ fn a_leader_beats_on_schedule() {
         m.advance(49 * MS);
         assert_eq!(n.tick().unwrap(), Output::default());
         m.advance(MS);
-        let beat = |to| msg(1, to, 1, Body::Heartbeat);
-        assert_eq!(n.tick().unwrap().messages, [beat(2), beat(3)]);
+        let o = n.tick().unwrap().messages;
+        assert!(o.iter().all(is_beat));
+        assert_eq!(o.iter().map(|m| m.to).collect::<Vec<_>>(), [2, 3]);
     }
 }
 
@@ -442,7 +489,7 @@ fn a_leader_beats_on_schedule() {
 fn terms_run_out_with_an_error_not_a_wrap() {
     let m = mem(25);
     let mut n = start(&m, 1, 3);
-    let _ = n.step(msg(2, 1, Term::MAX - 1, Body::Heartbeat)).unwrap();
+    let _ = n.step(msg(2, 1, Term::MAX - 1, beat(1))).unwrap();
     m.advance(300 * MS);
     let err = n.tick().unwrap_err();
     assert!(err.to_string().contains("exhausted"), "{err}");
@@ -474,6 +521,22 @@ struct Sim {
     leaders: BTreeMap<Term, NodeId>,
     votes: BTreeMap<(NodeId, Term), NodeId>,
     broken: Option<String>,
+    // one in this many milliseconds, a leader is given a few writes
+    writes: Option<u64>,
+    // how long a message takes when nothing is wrong
+    delay: u64,
+    // the bug of a follower that doesn't compare the entry before the new ones
+    skip_check: bool,
+    // every node's log, as of its last call, and the terms they lead
+    logs: BTreeMap<NodeId, Vec<Entry>>,
+    leading: BTreeMap<NodeId, Term>,
+    // each entry there ever was, by index and term: its data, and the term
+    // of the entry before it. Equal here means equal all the way down.
+    entries: BTreeMap<(Index, Term), (Term, Vec<u8>)>,
+    // the most each node said it has, and in which term
+    acked: BTreeMap<NodeId, (Term, Index)>,
+    // appends with entries sent, by link
+    batches: BTreeMap<(NodeId, NodeId), u64>,
 }
 
 impl Sim {
@@ -492,6 +555,14 @@ impl Sim {
             leaders: BTreeMap::new(),
             votes: BTreeMap::new(),
             broken: None,
+            writes: None,
+            delay: 1,
+            skip_check: false,
+            logs: BTreeMap::new(),
+            leading: BTreeMap::new(),
+            entries: BTreeMap::new(),
+            acked: BTreeMap::new(),
+            batches: BTreeMap::new(),
         }
     }
 
@@ -536,7 +607,21 @@ impl Sim {
             }
             Role::Follower { .. } => {}
         }
+        self.look_at_log(id, false);
         for m in out.messages {
+            match &m.body {
+                Body::AppendReply {
+                    result: AppendResult::Matched(i),
+                    ..
+                } => {
+                    let a = self.acked.entry(id).or_default();
+                    *a = (*a).max((m.term, *i));
+                }
+                Body::Append { .. } if !is_beat(&m) => {
+                    *self.batches.entry((m.from, m.to)).or_default() += 1;
+                }
+                _ => {}
+            }
             if m.body == (Body::VoteReply { granted: true }) {
                 self.vote(id, m.term, m.to);
             }
@@ -554,7 +639,7 @@ impl Sim {
                 } else if self.faults {
                     1 + rng(&mut self.rng) % 30
                 } else {
-                    1
+                    self.delay
                 };
                 self.sent += 1;
                 self.net.insert((self.ms + delay, self.sent), m.clone());
@@ -562,25 +647,111 @@ impl Sim {
         }
     }
 
-    /// One millisecond: messages first, then timers.
+    /// Checks what replication promises about `id`'s log. `restarted` says
+    /// that it came back from its disk, and may have lost what it never
+    /// acknowledged.
+    fn look_at_log(&mut self, id: NodeId, restarted: bool) {
+        let n = &self.nodes[&id];
+        let (term, leads) = (n.term(), n.role() == &Role::Leader);
+        let old = self.logs.entry(id).or_default();
+        let end = |l: &[Entry]| l.last().map_or((0, 0), |e| (e.index, e.term));
+        let mut broken = None;
+        if restarted || end(old) != (n.storage.last_index(), n.storage.last_term()) {
+            let new = log_of(n);
+            if !restarted && leads && self.leading.get(&id) == Some(&term) && !new.starts_with(old)
+            {
+                broken = Some(format!("leader {id} changed its own log in term {term}"));
+            }
+            if restarted {
+                // in one term only one leader writes, so what a node said it
+                // has in this term must still be there
+                let (t, i) = self.acked.get(&id).copied().unwrap_or_default();
+                let i = i as usize;
+                if t == term && (new.len() < i || new[..i] != old[..i]) {
+                    broken = Some(format!("node {id} lost entries it acknowledged, up to {i}"));
+                }
+            }
+            let mut before = 0;
+            for e in &new {
+                let this = (before, e.data.clone());
+                before = e.term;
+                let first = self.entries.entry((e.index, e.term));
+                if *first.or_insert_with(|| this.clone()) != this {
+                    broken = Some(format!("node {id} has a different {e:?}"));
+                }
+            }
+            *old = new;
+        }
+        if leads {
+            self.leading.insert(id, term);
+            for (peer, p) in &n.peers {
+                let theirs = self.nodes.get(peer).filter(|o| o.term() == term);
+                if theirs
+                    .is_some_and(|o| o.storage.term_at(p.matched) != n.storage.term_at(p.matched))
+                {
+                    let i = p.matched;
+                    broken = Some(format!("leader {id} thinks {peer} has entry {i}"));
+                }
+            }
+        } else {
+            self.leading.remove(&id);
+        }
+        if let Some(why) = broken {
+            self.broken.get_or_insert(why);
+        }
+    }
+
+    /// The nodes that should get writes now, and what.
+    fn new_writes(&mut self) -> Vec<(NodeId, Vec<Vec<u8>>)> {
+        let Some(one_in) = self.writes else {
+            return Vec::new();
+        };
+        let leads = |(&id, n): (&NodeId, &Node)| (n.role() == &Role::Leader).then_some(id);
+        let leaders: Vec<NodeId> = self.nodes.iter().filter_map(leads).collect();
+        let mut out = Vec::new();
+        for id in leaders {
+            if self.chance(one_in) {
+                let n = 1 + rng(&mut self.rng) % 3;
+                let data = (0..n).map(|_| rng(&mut self.rng).to_le_bytes().to_vec());
+                out.push((id, data.collect()));
+            }
+        }
+        out
+    }
+
+    /// One millisecond: messages first, then timers, then writes.
     fn run_ms(&mut self) {
         self.ms += 1;
         for m in self.mems.values() {
             m.advance(MS);
         }
         while let Some(e) = self.net.first_entry().filter(|e| e.key().0 <= self.ms) {
-            let m = e.remove();
+            let mut m = e.remove();
             if self.cut.contains(&(m.from, m.to)) {
                 continue;
             }
             let to = m.to;
             if let Some(n) = self.nodes.get_mut(&to) {
+                if let Body::Append {
+                    prev_index,
+                    prev_term,
+                    ..
+                } = &mut m.body
+                {
+                    if self.skip_check {
+                        *prev_term = n.storage.term_at(*prev_index).unwrap_or(*prev_term);
+                    }
+                }
                 let r = n.step(m);
                 self.handle(to, r);
             }
         }
         for id in self.nodes.keys().copied().collect::<Vec<_>>() {
             let r = self.nodes.get_mut(&id).unwrap().tick();
+            self.handle(id, r);
+        }
+        for (id, data) in self.new_writes() {
+            let r = write(self.nodes.get_mut(&id).unwrap(), data);
             self.handle(id, r);
         }
     }
@@ -593,6 +764,19 @@ impl Sim {
     fn restart(&mut self, id: NodeId) {
         let n = start(&self.mems[&id], id, self.mems.len() as u64);
         self.nodes.insert(id, n);
+        self.look_at_log(id, true);
+    }
+
+    /// Whether every node runs and has the leader's log, up to an entry of
+    /// its own term.
+    fn converged(&self) -> bool {
+        let Some(id) = self.agreed() else {
+            return false;
+        };
+        let log = &self.logs[&id];
+        self.nodes.len() == self.mems.len()
+            && log.last().is_some_and(|e| e.term == self.nodes[&id].term())
+            && self.logs.values().all(|l| l == log)
     }
 
     /// The leader, if every running node follows it in the same term.
@@ -623,6 +807,16 @@ impl Sim {
         if let Some(why) = &self.broken {
             panic!("{ctx}, at {}ms: {why}", self.ms);
         }
+    }
+}
+
+/// `propose`, if it still leads.
+fn write(n: &mut Node, data: Vec<Vec<u8>>) -> io::Result<Output> {
+    match n.propose(data) {
+        Ok((_, o)) => Ok(o),
+        Err(ProposeError::Stopped(e)) => Err(e),
+        Err(ProposeError::NotLeader { .. }) => Ok(Output::default()),
+        Err(e) => panic!("{e}"),
     }
 }
 
@@ -700,7 +894,7 @@ fn a_split_vote_resolves_within_a_few_rounds() {
 #[test]
 fn only_a_node_with_the_newest_log_can_win() {
     // node 1 is missing an entry the other two have
-    for seed in 0..100 {
+    for seed in 0..300 {
         let ctx = format!("seed {seed}");
         let mut sim = Sim::new(3, seed);
         let logs: [(NodeId, &[Term]); 3] = [(1, &[1]), (2, &[1, 2]), (3, &[1, 2])];
@@ -709,21 +903,35 @@ fn only_a_node_with_the_newest_log_can_win() {
             drop(storage_with(&sim.mems[&id], id, terms));
             sim.restart(id);
         }
-        for _ in 0..3 {
-            let id = sim.elect(BOUND_MS, &ctx);
-            assert_ne!(id, 1, "{ctx}");
-            sim.stop(id);
-            sim.restart(id);
+        // only the first time: that leader sends node 1 what it is missing
+        assert_ne!(sim.elect(BOUND_MS, &ctx), 1, "{ctx}");
+        for _ in 0..10 {
+            sim.run_ms();
         }
+        sim.check(&ctx);
+        assert_eq!(sim.logs[&1], sim.logs[&2], "{ctx}");
     }
 }
 
-/// Loss, delays, duplicates, one-way cuts and power losses for 20 simulated
-/// seconds. With `forget`, a node that restarts has lost its last vote, as
-/// if its disk had lied about the fsync.
-fn chaos(n: u64, seed: u64, forget: bool) -> Sim {
+#[derive(Clone, Copy, PartialEq)]
+enum Bug {
+    None,
+    /// A node that restarts has lost its last vote, as if its disk had lied
+    /// about the fsync.
+    ForgetsVotes,
+    /// The same for its last entry: what acknowledging before the fsync does.
+    ForgetsEntries,
+    /// A follower takes entries whatever is before them.
+    SkipsCheck,
+}
+
+/// Writes, loss, delays, duplicates, one-way cuts and power losses for 20
+/// simulated seconds.
+fn chaos(n: u64, seed: u64, bug: Bug) -> Sim {
     let mut sim = Sim::new(n, seed);
     sim.faults = true;
+    sim.writes = Some(20);
+    sim.skip_check = bug == Bug::SkipsCheck;
     let state = dir().join("state");
     let blank: BTreeMap<_, _> = sim
         .mems
@@ -739,8 +947,26 @@ fn chaos(n: u64, seed: u64, forget: bool) -> Sim {
             let id = 1 + rng(&mut sim.rng) % n;
             if sim.nodes.contains_key(&id) {
                 sim.stop(id);
-                if forget {
-                    sim.mems[&id].write_all(&state, &blank[&id]).unwrap();
+                match bug {
+                    Bug::ForgetsVotes => {
+                        // the log can't outrun the term, so it goes too
+                        let env: EnvRef = sim.mems[&id].clone();
+                        for p in env.read_dir(dir()).unwrap() {
+                            if p.extension().is_some_and(|e| e == "seg") {
+                                env.remove_file(&p).unwrap();
+                            }
+                        }
+                        sim.mems[&id].write_all(&state, &blank[&id]).unwrap();
+                        sim.acked.remove(&id);
+                    }
+                    Bug::ForgetsEntries => {
+                        let env: EnvRef = sim.mems[&id].clone();
+                        let mut s = RaftStorage::open(&env, dir(), id).unwrap();
+                        if s.last_index() > 0 {
+                            s.truncate_from(s.last_index()).unwrap();
+                        }
+                    }
+                    Bug::None | Bug::SkipsCheck => {}
                 }
             }
         }
@@ -761,12 +987,12 @@ fn chaos(n: u64, seed: u64, forget: bool) -> Sim {
 }
 
 #[test]
-fn never_two_leaders_in_a_term_whatever_the_network_and_power_do() {
-    let mut elections = 0;
+fn whatever_the_network_and_power_do_there_is_one_leader_and_one_log() {
+    let (mut elections, mut entries) = (0, 0);
     for seed in 0..60 {
         let n = [3, 5][seed as usize % 2];
         let ctx = format!("{n} nodes, seed {seed}");
-        let mut sim = chaos(n, seed, false);
+        let mut sim = chaos(n, seed, Bug::None);
         sim.check(&ctx);
         elections += sim.leaders.len();
         // and once the trouble stops, they agree
@@ -778,16 +1004,27 @@ fn never_two_leaders_in_a_term_whatever_the_network_and_power_do() {
             }
         }
         sim.elect(BOUND_MS + 1000, &ctx); // messages still in flight
+        for _ in 0..3000 {
+            if sim.converged() {
+                break;
+            }
+            sim.run_ms();
+            sim.check(&ctx);
+        }
+        assert!(sim.converged(), "{ctx}: {:?}", sim.nodes);
+        entries += sim.entries.len();
     }
     assert!(elections > 300, "only {elections} elections were won");
+    assert!(entries > 5000, "only {entries} entries were written");
 }
 
 #[test]
 fn the_checker_catches_nodes_that_forget_their_votes() {
     let caught = (0..20)
-        .filter(|&seed| chaos(3, seed, true).broken.is_some())
+        .filter(|&seed| chaos(3, seed, Bug::ForgetsVotes).broken.is_some())
         .count();
     assert!(caught >= 15, "only {caught} of 20 runs caught it");
 }
 
 mod qa;
+mod replication;
