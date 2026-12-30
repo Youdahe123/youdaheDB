@@ -177,6 +177,7 @@ Production order for the whole admin:
 npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0003_events_admin.sql
 npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0004_releases.sql
 npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0005_status.sql
+npx wrangler d1 execute youdahedb-beta --remote --file beta/migrations/0006_status_index.sql
 npx wrangler secret put ADMIN_TOKEN       # openssl rand -hex 32
 npx wrangler secret put CF_API_TOKEN      # optional, for Traffic; CF_ZONE_ID in vars
 npx wrangler secret put GITHUB_TOKEN      # optional

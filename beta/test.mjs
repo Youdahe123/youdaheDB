@@ -1061,6 +1061,15 @@ test("status: routed first by the Worker and wrangler, with the 5-minute cron", 
   }
   assert.equal(typeof worker.scheduled, "function");
 });
+test("status: the prune and the incidents query use an index, not the whole table", () => {
+  const { sql } = statusFixture();
+  const plan = (q) => sql.prepare("EXPLAIN QUERY PLAN " + q).all(0).map((r) => r.detail).join("; ");
+  assert.match(plan("DELETE FROM status_checks WHERE at < ?"), /SEARCH status_checks USING .*INDEX status_checks_at /);
+  assert.match(
+    plan("SELECT id, at, status FROM status_checks WHERE status != 'up' AND at >= ? ORDER BY id, at"),
+    /SEARCH status_checks USING .*INDEX status_checks_bad /,
+  );
+});
 test("status: the cron writes one row per check, rolls up the day, prunes 90 days", async () => {
   const { sql, services, up } = statusFixture();
   const now = Date.now();
