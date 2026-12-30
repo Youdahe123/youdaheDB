@@ -125,6 +125,8 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   queries that worked or on a later day, a card asks what you use youdaheDB
   for. **Send** posts the answer, an optional email, the app version and the
   OS to youdahedb.dev with the OS's `curl`. Nothing is sent otherwise.
+- **Join Discord** in ⌘K and the status bar opens `https://youdahedb.dev/discord`,
+  which redirects to the current invite (`web/_redirects`).
 - **Send feedback** in ⌘K and the status bar opens
   `https://youdahedb.dev/feedback.html` in your browser.
 

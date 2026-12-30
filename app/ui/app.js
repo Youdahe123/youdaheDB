@@ -1392,6 +1392,7 @@
     if (invoke) invoke('open_link', { name: name }).catch(function (e) { console.error(e); });
   }
   $('s-feedback').onclick = function () { openLink('feedback'); };
+  $('s-discord').onclick = function () { openLink('discord'); };
 
   // Is a newer version on the download page? Asked at most once a day (the
   // time of the last answer is kept; on launch and every 6 h it looks
@@ -1468,6 +1469,7 @@
     items.push({ label: 'Open tutorial', k: 'help', go: function () { setView('tutorial'); } });
     items.push({ label: 'Replay intro', k: 'help', go: function () { YIntro.replay(); } });
     items.push({ label: 'What’s new', k: 'help', go: news.show });
+    items.push({ label: 'Join the Discord', k: 'help', go: function () { openLink('discord'); } });
     items.push({ label: 'Send feedback', k: 'help', go: function () { openLink('feedback'); } });
     items.push({ label: 'Check for updates: ' + (updatesOn() ? 'on (turn off)' : 'off (turn on)'), k: 'setting', go: toggleUpdates });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);

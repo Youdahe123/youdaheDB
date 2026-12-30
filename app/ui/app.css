@@ -193,7 +193,7 @@ button{cursor:pointer}
 .status{grid-column:1/-1;background:var(--accent);color:#fff;display:flex;align-items:center;gap:16px;padding:0 10px;font-family:var(--mono);font-size:11px;overflow:hidden}
 .status .sp{flex:1}
 .status span{opacity:.92;white-space:nowrap}
-/* app: Send feedback, a link-like button in the status bar */
+/* app: Join Discord and Send feedback, link-like buttons in the status bar */
 .status button{color:#fff;opacity:.92;font-family:var(--mono);font-size:11px;white-space:nowrap;padding:0}
 .status button:hover{opacity:1;text-decoration:underline}
 
