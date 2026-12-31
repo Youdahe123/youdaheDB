@@ -128,6 +128,111 @@ Documents, indexes and graphs are ordinary keys that start with a zero byte, a r
 
 <!-- parts: written by scripts/architecture-doc.mjs from web/docs-parts.js; don't edit by hand -->
 
+### What runs on it
+
+#### Benchmark
+
+*An example you can run.* Hammers the engine with a mix of reads and writes, and can aim the same work at Redis.
+
+1. A seed picks the keys and values, so two runs do exactly the same work.
+2. Reads and writes go straight to the engine.
+3. It reports operations per second, and how long the slowest ones took.
+
+The mix matters more than the headline number. Mostly reads is fast because memory answers. Mostly writes is held to the speed of the disk.
+
+| | |
+|---|---|
+| Half reads | 610 a second |
+| 95% reads, popular keys | 6,254 a second |
+| Measured with | one client, on an M5 MacBook Air |
+
+[src/bin/bench.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/bin/bench.rs) · [docs/contention.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/contention.md)
+
+#### Crash test
+
+*Runs on every change.* Writes as fast as it can, gets killed halfway, and then has to prove nothing it promised is missing.
+
+1. A child process writes keys and prints each one after the engine says OK.
+2. The test kills it at some moment it can’t prepare for.
+3. It opens the folder again and looks for every key that was printed.
+
+A database’s one unbreakable promise is that OK means saved. Tests that shut down politely never check it.
+
+| | |
+|---|---|
+| Runs | on every change |
+| Also done for | graphs |
+
+[tests/crash_recovery.rs](https://github.com/Youdahe123/youdaheDB/blob/main/tests/crash_recovery.rs) · [src/bin/crash_writer.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/bin/crash_writer.rs)
+
+#### Local projects
+
+*Runs today.* Make a project in the desktop app and you have a database: a folder of your own, with a server looking after it.
+
+1. Create a project, and the app starts a server for its folder.
+2. Browse and edit documents, or write SQL.
+3. Connect your own code to the same server with one line.
+
+Trying a database shouldn’t begin with installing a server and editing a config file.
+
+| | |
+|---|---|
+| Runs on | Mac, Windows, Linux |
+| Needs | nothing else installed |
+
+[app/README.md](https://github.com/Youdahe123/youdaheDB/blob/main/app/README.md)
+
+#### Friend graph
+
+*An example you can run.* The example from the app’s guide: people as nodes, “knows” as edges, and a question a table is bad at.
+
+1. Save the people as nodes in a graph called friends.
+2. Join them with edges labelled knows.
+3. Ask what’s within two hops of Ada, and get each person with the path that led there.
+
+In tables, every extra hop is another join. Here it’s another short read from where the last one ended.
+
+| | |
+|---|---|
+| Hops | up to 16 |
+| Follow edges | out, in or both |
+
+[app/README.md](https://github.com/Youdahe123/youdaheDB/blob/main/app/README.md) · [docs/graph.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/graph.md)
+
+#### App backend
+
+*An example you can run.* The first program most people write: make a table, save a person, ask for everyone over 18.
+
+1. The client connects, and agrees on a protocol version with the server.
+2. The upsert is on disk before the call returns.
+3. The SELECT reads the collection and sends back at most ten rows.
+
+It’s the same program in both languages, so you can compare them line by line.
+
+| | |
+|---|---|
+| Languages | TypeScript, Python |
+| Lines of SQL | two |
+
+[examples/node/main.ts](https://github.com/Youdahe123/youdaheDB/blob/main/examples/node/main.ts) · [examples/python/main.py](https://github.com/Youdahe123/youdaheDB/blob/main/examples/python/main.py)
+
+#### Agent memory
+
+*Runs today.* An agent can look things up in your database, follow connections, and write only if you let it.
+
+1. The agent starts youdahedb-mcp and reads the list of tools.
+2. It finds documents, then follows edges between them.
+3. What it learns can go back in as documents, if you allowed writes.
+
+Documents hold what an agent knows, and a graph holds how those things relate. Here they’re in one place, behind one set of permissions.
+
+| | |
+|---|---|
+| Tools | 11 read, 10 write |
+| Largest answer | 64 KiB unless you raise it |
+
+[docs/mcp.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/mcp.md) · [src/mcp.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/mcp.rs)
+
 ### Clients
 
 #### Desktop app

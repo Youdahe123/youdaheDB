@@ -6,7 +6,7 @@ import vm from "node:vm";
 
 const at = (p) => new URL(`../${p}`, import.meta.url);
 export const DOC = at("docs/architecture.md");
-const STATUS = { run: "Runs today", built: "Built, not connected", wip: "Being built", plan: "Planned" };
+const STATUS = { run: "Runs today", built: "Built, not connected", wip: "Being built", plan: "Planned", example: "An example you can run", tested: "Runs on every change" };
 
 export function parts() {
   const window = {};
@@ -15,9 +15,9 @@ export function parts() {
 }
 
 export function render(doc) {
-  const { P } = parts();
+  const { P, jobs } = parts();
   let layer = "", out = "";
-  for (const p of Object.values(P)) {
+  for (const p of [...Object.values(jobs), ...Object.values(P)]) {
     if (p.layer !== layer) out += `\n### ${(layer = p.layer)}\n`;
     out += `\n#### ${p.name}\n\n*${STATUS[p.status]}.* ${p.line}\n\n` + p.steps.map((s, i) => `${i + 1}. ${s}\n`).join("") +
       `\n${p.why}\n\n| | |\n|---|---|\n` + p.nums.map(([k, v]) => `| ${k} | ${v} |\n`).join("") +

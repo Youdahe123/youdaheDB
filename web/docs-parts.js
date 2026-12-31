@@ -43,6 +43,65 @@ const src = f => ['src/' + f, 'https://github.com/Youdahe123/youdaheDB/blob/main
 const doc = f => ['docs/' + f, 'https://github.com/Youdahe123/youdaheDB/blob/main/docs/' + f];
 const issue = n => ['issue #' + n, 'https://github.com/Youdahe123/youdaheDB/issues/' + n];
 
+/* ───────────────────────── what runs on it ─────────────────────────
+   Programs that exist in this repository. Don't add a user, a customer or a
+   project here unless it's real and they said yes. */
+const run = (rows, note) => {
+  let out = '';
+  rows.forEach(([t, sub, c], i) => { const x = 20 + i * (920 / rows.length), w = 920 / rows.length - 36; out += B(x, 50, w, 92, t, sub, c) + (i ? A(`${x - 36},96 ${x},96`) : ''); });
+  return out + (note ? T(20, 190, note, 'l') : '');
+};
+const ex = f => [f, 'https://github.com/Youdahe123/youdaheDB/blob/main/' + f];
+const jobs = {
+  bench: { name: 'Benchmark', status: 'example', layer: 'What runs on it', tag: 'the same workload, any number of times',
+    line: 'Hammers the engine with a mix of reads and writes, and can aim the same work at Redis.',
+    h: 210, cap: 'It calls the engine directly, with no server or network in between, so it measures storage and nothing else.',
+    draw: () => run([['Seeded workload', 'same keys every run'], ['Engine', 'put and get', 'hot'], ['Log, then memory', 'an fsync per write', 'disk'], ['Report', 'speed and slowest 1%']], 'every write waits for the disk, as it would for you'),
+    code: 'cargo run --release --bin bench -- --ops 100000 --keys 10000 --read-pct 90 --dist zipfian', codeName: 'Run it',
+    steps: ['A seed picks the keys and values, so two runs do exactly the same work.', 'Reads and writes go straight to the engine.', 'It reports operations per second, and how long the slowest ones took.'],
+    why: 'The mix matters more than the headline number. Mostly reads is fast because memory answers. Mostly writes is held to the speed of the disk.',
+    nums: [['Half reads', '610 a second'], ['95% reads, popular keys', '6,254 a second'], ['Measured with', 'one client, on an M5 MacBook Air']], links: [ex('src/bin/bench.rs'), ex('docs/contention.md')] },
+  crash: { name: 'Crash test', status: 'tested', layer: 'What runs on it', tag: 'kill -9, over and over',
+    line: 'Writes as fast as it can, gets killed halfway, and then has to prove nothing it promised is missing.',
+    h: 210, cap: 'The parent only trusts what the child printed after an OK. Every one of those has to be there afterwards.',
+    draw: () => run([['Writer', 'a real process'], ['put, OK, print', 'again and again', 'hot'], ['kill -9', 'no warning', 'bad'], ['Open again', 'replay the log', 'disk'], ['Check', 'every OK is there']], 'nothing in this path gets to shut down cleanly'),
+    code: 'cargo test --release --test crash_recovery', codeName: 'Run it',
+    steps: ['A child process writes keys and prints each one after the engine says OK.', 'The test kills it at some moment it can’t prepare for.', 'It opens the folder again and looks for every key that was printed.'],
+    why: 'A database’s one unbreakable promise is that OK means saved. Tests that shut down politely never check it.',
+    nums: [['Runs', 'on every change'], ['Also done for', 'graphs']], links: [ex('tests/crash_recovery.rs'), ex('src/bin/crash_writer.rs')] },
+  desk: { name: 'Local projects', status: 'run', layer: 'What runs on it', tag: 'a database per project, on your laptop',
+    line: 'Make a project in the desktop app and you have a database: a folder of your own, with a server looking after it.',
+    h: 210, cap: 'There’s no account and no cloud in this path. The data never leaves the folder.',
+    draw: () => run([['New project', 'type a name'], ['Bundled server', '127.0.0.1 only', 'hot'], ['Your folder', 'log and files', 'disk'], ['Your code', 'Client.desktop()']], 'your own programs can use the same project while the app is open'),
+    code: 'const db = Client.desktop();\nawait db.upsert("people", "ada", { name: "Ada", age: 32 });', codeName: 'From your own code',
+    steps: ['Create a project, and the app starts a server for its folder.', 'Browse and edit documents, or write SQL.', 'Connect your own code to the same server with one line.'],
+    why: 'Trying a database shouldn’t begin with installing a server and editing a config file.',
+    nums: [['Runs on', 'Mac, Windows, Linux'], ['Needs', 'nothing else installed']], links: [ex('app/README.md')] },
+  friends: { name: 'Friend graph', status: 'example', layer: 'What runs on it', tag: 'who knows who, two hops out',
+    line: 'The example from the app’s guide: people as nodes, “knows” as edges, and a question a table is bad at.',
+    h: 250, cap: 'Bob is one hop from Ada and Cleo is two. Each hop is one read, because a person’s edges are stored side by side.',
+    draw: () => dot(90, 110, 38, 'ada', 'hot') + dot(330, 110, 38, 'bob') + dot(570, 110, 38, 'cleo') + A('128,110 292,110', 'knows') + A('368,110 532,110', 'knows') + T(330, 185, 'hop 1', 's', 'middle') + T(570, 185, 'hop 2', 's', 'middle') + T(90, 185, 'start', 's', 'middle') + B(680, 60, 260, 100, 'Answer', 'bob, by ada\ncleo, by ada and bob', 'mem') + A('608,110 680,110'),
+    steps: ['Save the people as nodes in a graph called friends.', 'Join them with edges labelled knows.', 'Ask what’s within two hops of Ada, and get each person with the path that led there.'],
+    why: 'In tables, every extra hop is another join. Here it’s another short read from where the last one ended.',
+    nums: [['Hops', 'up to 16'], ['Follow edges', 'out, in or both']], links: [ex('app/README.md'), ex('docs/graph.md')] },
+  backend: { name: 'App backend', status: 'example', layer: 'What runs on it', tag: 'Node or Python, with SQL',
+    line: 'The first program most people write: make a table, save a person, ask for everyone over 18.',
+    h: 210, cap: 'The table is a collection of documents, so SQL and the document calls see the same data.',
+    draw: () => run([['Your code', 'Node or Python'], ['CREATE TABLE', 'people'], ['upsert ada', 'one document', 'hot'], ['SELECT', 'age >= 18', 'mem'], ['Rows', '{name, age}']], 'the 18 travels apart from the SQL, so input can’t become a command'),
+    codeName: 'examples/node/main.ts', code: 'await db.sql("CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT, age INTEGER)");\nawait db.upsert("people", "ada", { name: "Ada", age: 32 });\nconst result = await db.sql(\n  "SELECT name, age FROM people WHERE age >= ? ORDER BY age DESC LIMIT 10",\n  [18],\n);',
+    steps: ['The client connects, and agrees on a protocol version with the server.', 'The upsert is on disk before the call returns.', 'The SELECT reads the collection and sends back at most ten rows.'],
+    why: 'It’s the same program in both languages, so you can compare them line by line.',
+    nums: [['Languages', 'TypeScript, Python'], ['Lines of SQL', 'two']], links: [ex('examples/node/main.ts'), ex('examples/python/main.py')] },
+  agent: { name: 'Agent memory', status: 'run', layer: 'What runs on it', tag: 'Claude and other MCP agents',
+    line: 'An agent can look things up in your database, follow connections, and write only if you let it.',
+    h: 210, cap: 'The agent asks in tool calls. Writing is off until you turn it on.',
+    draw: () => run([['Agent', 'Claude, Cursor, …'], ['youdahedb-mcp', '11 read tools', 'hot'], ['--allow-writes', '10 more, off', 'bad'], ['Server', 'checks the user'], ['Your data', 'documents, graphs', 'disk']], 'a user that is read-only on the server stays read-only, whatever the agent asks'),
+    code: '"mcpServers": {\n  "youdahedb": {\n    "command": "/usr/local/bin/youdahedb-mcp",\n    "args": ["--addr", "127.0.0.1:7878", "--user", "agent", "--password-file", "/Users/you/.youdahedb/agent.pw"]\n  }\n}', codeName: 'In the agent’s config',
+    steps: ['The agent starts youdahedb-mcp and reads the list of tools.', 'It finds documents, then follows edges between them.', 'What it learns can go back in as documents, if you allowed writes.'],
+    why: 'Documents hold what an agent knows, and a graph holds how those things relate. Here they’re in one place, behind one set of permissions.',
+    nums: [['Tools', '11 read, 10 write'], ['Largest answer', '64 KiB unless you raise it']], links: [ex('docs/mcp.md'), ex('src/mcp.rs')] }
+};
+
 const P = {};
 
 /* ───────────────────────── clients ───────────────────────── */
@@ -364,6 +423,21 @@ P.raft = { name: 'Raft', status: 'wip', layer: 'Across machines', tag: 'copies t
 
 /* ───────────────────────── tours ───────────────────────── */
 const tours = [
+  { id: 'start', name: 'Start here', steps: [
+    ['', 'This is youdaheDB: one program that keeps your data. Press Next to take it apart.'],
+    ['env', 'At the bottom is your computer. The database reaches its files and clock through one small door, so tests can fake a power cut.'],
+    ['wal', 'Every write lands here first. It’s on the disk before you hear OK.'],
+    ['memtable', 'Then it goes into memory, sorted, where the next read finds it.'],
+    ['levels', 'When memory fills, it becomes a file. Files are merged in the background, so reads stay short.'],
+    ['commit', 'The engine lets writers who arrive together share one trip to the disk.'],
+    ['docs', 'On top of that, plain keys become things you’d want to use: JSON documents, with indexes and SQL.'],
+    ['graph', 'And connections between them, which you can follow from either end.'],
+    ['server', 'A server lets many programs use it at once, each with its own login.'],
+    ['clients', 'Your code talks to it from Rust, Python or TypeScript.'],
+    ['backend', 'Which gets you here: an app that saves people and asks for them back.'],
+    ['mcp', 'Agents come in through a door of their own, with fewer rights.'],
+    ['agent', 'So Claude can remember things in the same database your app uses.'],
+    ['crash', 'And this one tries to break it on every change, by killing it halfway through a write.']] },
   { id: 'write', name: 'Follow a write', steps: [
     ['clients', 'Your code saves a document. The SDK turns it into one message.'],
     ['wire', 'The message crosses as a small binary frame, with an id so its answer can find it.'],
@@ -402,5 +476,5 @@ const tours = [
     ['levels', 'Each page of edges comes from memory and the files, merged in order.'],
     ['mcp', 'The agent gets each person found, with the path that led there.']] }
 ];
-window.YdbParts = { P, tours, T, B, A, C, F, dot, esc };
+window.YdbParts = { P, jobs, tours, T, B, A, C, F, dot, esc };
 })();
