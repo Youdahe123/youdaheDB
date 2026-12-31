@@ -275,6 +275,9 @@ fn spawn(budget: &str) -> Spawned {
     let mut child = Command::new(env!("CARGO_BIN_EXE_youdahedb-server"))
         .args(["--dir", &dir.at("db"), "--listen", "127.0.0.1:0"])
         .args(["--memory-budget", budget])
+        // glibc keeps freed memory for each thread, which would count as in use
+        .env("MALLOC_ARENA_MAX", "1")
+        .env("MALLOC_TRIM_THRESHOLD_", "131072")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
