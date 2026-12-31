@@ -95,6 +95,13 @@ const ENTRY_HEAD: usize = 8 + 8 + 4;
 /// Largest frame body, and so the largest single `append`. A garbage length
 /// is refused before anything is allocated.
 pub const MAX_FRAME_BODY: usize = 16 << 20;
+
+/// The size of the frame body that would hold `entries`.
+pub(crate) fn frame_body(entries: &[Entry]) -> usize {
+    let sizes = entries.iter().map(|e| ENTRY_HEAD + e.data.len());
+    4 + sizes.sum::<usize>()
+}
+
 /// A segment past this size is closed and a new one started.
 const SEGMENT_BYTES: u64 = 64 << 20;
 
@@ -321,8 +328,17 @@ impl RaftStorage {
         self.log.get(usize::try_from(k).ok()?)
     }
 
-    /// Entries in `[lo, hi)`, stopping once their data passes `max_bytes`,
-    /// but always at least one. `lo` must be in the log.
+    /// How many entries come before the first one of the term at `i`: the
+    /// index just before that term's run. `None` where `term_at` is.
+    pub(crate) fn before_term_of(&self, i: Index) -> Option<Index> {
+        let term = self.term_at(i)?;
+        // terms never go down along the log
+        Some(self.base.0 + self.log.partition_point(|m| m.term < term) as u64)
+    }
+
+    /// Entries in `[lo, hi)`, stopping before they take more than `max_bytes`
+    /// in a frame, headers included, but always at least one. `lo` must be in
+    /// the log.
     pub fn entries(&self, lo: Index, hi: Index, max_bytes: usize) -> io::Result<Vec<Entry>> {
         if lo < self.first_index() || lo >= hi || hi > self.last_index() + 1 {
             return Err(invalid(format!(
@@ -336,9 +352,13 @@ impl RaftStorage {
         let mut file: Option<(u64, Box<dyn EnvFile>)> = None;
         for i in lo..hi {
             let m = *self.meta(i).expect("in range");
-            if !out.is_empty() && bytes + m.len as usize > max_bytes {
+            // the header counts too: a million empty entries are 20 MB, more
+            // than a follower can append at once
+            let size = ENTRY_HEAD + m.len as usize;
+            if !out.is_empty() && bytes + size > max_bytes {
                 break;
             }
+            bytes += size;
             if file.as_ref().is_none_or(|(seq, _)| *seq != m.seq) {
                 file = Some((m.seq, self.env.open_read(&self.segs[&m.seq].path)?));
             }
@@ -346,7 +366,6 @@ impl RaftStorage {
             f.seek(SeekFrom::Start(m.data))?;
             let mut data = vec![0u8; m.len as usize];
             f.read_exact(&mut data)?;
-            bytes += data.len();
             out.push(Entry {
                 term: m.term,
                 index: i,
@@ -392,10 +411,7 @@ impl RaftStorage {
             }
             term = e.term;
         }
-        let body: usize = 4 + entries
-            .iter()
-            .map(|e| ENTRY_HEAD + e.data.len())
-            .sum::<usize>();
+        let body = frame_body(entries);
         if body > MAX_FRAME_BODY {
             return Err(invalid(format!(
                 "an append of {body} bytes is over the limit of {MAX_FRAME_BODY}; split it"

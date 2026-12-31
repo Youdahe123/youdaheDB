@@ -4,5 +4,5 @@
 pub mod node;
 pub mod storage;
 
-pub use node::{Body, Config, Message, Node, Output, Role};
+pub use node::{AppendResult, Body, Config, Message, Node, Output, ProposeError, Role};
 pub use storage::{Entry, HardState, Index, NodeId, RaftStorage, Term};

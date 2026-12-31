@@ -1,5 +1,6 @@
 //! Leader election (#24): who is in charge, and what happens when they
-//! disappear.
+//! disappear. Log replication (#25): how the leader's log becomes everyone's.
+//! `docs/raft.md` has the design.
 //!
 //! [`Node`] is a state machine. It has no threads and no sockets: a driver
 //! hands it messages ([`Node::step`]) and calls [`Node::tick`] when
@@ -8,19 +9,28 @@
 //!
 //! The rule everything rests on is **persist, then speak**: a new term or
 //! vote is durable before any message that depends on it is returned. A node
-//! that forgot a vote could vote twice in one term and elect two leaders.
+//! that forgot a vote could vote twice in one term and elect two leaders. The
+//! same goes for entries: a follower says it has them only once they are
+//! fsynced, since the leader will count that copy as safe.
 //!
 //! A driver must step every message it has waiting before it calls `tick`.
 //! Otherwise a node that was busy could start an election while the votes,
 //! or the heartbeat, that make it unnecessary sit unread.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
+use std::ops::Range;
 use std::time::Duration;
 
-use super::storage::{HardState, Index, NodeId, RaftStorage, Term};
+use super::storage::{
+    frame_body, Entry, HardState, Index, NodeId, RaftStorage, Term, MAX_FRAME_BODY,
+};
 use crate::env::EnvRef;
+
+/// About how much log one message carries. An entry bigger than this goes
+/// alone.
+const APPEND_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -34,6 +44,9 @@ pub struct Config {
     /// `election_min` has to be well above a round trip plus the two fsyncs
     /// a voter makes. Votes that take longer arrive after the candidate has
     /// given up, and no one is ever elected.
+    ///
+    /// A leader's own fsync counts too. While it runs, nothing is sent, so
+    /// one that takes longer than this can cost the leader its place.
     pub election_min: Duration,
     pub election_max: Duration,
     /// How often a leader says it is alive.
@@ -98,17 +111,87 @@ pub enum Body {
     VoteReply {
         granted: bool,
     },
-    /// "I lead this term." #25 gives it entries.
-    Heartbeat,
-    /// Lets a leader that was replaced learn the newer term.
-    HeartbeatReply,
+    /// "I lead this term, and these entries follow the one at `prev_index`,
+    /// which has term `prev_term`." Without entries it's a heartbeat, which
+    /// still checks that the logs agree at `prev_index`.
+    Append {
+        /// Counts up with every append of one leadership.
+        seq: u64,
+        prev_index: Index,
+        prev_term: Term,
+        entries: Vec<Entry>,
+    },
+    AppendReply {
+        /// Both copied from the append this answers.
+        seq: u64,
+        prev_index: Index,
+        result: AppendResult,
+    },
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppendResult {
+    /// The logs are the same up to this index, and that much is durable
+    /// here. It is the last entry the append covered, not the end of our
+    /// log: what comes after it may be a tail the leader doesn't have.
+    Matched(Index),
+    /// No entry of `prev_term` at `prev_index`. The logs may agree at
+    /// `hint`; between the two they can't be shown to.
+    Rejected { hint: Index },
+    /// The append is from an old term. The reply's term is the newer one,
+    /// which is how a replaced leader finds out.
+    StaleTerm,
+}
+
+/// Why [`Node::propose`] added nothing.
+#[derive(Debug)]
+pub enum ProposeError {
+    /// Only the leader takes writes. This is who that is, if known.
+    NotLeader { leader: Option<NodeId> },
+    /// The batch is over [`MAX_FRAME_BODY`]. Nothing was written.
+    TooLarge { bytes: usize },
+    /// The node has stopped, now or earlier. The entries may or may not be
+    /// in its log.
+    Stopped(io::Error),
+}
+
+impl fmt::Display for ProposeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProposeError::NotLeader { leader: Some(id) } => {
+                write!(f, "not the raft leader; node {id} is")
+            }
+            ProposeError::NotLeader { leader: None } => {
+                write!(f, "not the raft leader, and none is known")
+            }
+            ProposeError::TooLarge { bytes } => write!(
+                f,
+                "a raft batch of {bytes} bytes is over the limit of {MAX_FRAME_BODY}; split it"
+            ),
+            ProposeError::Stopped(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ProposeError {}
 
 /// What the driver has to do after a call.
 #[must_use]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Output {
     pub messages: Vec<Message>,
+}
+
+/// What a leader knows about one peer. Not stored: a new leader finds it out
+/// again.
+#[derive(Clone, Copy, Debug)]
+struct Progress {
+    /// The first entry to send next.
+    next: Index,
+    /// The peer's log is ours, durably, up to here.
+    matched: Index,
+    /// The append with entries that is still unanswered. One at a time.
+    in_flight: Option<u64>,
 }
 
 /// One member of a Raft cluster.
@@ -124,6 +207,10 @@ pub struct Node {
     // the next election for a follower or candidate, the next heartbeat for
     // a leader
     deadline: Duration,
+    // while leading: the last append's number, and every peer's progress
+    seq: u64,
+    peers: BTreeMap<NodeId, Progress>,
+    malformed: u64,
     failed: Option<(io::ErrorKind, String)>,
 }
 
@@ -159,6 +246,9 @@ impl Node {
             env,
             role: Role::Follower { leader: None },
             deadline: Duration::ZERO,
+            seq: 0,
+            peers: BTreeMap::new(),
+            malformed: 0,
             failed: None,
         };
         node.reset_election_timer();
@@ -177,6 +267,16 @@ impl Node {
         self.storage.hard_state().term
     }
 
+    /// The log, to read from.
+    pub fn storage(&self) -> &RaftStorage {
+        &self.storage
+    }
+
+    /// How many appends were dropped because no correct leader sends them.
+    pub fn malformed(&self) -> u64 {
+        self.malformed
+    }
+
     /// When `tick` next has something to do, on the clock of `Env::now`.
     pub fn next_deadline(&self) -> Duration {
         self.deadline
@@ -193,16 +293,65 @@ impl Node {
         self.guard(|n| n.step_inner(m))
     }
 
+    /// Adds `data` to the leader's log, one entry each, and sends them on.
+    /// The batch is one fsync, so many writes at once cost what one does.
+    /// Returns the indexes they got, in this node's current term.
+    ///
+    /// The entries are durable here and **nowhere else yet**: a new leader
+    /// may still erase them. They are safe once committed (#26).
+    pub fn propose(&mut self, data: Vec<Vec<u8>>) -> Result<(Range<Index>, Output), ProposeError> {
+        self.alive().map_err(ProposeError::Stopped)?;
+        match self.role {
+            Role::Leader => {}
+            Role::Follower { leader } => return Err(ProposeError::NotLeader { leader }),
+            Role::Candidate { .. } => return Err(ProposeError::NotLeader { leader: None }),
+        }
+        let first = self.storage.last_index() + 1;
+        let term = self.term();
+        let entries: Vec<Entry> = (first..)
+            .zip(data)
+            .map(|(index, data)| Entry { term, index, data })
+            .collect();
+        let added = first..first + entries.len() as u64;
+        if entries.is_empty() {
+            return Ok((added, Output::default()));
+        }
+        let bytes = frame_body(&entries);
+        if bytes > MAX_FRAME_BODY {
+            return Err(ProposeError::TooLarge { bytes });
+        }
+        let out = self.guard(|n| {
+            n.storage.append(&entries)?;
+            // the fsync may have outlasted the heartbeat, and a caller that
+            // proposes without a break would never get to `tick`
+            if n.env.now() >= n.deadline {
+                return n.send_round();
+            }
+            let peers: Vec<NodeId> = n.peers.keys().copied().collect();
+            let mut out = Vec::new();
+            for to in peers {
+                out.extend(n.send_entries(to)?);
+            }
+            Ok(out)
+        });
+        Ok((added, out.map_err(ProposeError::Stopped)?))
+    }
+
+    fn alive(&self) -> io::Result<()> {
+        match &self.failed {
+            None => Ok(()),
+            Some((kind, why)) => Err(io::Error::new(
+                *kind,
+                format!("raft node stopped after an earlier error ({why}); restart to recover"),
+            )),
+        }
+    }
+
     fn guard(
         &mut self,
         f: impl FnOnce(&mut Node) -> io::Result<Vec<Message>>,
     ) -> io::Result<Output> {
-        if let Some((kind, why)) = &self.failed {
-            return Err(io::Error::new(
-                *kind,
-                format!("raft node stopped after an earlier error ({why}); restart to recover"),
-            ));
-        }
+        self.alive()?;
         match f(self) {
             Ok(messages) => Ok(Output { messages }),
             Err(e) => {
@@ -217,7 +366,7 @@ impl Node {
             return Ok(Vec::new());
         }
         if self.role == Role::Leader {
-            return Ok(self.send_heartbeats());
+            return self.send_round();
         }
         self.start_election()
     }
@@ -235,7 +384,7 @@ impl Node {
         })?;
         let votes = BTreeSet::from([id]);
         if self.has_quorum(&votes) {
-            return Ok(self.become_leader());
+            return self.become_leader();
         }
         self.role = Role::Candidate { votes };
         self.reset_election_timer();
@@ -254,13 +403,35 @@ impl Node {
         {
             return Ok(Vec::new());
         }
+        if let Body::Append {
+            prev_index,
+            prev_term,
+            entries,
+            ..
+        } = &m.body
+        {
+            // no correct leader sends this, so its term isn't taken either
+            if !well_formed(m.term, *prev_index, *prev_term, entries) {
+                self.malformed += 1;
+                return Ok(Vec::new());
+            }
+        }
         if m.term < self.term() {
             // an old request still gets an answer: that's how its sender
             // finds out it is behind. An old reply means nothing now.
             return Ok(match m.body {
-                Body::RequestVote { .. } => self.reply(&m, Body::VoteReply { granted: false }),
-                Body::Heartbeat => self.reply(&m, Body::HeartbeatReply),
-                Body::VoteReply { .. } | Body::HeartbeatReply => Vec::new(),
+                Body::RequestVote { .. } => self.reply(m.from, Body::VoteReply { granted: false }),
+                Body::Append {
+                    seq, prev_index, ..
+                } => self.reply(
+                    m.from,
+                    Body::AppendReply {
+                        seq,
+                        prev_index,
+                        result: AppendResult::StaleTerm,
+                    },
+                ),
+                Body::VoteReply { .. } | Body::AppendReply { .. } => Vec::new(),
             });
         }
         match m.body {
@@ -285,7 +456,7 @@ impl Node {
                     // can't win must not hold up a node that can
                     self.reset_election_timer();
                 }
-                Ok(self.reply(&m, Body::VoteReply { granted }))
+                Ok(self.reply(m.from, Body::VoteReply { granted }))
             }
             Body::VoteReply { granted } => {
                 self.adopt_term(m.term)?;
@@ -294,13 +465,18 @@ impl Node {
                         votes.insert(m.from);
                         let votes = votes.clone();
                         if self.has_quorum(&votes) {
-                            return Ok(self.become_leader());
+                            return self.become_leader();
                         }
                     }
                 }
                 Ok(Vec::new())
             }
-            Body::Heartbeat => {
+            Body::Append {
+                seq,
+                prev_index,
+                prev_term,
+                entries,
+            } => {
                 self.adopt_term(m.term)?;
                 let known = match &self.role {
                     Role::Leader => Some(self.cfg.id),
@@ -321,14 +497,90 @@ impl Node {
                 self.role = Role::Follower {
                     leader: Some(m.from),
                 };
+                let result = self.take_entries(prev_index, prev_term, &entries)?;
+                // after the write, and for a rejection too: the leader is
+                // alive, and needs the time to find where our logs agree
                 self.reset_election_timer();
-                Ok(self.reply(&m, Body::HeartbeatReply))
+                Ok(self.reply(
+                    m.from,
+                    Body::AppendReply {
+                        seq,
+                        prev_index,
+                        result,
+                    },
+                ))
             }
-            Body::HeartbeatReply => {
+            Body::AppendReply {
+                seq,
+                prev_index,
+                result,
+            } => {
                 self.adopt_term(m.term)?;
-                Ok(Vec::new())
+                if self.role != Role::Leader {
+                    return Ok(Vec::new());
+                }
+                self.on_append_reply(m.from, seq, prev_index, result)
             }
         }
+    }
+
+    /// The follower's side. The entries go in only behind an entry the
+    /// leader has too: by induction, everything before it is then the same.
+    fn take_entries(
+        &mut self,
+        prev_index: Index,
+        prev_term: Term,
+        entries: &[Entry],
+    ) -> io::Result<AppendResult> {
+        if self.storage.term_at(prev_index) != Some(prev_term) {
+            // our log is too short, or has another term there. In that case
+            // skip the whole term, or a long one would cost a round trip per
+            // entry.
+            let hint = self.storage.before_term_of(prev_index);
+            return Ok(AppendResult::Rejected {
+                hint: hint.unwrap_or_else(|| self.storage.last_index()),
+            });
+        }
+        self.storage.append_after(prev_index, entries)?;
+        Ok(AppendResult::Matched(prev_index + entries.len() as u64))
+    }
+
+    /// The leader's side.
+    fn on_append_reply(
+        &mut self,
+        from: NodeId,
+        seq: u64,
+        prev_index: Index,
+        result: AppendResult,
+    ) -> io::Result<Vec<Message>> {
+        let last = self.storage.last_index();
+        let sent = self.seq;
+        let Some(p) = self.peers.get_mut(&from).filter(|_| seq <= sent) else {
+            return Ok(Vec::new());
+        };
+        // an answer to something older than the append in flight. A later one
+        // means that append, or its answer, was lost.
+        let old = p.in_flight.is_some_and(|f| seq < f);
+        match result {
+            AppendResult::Matched(i) if i <= last => {
+                p.matched = p.matched.max(i);
+                p.next = p.next.max(p.matched + 1);
+            }
+            // a late rejection must not undo what we have learned since
+            AppendResult::Rejected { hint }
+                if !old && prev_index + 1 == p.next && prev_index > p.matched =>
+            {
+                // always goes down, and never below what is known to match
+                p.next = hint.saturating_add(1).clamp(p.matched + 1, prev_index);
+            }
+            AppendResult::Rejected { .. } => {}
+            AppendResult::Matched(_) | AppendResult::StaleTerm => return Ok(Vec::new()),
+        }
+        if old {
+            return Ok(Vec::new());
+        }
+        p.in_flight = None;
+        Ok(Vec::from_iter(self.send_entries(from)?))
     }
 
     fn adopt_term(&mut self, term: Term) -> io::Result<()> {
@@ -357,15 +609,62 @@ impl Node {
         Ok(())
     }
 
-    fn become_leader(&mut self) -> Vec<Message> {
+    fn become_leader(&mut self) -> io::Result<Vec<Message>> {
         self.role = Role::Leader;
+        self.seq = 0;
+        // guess that everyone has our whole log; a rejection corrects it
+        let start = Progress {
+            next: self.storage.last_index() + 1,
+            matched: 0,
+            in_flight: None,
+        };
+        let peers = self.cfg.voters.iter().filter(|&&v| v != self.cfg.id);
+        self.peers = peers.map(|&v| (v, start)).collect();
         // at once, before anyone else times out
-        self.send_heartbeats()
+        self.send_round()
     }
 
-    fn send_heartbeats(&mut self) -> Vec<Message> {
+    /// Something to every peer: entries where they are due, and otherwise a
+    /// heartbeat.
+    fn send_round(&mut self) -> io::Result<Vec<Message>> {
+        let peers: Vec<NodeId> = self.peers.keys().copied().collect();
+        let mut out = Vec::new();
+        for to in peers {
+            let m = match self.send_entries(to)? {
+                Some(m) => m,
+                None => self.append_message(to, Vec::new()),
+            };
+            out.push(m);
+        }
         self.deadline = self.env.now() + self.cfg.heartbeat;
-        self.to_peers(Body::Heartbeat)
+        Ok(out)
+    }
+
+    /// The next entries for `to`, unless it has them all or still owes an
+    /// answer for the last ones.
+    fn send_entries(&mut self, to: NodeId) -> io::Result<Option<Message>> {
+        let p = self.peers[&to];
+        let end = self.storage.last_index() + 1;
+        if p.in_flight.is_some() || p.next >= end {
+            return Ok(None);
+        }
+        let entries = self.storage.entries(p.next, end, APPEND_BYTES)?;
+        let m = self.append_message(to, entries);
+        self.peers.get_mut(&to).expect("a peer").in_flight = Some(self.seq);
+        Ok(Some(m))
+    }
+
+    fn append_message(&mut self, to: NodeId, entries: Vec<Entry>) -> Message {
+        self.seq += 1;
+        let prev_index = self.peers[&to].next - 1;
+        let prev_term = self.storage.term_at(prev_index);
+        let body = Body::Append {
+            seq: self.seq,
+            prev_index,
+            prev_term: prev_term.expect("next is in or just past the log"),
+            entries,
+        };
+        self.message(to, body)
     }
 
     fn has_quorum(&self, votes: &BTreeSet<NodeId>) -> bool {
@@ -385,8 +684,8 @@ impl Node {
         peers.map(|&to| self.message(to, body.clone())).collect()
     }
 
-    fn reply(&self, m: &Message, body: Body) -> Vec<Message> {
-        vec![self.message(m.from, body)]
+    fn reply(&self, to: NodeId, body: Body) -> Vec<Message> {
+        vec![self.message(to, body)]
     }
 
     fn message(&self, to: NodeId, body: Body) -> Message {
@@ -397,6 +696,20 @@ impl Node {
             body,
         }
     }
+}
+
+/// Whether a leader of `term` could have sent this append. Storage refuses
+/// such entries as well, but as an error, and that would stop the node.
+fn well_formed(term: Term, prev_index: Index, prev_term: Term, entries: &[Entry]) -> bool {
+    let mut last = (prev_index, prev_term);
+    for e in entries {
+        if last.0.checked_add(1) != Some(e.index) || e.term < last.1 {
+            return false;
+        }
+        last = (e.index, e.term);
+    }
+    // terms only go up, so the last is the highest
+    last.1 <= term && (prev_index > 0 || prev_term == 0) && frame_body(entries) <= MAX_FRAME_BODY
 }
 
 #[cfg(test)]

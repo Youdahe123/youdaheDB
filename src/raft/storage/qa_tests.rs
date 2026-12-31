@@ -861,11 +861,11 @@ fn qa_entries_bounds() {
     for (k, x) in full.iter().enumerate() {
         assert_eq!(x.index, k as u64 + 1);
     }
-    for max in 0..10 {
+    for max in 0..200 {
         let got = s.entries(2, 9, max).unwrap();
         assert!(!got.is_empty());
         assert_eq!(got[..], full[1..1 + got.len()]);
-        let sum: usize = got.iter().map(|x| x.data.len()).sum();
+        let sum: usize = got.iter().map(|x| 20 + x.data.len()).sum();
         assert!(got.len() == 1 || sum <= max, "max {max}: {sum} bytes");
     }
     // after a truncation, the removed range is out of bounds

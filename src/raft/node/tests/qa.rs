@@ -45,6 +45,7 @@ impl Rough {
             Ok(node) => {
                 self.sim.nodes.insert(id, node);
                 self.disks.insert(id, d);
+                self.sim.look_at_log(id, true);
             }
             Err(e) => {
                 assert!(d.dead.load(Ordering::SeqCst), "node {id} won't start: {e}");
@@ -84,6 +85,9 @@ impl Rough {
         }
         for id in 1..=self.sim.mems.len() as u64 {
             self.call(id, Node::tick);
+        }
+        for (id, data) in self.sim.new_writes() {
+            self.call(id, |n| write(n, data));
         }
     }
 
@@ -162,6 +166,7 @@ fn rough_run(n: u64, seed: u64, ms: u64) -> (usize, u64) {
     let ctx = format!("{n} nodes, seed {seed}");
     let mut r = Rough::new(n, seed, &[100, 90, 110, 100, 50, 200]);
     r.sim.faults = true;
+    r.sim.writes = Some(60);
     for _ in 0..ms {
         r.run_ms();
         r.sim.check(&ctx);
@@ -172,6 +177,14 @@ fn rough_run(n: u64, seed: u64, ms: u64) -> (usize, u64) {
     // is only owed once the clocks are close
     r.speed.values_mut().for_each(|s| *s = 100);
     r.elect(BOUND_MS + 1000, &ctx);
+    for _ in 0..3000 {
+        if r.sim.converged() {
+            break;
+        }
+        r.run_ms();
+        r.sim.check(&ctx);
+    }
+    assert!(r.sim.converged(), "{ctx}: {:?}", r.sim.nodes);
     (r.sim.leaders.len(), r.deaths)
 }
 
@@ -270,7 +283,7 @@ fn qa_the_last_terms_neither_wrap_nor_panic() {
     // it can still vote-check and follow a leader in the last term
     let mut n = start(&m, 1, 3);
     assert!(!granted(&n.step(ask(2, 1, Term::MAX - 1, (0, 0))).unwrap()));
-    let _ = n.step(msg(2, 1, Term::MAX - 1, Body::Heartbeat)).unwrap();
+    let _ = n.step(msg(2, 1, Term::MAX - 1, beat(1))).unwrap();
     assert_eq!(n.role(), &Role::Follower { leader: Some(2) });
 }
 
@@ -362,15 +375,17 @@ impl Rules {
                 }
                 Some(Some(Body::VoteReply { granted }))
             }
-            Body::Heartbeat => {
+            Body::Append { seq, .. } => {
+                let mut result = AppendResult::StaleTerm;
                 if current {
+                    result = AppendResult::Matched(0);
                     if self.leading || self.leader.is_some_and(|l| l != m.from) {
                         return None;
                     }
                     self.votes = None;
                     self.leader = Some(m.from);
                 }
-                Some(Some(Body::HeartbeatReply))
+                Some(Some(append_reply(seq, 0, result)))
             }
             Body::VoteReply { granted: true } if current => {
                 if let Some(v) = &mut self.votes {
@@ -442,8 +457,8 @@ fn qa_any_messages_in_any_order_leave_the_node_where_the_rules_say() {
                     let body = match draw(6) {
                         0 | 1 => Body::VoteReply { granted: true },
                         2 => Body::VoteReply { granted: false },
-                        3 => Body::Heartbeat,
-                        4 => Body::HeartbeatReply,
+                        3 => beat(1 + draw(5)),
+                        4 => matched(1, 0),
                         _ => Body::RequestVote {
                             last_index: 0,
                             last_term: 0,
@@ -465,7 +480,7 @@ fn qa_any_messages_in_any_order_leave_the_node_where_the_rules_say() {
                     if rules.leading && want.is_none() && !got.messages.is_empty() {
                         // just won: it says so at once
                         assert_eq!(got.messages.len() as u64, n - 1, "{ctx}");
-                        assert!(got.messages.iter().all(|m| m.body == Body::Heartbeat));
+                        assert!(got.messages.iter().all(is_beat));
                         got.messages.clear();
                         won += 1;
                     }
