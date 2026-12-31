@@ -7,12 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::index::MAX_ENTRIES_PER_DOC;
 use super::{
     check_collection, check_id, coll_key, doc_key, load, lock, parse_document, stored, DocError,
 };
 use crate::engine::{check_user_key, Engine, WriteBatch};
-use crate::json::Value;
 use crate::record::{check_size, MAX_BATCH_BODY};
 
 /// Most operations in one batch.
@@ -38,9 +36,9 @@ impl Building<'_> {
         self.all.fetch_add(bytes, Ordering::Relaxed) + bytes
     }
 
-    fn sub(&mut self, bytes: usize) {
+    fn sub(&mut self, bytes: usize) -> usize {
         self.mine -= bytes;
-        self.all.fetch_sub(bytes, Ordering::Relaxed);
+        self.all.fetch_sub(bytes, Ordering::Relaxed) - bytes
     }
 }
 
@@ -50,12 +48,16 @@ impl Drop for Building<'_> {
     }
 }
 
-// About how much `doc`'s index entries take, at most, before making them:
-// one for each member or element, each with the collection, the id and a
-// short path and value.
-fn guess(coll: &str, id: &str, doc: Option<&Value>) -> usize {
-    let entries = doc.map_or(0, |d| d.shape().1.min(MAX_ENTRIES_PER_DOC));
-    entries * (coll.len() + id.len() + 64)
+// The most a stored document's index entries can take, from its text alone,
+// so a batch that has to wait holds no parsed document. Every value follows
+// one of these characters, each entry holds the collection, the id, 64 bytes
+// at most of its own, and a value no longer than its text. The limit on
+// entries doesn't count here: it is checked after they are made.
+fn guess(coll: &str, id: &str, text: Option<&str>) -> usize {
+    text.map_or(0, |t| {
+        let values = t.bytes().filter(|b| b",[{".contains(b)).count();
+        values * (coll.len() + id.len() + 64) + t.len()
+    })
 }
 
 /// One operation of a batch.
@@ -151,6 +153,13 @@ impl Engine {
                 ops.len()
             ))));
         }
+        let locks = self.doc_locks();
+        // before the batch, so it is freed before they are given back
+        let mut large = None;
+        let mut building = Building {
+            all: &locks.building,
+            mine: 0,
+        };
         // Everything that needs no lock first. One parsed document at a
         // time: a parsed one can take many times its text.
         let mut batch = WriteBatch::new();
@@ -190,7 +199,6 @@ impl Engine {
             }
         }
 
-        let locks = self.doc_locks();
         // ascending, each once, as the index backfill takes them
         let stripes: BTreeSet<usize> = docs
             .keys()
@@ -218,26 +226,24 @@ impl Engine {
         // The documents, each with its index changes. The size is checked
         // after every one: 1,000 small documents can have 2,000,000 entries.
         let mut failing = Vec::new();
-        let mut building = Building {
-            all: &locks.building,
-            mine: 0,
-        };
-        let mut large = None;
         // in the order they were sent, so the first bad one is reported
         let mut docs: Vec<_> = docs.into_iter().collect();
         docs.sort_by_key(|(_, last)| last.op);
         for ((coll, id), last) in docs {
             let at = |e: DocError| BatchError::at(last.op, &ops[last.op], e);
             if self.has_maintained_indexes(coll) {
-                let old = self.doc_read(coll, id).map_err(at)?;
-                let doc = last.text.as_deref().map(load).transpose().map_err(at)?;
-                let guess = guess(coll, id, old.as_ref()) + guess(coll, id, doc.as_ref());
+                let old = self
+                    .get_system(&doc_key(coll, id))
+                    .map_err(|e| at(e.into()))?;
+                let guess = guess(coll, id, old.as_deref()) + guess(coll, id, last.text.as_deref());
                 // Its holder has all its stripes already and only waits for
                 // the definitions and the engine, so waiting here can't
                 // deadlock.
                 if building.add(guess) > LARGE && large.is_none() {
                     large = Some(lock(&locks.large));
                 }
+                let old = old.as_deref().map(load).transpose().map_err(at)?;
+                let doc = last.text.as_deref().map(load).transpose().map_err(at)?;
                 let before = batch.body();
                 self.index_changes(
                     coll,
@@ -249,7 +255,10 @@ impl Engine {
                 )
                 .map_err(at)?;
                 building.add(batch.body() - before);
-                building.sub(guess);
+                // the guess is often far too high: others needn't wait then
+                if building.sub(guess) <= LARGE {
+                    large = None;
+                }
             }
             match &last.text {
                 Some(text) => batch.put(&doc_key(coll, id), text),

@@ -211,6 +211,8 @@ fn a_backup_inside_the_database_is_refused_however_it_is_spelled() {
     symlink(d.at("db"), d.at("link")).unwrap();
     let dotted = db.backup(&d.at("other/../db/bk1"));
     let linked = db.backup(&d.at("link/bk2"));
+    // out of a folder that doesn't exist yet, then through the link
+    let climbed = db.backup(&d.at("new/../link/bk4"));
     drop(db);
     let relative = cli(&["--dir", "./db", "--backup", "db/bk3"])
         .current_dir(&d.0)
@@ -219,8 +221,13 @@ fn a_backup_inside_the_database_is_refused_however_it_is_spelled() {
     // whatever was made, the database must still open and be whole
     let db = Engine::open(&d.at("db")).unwrap();
     assert_eq!(db.get("k").unwrap().as_deref(), Some("v"));
-    let accepted = [dotted.is_ok(), linked.is_ok(), relative.status.success()];
-    assert_eq!(accepted, [false; 3], "[dots, symlink, ./db vs db]");
+    let accepted = [
+        dotted.is_ok(),
+        linked.is_ok(),
+        climbed.is_ok(),
+        relative.status.success(),
+    ];
+    assert_eq!(accepted, [false; 4], "[dots, symlink, climbed, ./db vs db]");
 }
 
 // Tables hold old versions until a compaction drops them.

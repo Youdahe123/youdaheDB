@@ -34,7 +34,7 @@ youdahedb-server --check-backup /backups/2026-12-30
 
 Reads everything and compares it with the checksums. It changes nothing. Do this after copying a backup to another machine, and again from time to time: the check made during a backup usually reads from memory, so it can't tell you the backup disk kept its copy.
 
-The checksums catch damage, not tampering: someone who can change a backup can change its list to match. Only restore a backup you trust.
+The checksums catch damage, not tampering: someone who can change a backup can change its list to match. Only restore a backup you trust, and don't let anything change the folder while it is being checked or restored.
 
 ## Restore
 
@@ -57,6 +57,7 @@ youdahedb-server --dir ./restored --restore /backups/2026-12-30
 | `... is a backup, not a database` | The server was started on a backup folder. Restore it to a new directory first. |
 | `... is not empty` after a backup or restore that was killed | Delete the unfinished folder and run it again. |
 | `... is in use` | Another backup or restore is writing to that folder. Let it finish, or use another one. |
+| `... goes through a folder that doesn't exist` | The path has a `..` after a folder that isn't there. Write it without the `..`. |
 | `... is inside the database's own directory` | Pick a folder outside the database, best on another disk. |
 
 ## Format

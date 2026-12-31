@@ -158,6 +158,12 @@ impl Env for DyingEnv {
     fn exists(&self, path: &Path) -> bool {
         self.0.mem.exists(path)
     }
+    fn is_plain_file(&self, path: &Path) -> io::Result<bool> {
+        self.0.mem.is_plain_file(path)
+    }
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        self.0.mem.real_path(path)
+    }
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.0.tick()?;
         self.0.sync_delay();

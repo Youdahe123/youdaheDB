@@ -329,14 +329,36 @@ fn wide_batch(on: usize) -> Vec<u8> {
     Request::WriteBatch { ops }.encode(1)
 }
 
-fn peak_with(clients: usize, batches: usize) -> (u64, usize, Duration) {
+/// One document whose array is far over the limit on index entries. It is
+/// refused, but only after its entries are made: over 50 MB of them.
+fn refused_batch(on: usize) -> Vec<u8> {
+    let tail = "i".repeat(490);
+    let numbers: Vec<String> = (0..90_000).map(|n| n.to_string()).collect();
+    let id = (0u64..)
+        .map(|n| format!("{n:08}{tail}"))
+        .find(|id| stripe("c", id) == on)
+        .unwrap();
+    let ops = vec![Op::Upsert {
+        coll: "c".into(),
+        id,
+        doc: format!(r#"{{"t":[{}]}}"#, numbers.join(",")),
+    }];
+    Request::WriteBatch { ops }.encode(1)
+}
+
+/// Sends `frames` from `clients` connections at once and returns the most
+/// memory the server held. Every answer must pass `fine`.
+fn peak_with(
+    clients: usize,
+    frames: &[Vec<u8>],
+    fine: fn(&Response) -> bool,
+) -> (u64, usize, Duration) {
     let srv = spawn("16MiB");
     let addr = srv.addr;
     Client::connect(addr)
         .unwrap()
         .create_index("c", "t")
         .unwrap();
-    let frames: Vec<_> = (0..batches).map(wide_batch).collect();
     let bytes = frames.iter().map(Vec::len).sum();
     let gate = Barrier::new(clients);
     let done = AtomicBool::new(false);
@@ -353,7 +375,6 @@ fn peak_with(clients: usize, batches: usize) -> (u64, usize, Duration) {
             peak
         });
         let gate = &gate;
-        let frames = &frames;
         let senders: Vec<_> = (0..clients)
             .map(|c| {
                 s.spawn(move || {
@@ -361,7 +382,8 @@ fn peak_with(clients: usize, batches: usize) -> (u64, usize, Duration) {
                     gate.wait();
                     for f in frames.iter().skip(c).step_by(clients) {
                         conn.write_all(f).unwrap();
-                        assert_eq!(recv(&mut conn).1, Response::Ok);
+                        let answer = recv(&mut conn).1;
+                        assert!(fine(&answer), "{answer:?}");
                     }
                 })
             })
@@ -380,8 +402,9 @@ fn peak_with(clients: usize, batches: usize) -> (u64, usize, Duration) {
 // at once; without turns these reached about 280 MiB.
 #[test]
 fn index_entries_of_many_batches_at_once_do_not_pile_up() {
-    let (one, _, t1) = peak_with(1, 12);
-    let (many, bytes, t32) = peak_with(32, 32);
+    let wide = |n| (0..n).map(wide_batch).collect::<Vec<_>>();
+    let (one, _, t1) = peak_with(1, &wide(12), |r| *r == Response::Ok);
+    let (many, bytes, t32) = peak_with(32, &wide(32), |r| *r == Response::Ok);
     println!(
         "{} KiB sent by 32; budget 16 MiB; peak RSS {one} MiB from 1 client ({t1:?}), \
          {many} MiB from 32 ({t32:?})",
@@ -391,6 +414,19 @@ fn index_entries_of_many_batches_at_once_do_not_pile_up() {
         many < one + 128,
         "peak {many} MiB, {one} MiB when sent one at a time, budget 16 MiB"
     );
+}
+
+#[test]
+fn batches_refused_for_their_index_entries_do_not_pile_up() {
+    let frames: Vec<_> = (0..8).map(refused_batch).collect();
+    let refused = |r: &Response| matches!(r, Response::Error { .. });
+    let (one, _, t1) = peak_with(1, &frames, refused);
+    let (many, bytes, t8) = peak_with(8, &frames, refused);
+    println!(
+        "{} KiB sent by 8; peak RSS {one} MiB from 1 client ({t1:?}), {many} MiB from 8 ({t8:?})",
+        bytes / 1024
+    );
+    assert!(many < 2 * one, "peak {many} MiB, {one} MiB one at a time");
 }
 
 /// Statements at the 64 KiB limit, built to make the parser or the position

@@ -650,3 +650,19 @@ fn qa_overlapping_tables_below_l0_are_refused_by_restore() {
         list.next = 8;
     });
 }
+
+// Checksums would match, and a get could still miss keys that are there.
+#[test]
+fn a_table_with_its_keys_out_of_order_is_refused() {
+    let (_, env) = mem();
+    let path = Path::new("root/t");
+    for (keys, ok) in [
+        (["a", "b", "c"], true),
+        (["a", "c", "b"], false),
+        (["a", "b", "b"], false),
+    ] {
+        let entries = keys.into_iter().map(|k| Ok((k, Some("v"))));
+        SSTable::write_sorted(&env, entries, path).unwrap();
+        assert_eq!(check_table(&env, path).is_ok(), ok, "{keys:?}");
+    }
+}

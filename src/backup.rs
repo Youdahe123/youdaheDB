@@ -390,17 +390,24 @@ fn hash_file(env: &EnvRef, path: &Path, size: u64, to: Option<&Path>) -> io::Res
     Ok((size, hex(&hash.finish())))
 }
 
-// Every record, so a table that was already damaged is found now and not on
-// the day the backup is needed.
-fn check_table(env: &EnvRef, path: &Path) -> io::Result<()> {
-    for entry in SSTable::open(env, path)?.iter_entries()? {
-        entry?;
+// Every record, and their order, so a table that was already damaged is found
+// now and not on the day the backup is needed.
+fn check_table(env: &EnvRef, path: &Path) -> io::Result<SSTable> {
+    let table = SSTable::open(env, path)?;
+    let mut last: Option<String> = None;
+    for entry in table.iter_entries()? {
+        let (key, _) = entry?;
+        if last.is_some_and(|last| last >= key) {
+            return Err(invalid("its keys are out of order".into()));
+        }
+        last = Some(key);
     }
-    Ok(())
+    Ok(table)
 }
 
 // Where `path` is, or will be once it is made: `..` and links resolved for
-// the part that exists. The rest can't hold links yet.
+// the part that exists. The rest can't hold links yet, unless it climbs back
+// out with `..`, which is refused.
 fn real_path(env: &EnvRef, path: &Path) -> io::Result<PathBuf> {
     let there = path
         .ancestors()
@@ -413,7 +420,13 @@ fn real_path(env: &EnvRef, path: &Path) -> io::Result<PathBuf> {
     for part in rest.components() {
         match part {
             Component::ParentDir => {
-                real.pop();
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} goes through a folder that doesn't exist",
+                        path.display()
+                    ),
+                ));
             }
             Component::CurDir => {}
             part => real.push(part),
@@ -507,8 +520,7 @@ fn check_all(env: &EnvRef, backup: &Path) -> io::Result<Contents> {
         let path = copy_path(backup, table.id);
         // the checksums say nobody changed it since it was listed, not that
         // what was listed is any good
-        check_table(env, &path).map_err(|e| in_file(&path, e))?;
-        let sst = SSTable::open(env, &path).map_err(|e| in_file(&path, e))?;
+        let sst = check_table(env, &path).map_err(|e| in_file(&path, e))?;
         tables.push((table.id, table.level, sst));
     }
     crate::lsm::build_levels(tables, &backup.join(TABLES))
