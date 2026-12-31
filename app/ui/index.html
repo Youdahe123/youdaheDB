@@ -381,6 +381,7 @@
   <footer class="status" id="status">
     <span id="s-where">◉ local</span><span id="s-phase">starting</span><span id="s-addr"></span>
     <span class="sp"></span><span id="s-coll"></span><span id="s-ping"></span><span id="s-version"></span>
+    <button id="s-discord" type="button">Join Discord</button>
     <button id="s-feedback" type="button">Send feedback</button>
   </footer>
 </div>
@@ -390,8 +391,19 @@
     <p class="news-v" id="news-v"></p>
     <h2 id="news-h"></h2>
     <ul id="news-list"></ul>
-    <div class="btnrow"><button class="btn pri" id="news-ok" type="button">Got it</button><button class="btn" id="news-fb" type="button">Send feedback</button></div>
+    <p class="news-ask" id="news-ask"></p>
+    <div class="btnrow"><button class="btn pri" id="news-ok" type="button">Got it</button><button class="btn" id="news-fb" type="button">Answer</button></div>
   </div>
+</div>
+<!-- one question, once (ask.js) -->
+<div class="askcard" id="askcard" role="region" aria-labelledby="askcard-q" hidden>
+  <div class="askcard-h"><b id="askcard-q" aria-live="polite"></b><button id="askcard-x" type="button" aria-label="Close">×</button></div>
+  <form id="askcard-form" novalidate>
+    <textarea id="askcard-msg" rows="3" maxlength="1000" aria-labelledby="askcard-q" placeholder="One line is plenty"></textarea>
+    <input id="askcard-email" type="email" maxlength="254" aria-label="Email, optional" placeholder="Email (optional, if you want a reply)">
+    <div class="btnrow"><button class="btn pri" id="askcard-send" type="submit">Send</button><span class="askcard-n" id="askcard-note" role="status"></span></div>
+    <p class="askcard-n">Sends this, the app version and your OS. Nothing else.</p>
+  </form>
 </div>
 <div class="spot" id="spot" aria-hidden="true" hidden><span id="spot-l"></span></div>
 <script src="keys.js"></script>
@@ -400,6 +412,7 @@
 <script src="cine.js"></script>
 <script src="intro.js"></script>
 <script src="news.js"></script>
+<script src="ask.js"></script>
 <script src="tutorial.js"></script>
 <script src="app.js"></script>
 </body>

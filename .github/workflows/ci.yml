@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read        # this workflow only reads the repo; nothing needs write
 
+# a new push to a PR replaces its running checks; every main commit finishes
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -108,3 +113,32 @@ jobs:
       - run: PYTHONPATH=sdk/python python3 sdk/conformance.py
       - run: python3 -m pip wheel --no-deps ./sdk/python
       - run: npm pack ./sdk/node
+
+  site:
+    name: website and Worker tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24   # the tests use node:sqlite
+      - run: node --test beta/*.test.mjs beta/test.mjs
+
+  # app/src-tauri is its own workspace, so the jobs above never compile it
+  app:
+    name: desktop app tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf file
+      - run: bash app/scripts/sidecar.sh x86_64-unknown-linux-gnu
+      - run: cargo test --locked -- --include-ignored
+        working-directory: app/src-tauri
+        env:
+          YOUDAHEDB_TEST_SERVER: ${{ github.workspace }}/app/src-tauri/binaries/youdahedb-server-x86_64-unknown-linux-gnu

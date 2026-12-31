@@ -344,10 +344,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The jobs above don't run the engine's tests. CI and QA must have passed
+  # on this exact commit, on main; this waits if they're still running.
+  tested:
+    name: CI and QA passed on main
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in ci.yml qa.yml; do
+            while :; do
+              r=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$wf" --commit "$GITHUB_SHA" \
+                --branch main --event push --limit 1 --json status,conclusion \
+                --jq '.[0] | if . == null then "missing" elif .status != "completed" then "running" else .conclusion end')
+              echo "$wf: $r"
+              case "$r" in
+                success) break ;;
+                running) sleep 30 ;;
+                *) echo "::error::$wf on $GITHUB_SHA: $r"; exit 1 ;;
+              esac
+            done
+          done
+
   release:
     name: publish
     if: github.event_name == 'push' && github.ref_type == 'tag'   # a manual run never publishes
-    needs: [build, app, sdk]   # every platform built and passed, or nothing is published
+    needs: [tested, build, app, sdk]   # every platform built and passed, or nothing is published
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

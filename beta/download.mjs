@@ -1,7 +1,9 @@
-// Public downloads: GET /api/download/:platform redirects to the GitHub
-// release asset of the current version. No sign-in. Each one logs an
-// anonymous `download` event: platform, version and country, nothing else.
-import { digest, record } from "./api.mjs";
+// Downloads: POST /api/download/:platform with a form's `email` redirects to
+// the GitHub release asset of the current version. No sign-in, and the email
+// isn't verified. A GET (an old link) goes to the page that asks for it.
+// Each download logs an anonymous `download` event: platform, version and
+// country, nothing else. The email is kept apart, in download_emails.
+import { capped, digest, record, validEmail } from "./api.mjs";
 import { currentRelease, FALLBACK, platformSizes } from "./releases.mjs";
 
 export const REPO = "https://github.com/Youdahe123/youdaheDB";
@@ -31,9 +33,18 @@ const text = (status, body) =>
 
 // services: { db, ip, country }
 export async function download(request, { db, ip, country }) {
-  if (request.method !== "GET" && request.method !== "HEAD") return text(405, "Method not allowed.");
-  const platform = new URL(request.url).pathname.slice("/api/download/".length);
+  if (!["GET", "HEAD", "POST"].includes(request.method)) return text(405, "Method not allowed.");
+  const url = new URL(request.url);
+  const platform = url.pathname.slice("/api/download/".length);
   if (!Object.hasOwn(PLATFORMS, platform)) return text(404, "Unknown platform. Use mac-arm, mac-intel, linux or windows.");
+  if (request.method !== "POST")
+    return new Response(null, { status: 302, headers: { ...headers, Location: "/download.html" } });
+  const origin = request.headers.get("origin");
+  if (origin && origin !== "null" && origin !== url.origin) return text(403, "Invalid request.");
+  const form = await capped(request, 2048);
+  if (form === null) return text(413, "Request too large.");
+  const email = (new URLSearchParams(form).get("email") ?? "").trim().toLowerCase();
+  if (!validEmail(email)) return text(400, "Go back and enter a valid email address to download.");
   const now = Math.floor(Date.now() / 1000);
   // 30 per IP per 10 minutes. Only a digest of the IP is kept, and only until
   // the window ends. A broken limiter never blocks a download.
@@ -51,9 +62,22 @@ export async function download(request, { db, ip, country }) {
   if (platform === "windows" && !(await platformSizes(db, release)).windows)
     return text(404, "Version " + release.version + " has no Windows app.");
   const location = assetUrl(platform, release);
-  if (request.method === "GET") {
-    const where = /^[A-Z][A-Z0-9]$/.test(country ?? "") ? country : "XX";
-    await record(db, now, "download", null, null, platform + " " + release.version + " " + where);
+  const where = /^[A-Z][A-Z0-9]$/.test(country ?? "") ? country : "XX";
+  await record(db, now, "download", null, null, platform + " " + release.version + " " + where);
+  // Losing an address is better than refusing the download.
+  try {
+    await db.run(
+      `INSERT INTO download_emails(email,first_at,last_at,platform,version) VALUES(?,?,?,?,?)
+       ON CONFLICT(email) DO UPDATE SET last_at=excluded.last_at, downloads=downloads+1,
+         platform=excluded.platform, version=excluded.version`,
+      email,
+      now,
+      now,
+      platform,
+      release.version,
+    );
+  } catch (e) {
+    console.error("download email not stored:", e?.message ?? e);
   }
   return new Response(null, { status: 302, headers: { ...headers, Location: location } });
 }

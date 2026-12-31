@@ -20,6 +20,9 @@ pub const LINKS: &[(&str, &str)] = &[
     // the update banner and Send feedback
     ("download", "https://youdahedb.dev/download.html"),
     ("feedback", "https://youdahedb.dev/feedback.html"),
+    // redirects to the current invite (web/_redirects), so an installed app
+    // outlives any one of them
+    ("discord", "https://youdahedb.dev/discord"),
 ];
 
 pub fn link(name: &str) -> Option<&'static str> {

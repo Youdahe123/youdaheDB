@@ -14,3 +14,7 @@
 /console.html /download.html 301
 /console      /download.html 301
 /status       /status.html 302
+
+# The one place the invite lives: the site and the app both link to /discord.
+# This invite expires 2027-01-19. Put a permanent one here before then.
+/discord      https://discord.gg/YyvvMR3AV 302

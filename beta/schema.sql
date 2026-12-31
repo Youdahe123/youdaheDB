@@ -48,6 +48,16 @@ CREATE TABLE IF NOT EXISTS beta_feedback (
   status TEXT NOT NULL DEFAULT 'new'
 );
 
+-- The email asked for before a download. Same as migration 0007.
+CREATE TABLE IF NOT EXISTS download_emails (
+  email TEXT PRIMARY KEY,       -- trimmed, lower case, not verified
+  first_at INTEGER NOT NULL,    -- unix seconds
+  last_at INTEGER NOT NULL,
+  downloads INTEGER NOT NULL DEFAULT 1,
+  platform TEXT NOT NULL,       -- the latest download's
+  version TEXT NOT NULL
+);
+
 -- Append-only history for the admin dashboard. Sessions are deleted on expiry
 -- and logout, so they can't answer "who signed in". Never holds IPs, codes or
 -- passcodes; code_fail keeps at most a keyed, truncated hash of the IP.
@@ -89,7 +99,7 @@ CREATE TABLE IF NOT EXISTS beta_settings (
   value TEXT NOT NULL
 );
 
--- Uptime history for /api/status. Same as migration 0005.
+-- Uptime history for /api/status. Same as migrations 0005 and 0006.
 CREATE TABLE IF NOT EXISTS status_checks (
   at INTEGER NOT NULL,          -- unix seconds of the run
   id TEXT NOT NULL,             -- check id: website, downloads, database, ...
@@ -99,6 +109,8 @@ CREATE TABLE IF NOT EXISTS status_checks (
 CREATE INDEX IF NOT EXISTS status_checks_id_at ON status_checks(id, at);
 -- Incidents only read the rows that weren't up; this keeps that read small.
 CREATE INDEX IF NOT EXISTS status_checks_bad ON status_checks(at) WHERE status != 'up';
+-- The cron's prune, every 5 minutes, would read the whole table without this.
+CREATE INDEX IF NOT EXISTS status_checks_at ON status_checks(at);
 -- One row per check per UTC day, so the 90-day bars read 540 rows, not 150k.
 CREATE TABLE IF NOT EXISTS status_daily (
   id TEXT NOT NULL,

@@ -7,6 +7,7 @@ import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { download } from "./download.mjs";
 import { status, runChecks } from "./status.mjs";
+import { installs, refresh } from "./installs.mjs";
 import { hashCode } from "./codes.mjs";
 import { seedDemo, fakeCloudflare, fakeReleases, fakeRegistries, seedStatusHistory } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
@@ -128,11 +129,24 @@ createServer(async (req, res) => {
     // Public downloads redirect to the real GitHub asset; DL_COUNTRY fakes
     // Cloudflare's country header.
     if (url.pathname.startsWith("/api/download/")) {
-      const result = await download(new Request(url, { method: req.method }), {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = req.method === "POST" ? Buffer.concat(chunks) : undefined;
+      const result = await download(new Request(url, { method: req.method, body }), {
         db,
         ip: "loopback",
         country: process.env.DL_COUNTRY,
       });
+      res.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
+      return;
+    }
+    // The homepage counter. Fake numbers with ADMIN_DEMO=1; INSTALLS_LIVE=1
+    // reads the real pip and npm counts.
+    if (url.pathname === "/api/installs") {
+      if (process.env.INSTALLS_LIVE === "1") await refresh({ db });
+      const result = demo && process.env.INSTALLS_LIVE !== "1"
+        ? Response.json({ website: 134, pip: 540, npm: 365, total: 1039 })
+        : await installs(new Request(url, { method: req.method }), { db });
       res.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
       return;
     }
