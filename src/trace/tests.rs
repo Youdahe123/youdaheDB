@@ -274,6 +274,52 @@ fn a_bloom_false_positive_is_a_read_that_found_nothing() {
 }
 
 #[test]
+fn a_key_before_a_table_that_its_filter_lets_through_is_a_range_skip() {
+    let (db, _env) = open();
+    let keys: Vec<String> = (0..500).map(|i| format!("k{i:04}")).collect();
+    table(&db, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    let t = (0..5000)
+        .map(|i| traced(&db, &format!("a{i}")).1)
+        .find(|t| t.totals.bloom_skips == 0)
+        .expect("no false positive in 5000 keys");
+    assert!(
+        matches!(steps(&t)[2..], [Step::RangeSkip { level: 0, .. }]),
+        "{t}"
+    );
+    assert_eq!((t.totals.range_skips, t.totals.block_reads), (1, 0));
+}
+
+#[test]
+fn a_read_reports_its_own_block_only() {
+    let (db, env) = open();
+    let keys: Vec<String> = (0..2000).map(|i| format!("k{i:04}")).collect();
+    table(&db, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    let files = env.mem.read_dir(Path::new("/db")).unwrap();
+    let sst = files
+        .iter()
+        .find(|p| p.extension().is_some_and(|e| e == "sst"))
+        .unwrap();
+    let len = env.mem.open_read(sst).unwrap().len().unwrap();
+    let mut blocks = std::collections::BTreeMap::new();
+    for k in &keys {
+        let (_, t) = traced(&db, k);
+        let Some(&Step::BlockRead { offset, bytes, .. }) = steps(&t).last() else {
+            panic!("{t}");
+        };
+        blocks.insert(offset, bytes);
+    }
+    // back to back, about 4 KiB each, and inside the file
+    assert!(blocks.len() > 5, "{blocks:?}");
+    let mut next = *blocks.keys().next().unwrap();
+    for (&offset, &bytes) in &blocks {
+        assert_eq!(offset, next, "{blocks:?}");
+        assert!(bytes < 8192, "{blocks:?}");
+        next = offset + bytes;
+    }
+    assert!(next < len);
+}
+
+#[test]
 fn a_failed_read_still_returns_its_trace() {
     let (db, env) = open();
     table(&db, &["a", "b"]);
