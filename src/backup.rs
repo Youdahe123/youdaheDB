@@ -22,11 +22,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::crypto::Sha256;
-use crate::env::{install_tmp, tmp_path, write_tmp, EnvLock, EnvRef};
+use crate::env::{install_tmp, tmp_path, write_tmp, EnvFile, EnvLock, EnvRef};
 use crate::lsm::{sst_name, unlink_inputs};
 use crate::manifest::{Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::sstable::SSTable;
@@ -247,18 +247,19 @@ impl Contents {
 
     fn read(env: &EnvRef, dir: &Path) -> io::Result<Contents> {
         let path = dir.join(BACKUP_NAME);
-        let mut file = env.open_read(&path).map_err(|e| match e.kind() {
+        let file = open_plain(env, &path).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => invalid(format!(
                 "{} is not a finished backup: it has no {BACKUP_NAME} file",
                 dir.display()
             )),
             _ => e,
         })?;
-        if file.len()? > MAX_LIST {
+        // counted as it is read: the length a file claims can be wrong
+        let mut bytes = Vec::new();
+        file.take(MAX_LIST + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_LIST {
             return Err(invalid(format!("{} is too big", path.display())));
         }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
         String::from_utf8(bytes)
             .map_err(|_| "it isn't text".to_owned())
             .and_then(|text| Contents::parse(&text))
@@ -347,10 +348,22 @@ fn is_mac_metadata(path: &Path) -> bool {
         .is_some_and(|name| name.as_encoded_bytes().starts_with(b"._"))
 }
 
-// Reads `path` to the end, writing it to `to` if given. Returns its size
-// and SHA-256. The copy is synced.
-fn hash_file(env: &EnvRef, path: &Path, to: Option<&Path>) -> io::Result<(u64, String)> {
-    let mut from = env.open_read(path).map_err(|e| in_file(path, e))?;
+// A backup may come from someone else, with a device or a pipe where a file
+// should be: those can be read forever, or never.
+fn open_plain(env: &EnvRef, path: &Path) -> io::Result<Box<dyn EnvFile>> {
+    if !env.is_plain_file(path)? {
+        return Err(invalid(format!("{} is not a file", path.display())));
+    }
+    env.open_read(path)
+}
+
+// Reads `path`, writing it to `to` if given. Returns its size and SHA-256.
+// The copy is synced. `size` is what it should be: a longer file is read one
+// byte past that, enough to show it is wrong, however long it is.
+fn hash_file(env: &EnvRef, path: &Path, size: u64, to: Option<&Path>) -> io::Result<(u64, String)> {
+    let mut from = open_plain(env, path)
+        .map_err(|e| in_file(path, e))?
+        .take(size.saturating_add(1));
     let mut out = match to {
         Some(to) => Some((env.create_truncate(to).map_err(|e| in_file(to, e))?, to)),
         None => None,
@@ -386,11 +399,34 @@ fn check_table(env: &EnvRef, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// Where `path` is, or will be once it is made: `..` and links resolved for
+// the part that exists. The rest can't hold links yet.
+fn real_path(env: &EnvRef, path: &Path) -> io::Result<PathBuf> {
+    let there = path
+        .ancestors()
+        .find(|p| !p.as_os_str().is_empty() && env.exists(p));
+    let (mut real, rest) = match there {
+        Some(p) => (env.real_path(p)?, path.strip_prefix(p).unwrap_or(path)),
+        None if path.is_absolute() => (PathBuf::new(), path),
+        None => (env.real_path(Path::new("."))?, path),
+    };
+    for part in rest.components() {
+        match part {
+            Component::ParentDir => {
+                real.pop();
+            }
+            Component::CurDir => {}
+            part => real.push(part),
+        }
+    }
+    Ok(real)
+}
+
 // ── backup ──
 
 /// Copies `snapshot` into `dest`. On an error, what was copied is deleted.
 pub(crate) fn write(env: &EnvRef, snapshot: &Snapshot, dest: &Path) -> io::Result<BackupInfo> {
-    if dest.starts_with(&snapshot.dir) {
+    if real_path(env, dest)?.starts_with(real_path(env, &snapshot.dir)?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{} is inside the database's own directory", dest.display()),
@@ -419,7 +455,7 @@ fn write_files(env: &EnvRef, snapshot: &Snapshot, dest: &Path) -> io::Result<Bac
     };
     for table in &snapshot.tables {
         let to = copy_path(dest, table.id);
-        let (size, sha256) = hash_file(env, &table.path, Some(&to))?;
+        let (size, sha256) = hash_file(env, &table.path, table.size, Some(&to))?;
         if size != table.size {
             return Err(invalid(format!(
                 "{} is {size} bytes, not the {} it was written with",
@@ -462,13 +498,16 @@ fn check_all(env: &EnvRef, backup: &Path) -> io::Result<Contents> {
     let contents = Contents::read(env, backup)?;
     for table in &contents.tables {
         check_copy(table, &copy_path(backup, table.id), |p| {
-            hash_file(env, p, None)
+            hash_file(env, p, table.size, None)
         })?;
     }
     // and that together they are a database that opens
     let mut tables = Vec::with_capacity(contents.tables.len());
     for table in &contents.tables {
         let path = copy_path(backup, table.id);
+        // the checksums say nobody changed it since it was listed, not that
+        // what was listed is any good
+        check_table(env, &path).map_err(|e| in_file(&path, e))?;
         let sst = SSTable::open(env, &path).map_err(|e| in_file(&path, e))?;
         tables.push((table.id, table.level, sst));
     }
@@ -519,7 +558,7 @@ pub fn restore(env: &EnvRef, backup: &str, dest: &str) -> io::Result<BackupInfo>
     for table in &contents.tables {
         let to = dest.join(sst_name(table.id));
         check_copy(table, &copy_path(backup, table.id), |from| {
-            hash_file(env, from, Some(&to))
+            hash_file(env, from, table.size, Some(&to))
         })?;
         version.live.insert(table.id, table.level);
     }

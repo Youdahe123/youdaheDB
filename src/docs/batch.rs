@@ -5,20 +5,58 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::index::MAX_ENTRIES_PER_DOC;
 use super::{
     check_collection, check_id, coll_key, doc_key, load, lock, parse_document, stored, DocError,
 };
 use crate::engine::{check_user_key, Engine, WriteBatch};
+use crate::json::Value;
 use crate::record::{check_size, MAX_BATCH_BODY};
 
 /// Most operations in one batch.
 pub const MAX_BATCH_OPS: usize = 10_000;
 
-// Index entries can make a batch far bigger than its request. Past this,
-// batches are built one at a time, so many at once can't fill the memory.
-// Above the largest request frame: only index entries get a batch here.
+// Index entries can make a batch far bigger than its request: a document of
+// 10 KB can have 1 MB of them. Once all the batches being built hold this
+// much, the rest are built one at a time, so many at once can't fill the
+// memory.
 const LARGE: usize = 6 * 1024 * 1024;
+
+/// One batch's share of [`Locks::building`](super::Locks), given back when
+/// the batch is done.
+struct Building<'a> {
+    all: &'a AtomicUsize,
+    mine: usize,
+}
+
+impl Building<'_> {
+    /// Adds to the share and returns the total for every batch.
+    fn add(&mut self, bytes: usize) -> usize {
+        self.mine += bytes;
+        self.all.fetch_add(bytes, Ordering::Relaxed) + bytes
+    }
+
+    fn sub(&mut self, bytes: usize) {
+        self.mine -= bytes;
+        self.all.fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Building<'_> {
+    fn drop(&mut self) {
+        self.all.fetch_sub(self.mine, Ordering::Relaxed);
+    }
+}
+
+// About how much `doc`'s index entries take, at most, before making them:
+// one for each member or element, each with the collection, the id and a
+// short path and value.
+fn guess(coll: &str, id: &str, doc: Option<&Value>) -> usize {
+    let entries = doc.map_or(0, |d| d.shape().1.min(MAX_ENTRIES_PER_DOC));
+    entries * (coll.len() + id.len() + 64)
+}
 
 /// One operation of a batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +218,10 @@ impl Engine {
         // The documents, each with its index changes. The size is checked
         // after every one: 1,000 small documents can have 2,000,000 entries.
         let mut failing = Vec::new();
+        let mut building = Building {
+            all: &locks.building,
+            mine: 0,
+        };
         let mut large = None;
         // in the order they were sent, so the first bad one is reported
         let mut docs: Vec<_> = docs.into_iter().collect();
@@ -189,6 +231,14 @@ impl Engine {
             if self.has_maintained_indexes(coll) {
                 let old = self.doc_read(coll, id).map_err(at)?;
                 let doc = last.text.as_deref().map(load).transpose().map_err(at)?;
+                let guess = guess(coll, id, old.as_ref()) + guess(coll, id, doc.as_ref());
+                // Its holder has all its stripes already and only waits for
+                // the definitions and the engine, so waiting here can't
+                // deadlock.
+                if building.add(guess) > LARGE && large.is_none() {
+                    large = Some(lock(&locks.large));
+                }
+                let before = batch.body();
                 self.index_changes(
                     coll,
                     id,
@@ -198,6 +248,8 @@ impl Engine {
                     &mut batch,
                 )
                 .map_err(at)?;
+                building.add(batch.body() - before);
+                building.sub(guess);
             }
             match &last.text {
                 Some(text) => batch.put(&doc_key(coll, id), text),
@@ -205,11 +257,6 @@ impl Engine {
             };
             if batch.body() > MAX_BATCH_BODY {
                 return Err(at(too_large()));
-            }
-            // Its holder has all its stripes already and only waits for the
-            // definitions and the engine, so waiting here can't deadlock.
-            if batch.body() > LARGE && large.is_none() {
-                large = Some(lock(&locks.large));
             }
         }
         self.commit_doc_batch(failing, batch)
