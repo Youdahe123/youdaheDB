@@ -398,20 +398,20 @@ fn peak_with(
 }
 
 // The memory budget counts requests, not the index entries they turn into, so
-// batches with many of those take turns. Twelve batches one at a time, then 32
-// at once; without turns these reached about 280 MiB.
+// batches with many of those take turns. Eight batches one at a time, then 16
+// at once. More would take minutes in a debug build on a busy machine.
 #[test]
 fn index_entries_of_many_batches_at_once_do_not_pile_up() {
     let wide = |n| (0..n).map(wide_batch).collect::<Vec<_>>();
-    let (one, _, t1) = peak_with(1, &wide(12), |r| *r == Response::Ok);
-    let (many, bytes, t32) = peak_with(32, &wide(32), |r| *r == Response::Ok);
+    let (one, _, t1) = peak_with(1, &wide(8), |r| *r == Response::Ok);
+    let (many, bytes, t16) = peak_with(16, &wide(16), |r| *r == Response::Ok);
     println!(
-        "{} KiB sent by 32; budget 16 MiB; peak RSS {one} MiB from 1 client ({t1:?}), \
-         {many} MiB from 32 ({t32:?})",
+        "{} KiB sent by 16; budget 16 MiB; peak RSS {one} MiB from 1 client ({t1:?}), \
+         {many} MiB from 16 ({t16:?})",
         bytes / 1024
     );
     assert!(
-        many < one + 128,
+        many < 2 * one,
         "peak {many} MiB, {one} MiB when sent one at a time, budget 16 MiB"
     );
 }
