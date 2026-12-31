@@ -31,7 +31,7 @@ test('the news is for this version or an earlier one, and has something to say',
   const n = v => v.split('.').map(Number).reduce((a, x) => a * 1000 + x, 0);
   assert.match(news.version, /^\d+\.\d+\.\d+$/);
   assert.ok(n(news.version) <= n(conf.version), news.version + ' > ' + conf.version);
-  assert.ok(news.title && news.items.length && news.items.every(i => i.h && i.p));
+  assert.ok(news.title && news.items.length && news.items.every(i => i.h && i.p) && news.ask);
 });
 
 test('it opens between the intro and the walkthrough, and from ⌘K', () => {

@@ -11,6 +11,7 @@
 
 mod credential;
 mod db;
+mod feedback;
 mod intro;
 mod projects;
 mod sidecar;
@@ -135,6 +136,22 @@ async fn update_check(app: tauri::AppHandle) -> Result<Option<update::Available>
     tauri::async_runtime::spawn_blocking(move || update::check(&current))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Sends one answer from the question card (ask.js), when Send is pressed.
+#[tauri::command]
+async fn send_feedback(
+    app: tauri::AppHandle,
+    question: String,
+    message: String,
+    email: String,
+) -> Result<(), String> {
+    let version = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        feedback::send(&question, &message, &email, &version)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /* ── data: documents, indexes, find and key-value reads ── */
@@ -373,6 +390,7 @@ fn main() {
             data_dir_bytes,
             open_link,
             update_check,
+            send_feedback,
             graph_save,
             db_sql,
             graph_walk,

@@ -30,8 +30,9 @@ function setCurrent(sql, version, tag) {
   );
   sql.prepare("INSERT OR REPLACE INTO beta_settings(key,value) VALUES('current_version',?)").run(version);
 }
-const go = (db, path, method = "GET") =>
-  download(new Request("https://test.invalid/api/download/" + path, { method }), { db, ip: "1.2.3.4", country: "US" });
+const form = () => new URLSearchParams({ email: "a@example.com" });
+const go = (db, path, method = "POST") =>
+  download(new Request("https://test.invalid/api/download/" + path, { method, body: method === "POST" ? form() : undefined }), { db, ip: "1.2.3.4", country: "US" });
 
 function assertPinned(loc) {
   const u = new URL(loc);
@@ -69,7 +70,7 @@ test("attack: OPTIONS / PUT are refused, no CORS opened", async () => {
 });
 
 test("attack: worker without D1 still redirects, no throw", async () => {
-  const r = await worker.fetch(new Request("https://test.invalid/api/download/linux"), { ASSETS: { fetch: () => new Response("x") } }, {});
+  const r = await worker.fetch(new Request("https://test.invalid/api/download/linux", { method: "POST", body: form() }), { ASSETS: { fetch: () => new Response("x") } }, {});
   assert.equal(r.status, 302);
   assertPinned(r.headers.get("location"));
   assert.equal(r.headers.get("cache-control"), "no-store");

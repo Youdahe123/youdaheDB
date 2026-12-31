@@ -148,3 +148,16 @@ test('a check on its own does not leave "Checking for updates…" up', async () 
     assert.equal(w.asked, asked + 1);
   }
 });
+
+test('Join Discord is in ⌘K, the status bar and on the homepage, all through one redirect', () => {
+  const app = ui('app.js'), html = ui('index.html');
+  const web = name => readFileSync(join(__dirname, '../../web', name), 'utf8');
+  assert.match(app, /label: 'Join the Discord', k: 'help', go: function \(\) \{ openLink\('discord'\); \}/);
+  assert.match(html, /<footer class="status"[\s\S]*<button id="s-discord" type="button">Join Discord<\/button>[\s\S]*<\/footer>/);
+  assert.match(app, /\$\('s-discord'\)\.onclick = function \(\) \{ openLink\('discord'\); \}/);
+  assert.match(rs('intro.rs'), /\("discord", "https:\/\/youdahedb\.dev\/discord"\)/);
+  assert.match(web('_redirects'), /^\/discord +https:\/\/discord\.gg\/\w+ 302$/m);
+  assert.equal(web('home.html').match(/href="\/discord"/g).length, 3);
+  // an invite written anywhere else would be missed when it changes
+  assert.doesNotMatch(web('home.html') + app + html + rs('intro.rs'), /discord\.gg/);
+});
