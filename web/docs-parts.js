@@ -131,8 +131,8 @@ P.clients = { name: 'SDKs and CLI', status: 'run', layer: 'Clients', tag: 'Rust,
   steps: ['Connect, agree on a protocol version, and log in if the server has users.',
     'If the network fails or the server says it’s busy, wait a random, growing time and try again on a new connection.',
     'Give up after a few tries with an error that says what kind of problem it was.'],
-  why: 'Every operation can be repeated safely, so retrying is allowed. The catch: a repeated write can overwrite a newer value that someone else wrote in between.',
-  nums: [['Tries', 'up to 5 in all'], ['CLI output', 'text or JSON'], ['Checked by', 'one shared test script']], links: [src('client.rs'), ['sdk/', 'https://github.com/Youdahe123/youdaheDB/tree/main/sdk'], issue(20)] };
+  why: 'Most writes end up the same when repeated, so they are retried. The catch: a repeated write can overwrite a newer value that someone else wrote in between. Inserts and SQL are sent once, because a second try could give a different answer.',
+  nums: [['Tries', 'Rust 5, Python and TypeScript 3'], ['CLI output', 'text or JSON'], ['Checked by', 'one shared test script']], links: [src('client.rs'), ['sdk/', 'https://github.com/Youdahe123/youdaheDB/tree/main/sdk'], issue(20)] };
 
 P.mcp = { name: 'AI agents (MCP)', status: 'run', layer: 'Clients', tag: '21 tools, read-only first',
   line: 'Lets Claude and other agents use the database as a set of tools, with limits you control.',
@@ -149,17 +149,19 @@ P.mcp = { name: 'AI agents (MCP)', status: 'run', layer: 'Clients', tag: '21 too
   nums: [['Tools', '11 read, 10 write'], ['Transport', 'JSON-RPC over stdio']], links: [doc('mcp.md'), src('mcp.rs'), issue(129)] };
 
 /* ───────────────────────── server ───────────────────────── */
-P.wire = { name: 'Wire protocol', status: 'run', layer: 'Server', tag: 'version 4, binary',
+P.wire = { name: 'Wire protocol', status: 'run', layer: 'Server', tag: 'binary, with a version',
   line: 'The language clients and the server speak: small binary messages, each with its length up front.',
-  h: 380, cap: 'Every message in both directions has this shape. The id is how an answer finds its question.',
+  h: 500, cap: 'Every message in both directions has this shape. The id is how an answer finds its question.',
   draw: () => T(20, 34, 'one frame', 'l') + C(20, 48, 56, [['len', 130, '', '4 bytes'], ['kind', 90, 'hot', '1'], ['flags', 90, '', '1, always 0'], ['id', 130, '', '4'], ['body', 480, 'mem', 'strings with their own lengths, up to about 4 MiB']]) +
     T(20, 184, 'several requests can be on the way at once', 'l') + B(20, 200, 150, 150, 'Client') + B(790, 200, 150, 150, 'Server') +
-    A('170,225 790,225', 'PUT  id 7') + A('170,260 790,260', 'GET  id 8') + A('790,300 170,300', 'OK  id 7') + A('790,335 170,335', 'VALUE  id 8'),
+    A('170,225 790,225', 'PUT  id 7') + A('170,260 790,260', 'GET  id 8') + A('790,300 170,300', 'OK  id 7') + A('790,335 170,335', 'VALUE  id 8') +
+    T(20, 394, 'the body of a batch: many writes, one answer (version 4, after 0.1.9)', 'l') + C(20, 408, 56, [['count', 100, '', '4 bytes'], ['put greeting', 200, 'mem', 'a key'], ['upsert people/ada', 220, 'mem', 'a document'], ['delete people/bob', 220, 'mem', 'a document'], ['…', 180, 'mem', 'up to 10,000']]),
   steps: ['The first message says which versions the client speaks. The server picks the newest one both know.',
     'Requests can be sent back to back without waiting. Answers come in the same order.',
-    'A length over the limit is refused before any memory is set aside for it.'],
+    'A length over the limit is refused before any memory is set aside for it.',
+    'A batch is saved with one fsync, all of it or none. If one write in it is bad, the error names it and nothing is written. It needs version 4, which ships after 0.1.9.'],
   why: 'The version is agreed first because adding one later, once people have clients, breaks them.',
-  nums: [['Versions', '1 to 4'], ['Largest key', '64 KiB'], ['Largest value', '4 MiB'], ['Before login', '4 KiB per message']], links: [doc('protocol.md'), src('wire.rs'), issue(19)] };
+  nums: [['Versions', '1 to 4; release 0.1.9 speaks 1 to 3'], ['Largest key', '64 KiB'], ['Largest value', '4 MiB'], ['Largest batch', '10,000 writes, about 4 MiB'], ['Before login', '4 KiB per message']], links: [doc('protocol.md'), src('wire.rs'), src('docs/batch.rs'), issue(19), issue(212)] };
 
 P.server = { name: 'TCP server', status: 'run', layer: 'Server', tag: 'one thread per connection',
   line: 'Accepts connections and answers each one’s requests in order, without letting any of them hog the machine.',
@@ -215,15 +217,18 @@ P.indexes = { name: 'Indexes', status: 'run', layer: 'Data models', tag: 'find b
 
 P.sql = { name: 'SQL', status: 'run', layer: 'Data models', tag: 'a small dialect',
   line: 'Everyday SQL over your collections: create, insert, select, update and delete.',
-  h: 330, cap: 'A table is a collection. SELECT reads through all of it today; it doesn’t use indexes yet.',
+  h: 450, cap: 'A table is a collection. SELECT reads through all of it today; it doesn’t use indexes yet.',
   draw: () => B(20, 40, 400, 80, 'SELECT id, name FROM people', 'WHERE age >= ? ORDER BY age LIMIT 10', 'hot') +
     ['Parse', 'Bind values', 'Scan', 'Filter and sort', 'JSON rows'].map((t, i) => B(20 + i * 188, 200, 168, 90, t, ['at most 64 KiB', 'never as code', 'the collection', 'keeps LIMIT rows', 'and how many read'][i], i === 2 ? 'disk' : '') + (i ? A(`${i * 188},245 ${20 + i * 188},245`) : '')).join('') +
-    A('104,120 104,200', 'one statement'),
+    A('104,120 104,200', 'one statement') +
+    T(20, 340, 'inside the scan, when the client closes the connection (after 0.1.9)', 'l') + C(20, 354, 50, [['still there?', 130, '', 'yes'], ['page 1', 190, 'disk', 'up to 256 rows'], ['still there?', 130, '', 'yes'], ['page 2', 190, 'disk', 'client closes here'], ['still there?', 130, 'hot', 'no: stop'], ['page 3', 150, 'bad', 'never read']]),
   steps: ['Values go in separately from the statement, so text from a user can’t turn into SQL.',
     'The scan reads the collection in pages and keeps only the best rows it needs.',
-    'The answer says how many rows were read, so a slow query is easy to spot.'],
+    'The answer says how many rows were read, so a slow query is easy to spot.',
+    'A syntax error says where it is, like “line 1, column 8”. After 0.1.9, so does any other error about one place, such as an unknown column.',
+    'After 0.1.9, closing the connection stops a running SELECT before its next page. A page that has to cross many recently deleted rows can’t be interrupted. Writes always finish.'],
   why: 'No joins, totals or transactions yet. For large collections, use an index through the SDK’s find.',
-  nums: [['Rows returned', 'up to 1,000'], ['Rows read', 'up to 1 million'], ['Result', 'up to 4 MiB']], links: [doc('sql.md'), src('docs/sql.rs')] };
+  nums: [['Rows returned', 'up to 1,000'], ['Rows read', 'up to 1 million'], ['Result', 'up to 4 MiB']], links: [doc('sql.md'), src('docs/sql.rs'), issue(135)] };
 
 P.graph = { name: 'Graph', status: 'run', layer: 'Data models', tag: 'nodes and labelled edges',
   line: 'Things and how they relate. Every edge is stored twice, so you can follow it from either end.',
@@ -364,9 +369,25 @@ P.recovery = { name: 'Crash recovery', status: 'run', layer: 'Storage', tag: 'ba
   steps: ['Take a lock, so two programs can’t open the same folder.',
     'Load the live files, delete leftovers, and replay the logs that are still needed.',
     'Make a fresh copy of the newest log before trusting it, because the system may only have it in memory.',
-    'If the disk itself is lost, restore a backup: a checked copy of every table. A backup that was cut short is refused.'],
+    'If the disk itself is lost, the log is lost with it. That’s what a backup is for (after 0.1.9).'],
   why: 'It’s tested by killing a real process over and over in the middle of writes, then checking every write that got an OK.',
-  nums: [['Space needed to open', 'usually about 1 MiB']], links: [src('lsm.rs'), src('wal.rs'), src('backup.rs'), ['docs/backup.md', 'https://github.com/Youdahe123/youdaheDB/blob/main/docs/backup.md'], ['tests/', 'https://github.com/Youdahe123/youdaheDB/tree/main/tests']] };
+  nums: [['Space needed to open', 'usually about 1 MiB']], links: [src('lsm.rs'), src('wal.rs'), ['tests/', 'https://github.com/Youdahe123/youdaheDB/tree/main/tests']] };
+
+P.backup = { name: 'Backup and restore', status: 'next', layer: 'Storage', tag: 'a checked copy of every table',
+  line: 'Copies the whole database into a folder that can be checked, kept somewhere else, and turned back into a database.',
+  h: 480, cap: 'The list goes in last. A folder without it was cut short, and is refused.',
+  draw: () => T(20, 34, 'making one', 'l') + [['1. Flush', 'memory to a table', 'mem'], ['2. Copy', 'every table, fsynced', 'disk'], ['3. Read back', 'record by record'], ['4. Write the list', 'now it’s a backup', 'hot']].map(([t, s, c], i) => B(20 + i * 240, 48, 200, 76, t, s, c) + (i ? A(`${i * 240 - 20},86 ${20 + i * 240},86`) : '')).join('') +
+    T(20, 176, 'finished', 'l') + C(20, 190, 50, [['000007.table', 150, 'disk', 'L1'], ['000009.table', 150, 'disk', 'L0'], ['BACKUP', 130, 'hot', 'sizes, SHA-256']]) +
+    T(510, 176, 'cut short: refused', 'l') + C(510, 190, 50, [['000007.table', 150, 'disk', 'L1'], ['000009.table', 150, 'disk', 'L0'], ['no BACKUP', 130, 'bad', 'never written']]) +
+    T(20, 316, 'restoring it, into a new or empty folder', 'l') + [['1. Check it all', 'before writing anything'], ['2. Mark it unfinished', 'the folder won’t open'], ['3. Copy the tables', 'checked again', 'disk'], ['4. Write MANIFEST', 'now it’s a database', 'hot']].map(([t, s, c], i) => B(20 + i * 240, 330, 200, 76, t, s, c) + (i ? A(`${i * 240 - 20},368 ${20 + i * 240},368`) : '')).join('') +
+    T(20, 446, 'logins aren’t in a backup: keep a copy of the users file too', 'l'),
+  code: 'youdahedb-server --dir ./data --backup /backups/monday\nyoudahedb-server --check-backup /backups/monday\nyoudahedb-server --dir ./restored --restore /backups/monday', codeName: 'Run it, with the server stopped',
+  steps: ['Save what’s in memory to a table, and note which tables are live. A merge that replaces one leaves the file alone until the copy is done.',
+    'Copy each table with its SHA-256, then read the copy back. A table that is already damaged stops the backup, so it can’t quietly replace a good one.',
+    'Write the BACKUP list last. It names every table with its level, size and SHA-256.',
+    'A restore checks the whole backup first. It never writes over a database.'],
+  why: 'Tables never change once written, so they can be copied while the database is in use. The cost is space: replaced tables stay until the backup ends, so the database can take up to twice its size. Backing up a running server over the network, copying only what changed, and going back to a point in time aren’t built.',
+  nums: [['Ships', 'after 0.1.9'], ['The command', 'needs the server stopped'], ['From Rust', 'works while the database is in use'], ['Size', 'about that of the tables'], ['Encrypted', 'no']], links: [doc('backup.md'), src('backup.rs'), issue(48)] };
 
 P.env = { name: 'The operating system, behind one door', status: 'run', layer: 'Foundation', tag: 'files, clock, randomness, threads: swappable for a simulation',
   line: 'The engine reaches files, the clock and randomness through one small interface, so tests can replace all of it.',
@@ -420,7 +441,7 @@ P.raft = { name: 'Raft', status: 'wip', layer: 'Across machines', tag: 'copies t
     'Votes and entries are fsynced before anyone is told about them.',
     'The leader finds where a follower’s log parts from its own, one term at a time, and repairs it from there.'],
   why: 'It isn’t connected to the engine yet, so today your data lives on one machine. It’s tested on simulated clusters with lost messages, cut links and power loss in the middle of a write.',
-  nums: [['Status', 'being built'], ['Heartbeat', 'every 50 ms'], ['Election', 'after 150 to 300 ms of silence']], links: [src('raft/node.rs'), src('raft/storage.rs'), issue(54)] };
+  nums: [['Status', 'being built'], ['Heartbeat', 'every 50 ms'], ['Election', 'after 150 to 300 ms of silence']], links: [doc('raft.md'), src('raft/node.rs'), src('raft/storage.rs'), issue(54)] };
 
 /* ───────────────────────── tours ───────────────────────── */
 const tours = [
