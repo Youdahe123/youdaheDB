@@ -23,6 +23,10 @@ use crate::record::{self, HEADER_LEN};
 pub const MANIFEST_NAME: &str = "MANIFEST";
 const TMP_NAME: &str = "MANIFEST.tmp";
 pub const MANIFEST_MAGIC: [u8; 8] = *b"YDBMAN01";
+/// What a restore writes in place of the manifest until it is done (#48), so
+/// a database restored halfway refuses to open. Shorter than a manifest's
+/// header, so versions from before this refuse it too.
+pub const RESTORING: &[u8] = b"restoring\n";
 const EDIT_KEY: &str = "edit";
 /// Past this many edits the manifest is rewritten as one snapshot.
 const MAX_EDITS: usize = 1000;
@@ -255,6 +259,17 @@ impl Manifest {
         let len = file.len()?;
         let mut header = [0u8; HEADER_LEN as usize];
         if len < HEADER_LEN {
+            let mut text = Vec::new();
+            file.read_to_end(&mut text)?;
+            if text == RESTORING {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "{} is a restore that never finished: delete it and restore again",
+                        dir.display()
+                    ),
+                ));
+            }
             return Err(bad(&path, "shorter than its header"));
         }
         file.read_exact(&mut header)?;

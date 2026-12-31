@@ -1232,6 +1232,25 @@ impl Engine {
         self.parts().flush_unlocked(true)
     }
 
+    /// Writes a backup of the whole database to `dest`, a directory that is
+    /// missing or empty (#48). It holds every write acknowledged before this
+    /// call, and may hold some made while it runs; a batch is in it whole or
+    /// not at all. Reads and writes carry on meanwhile.
+    ///
+    /// Tables a compaction replaces during the backup stay on disk until it
+    /// ends, so the database can take up to twice its size for that long.
+    /// [`crate::backup::restore`] turns a backup back into a database.
+    pub fn backup(&self, dest: &str) -> io::Result<crate::backup::BackupInfo> {
+        self.flush()?;
+        let snapshot = self.read()?.snapshot();
+        crate::backup::write(&self.env, &snapshot, std::path::Path::new(dest))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot_for_test(&self) -> crate::backup::Snapshot {
+        self.read().unwrap().snapshot()
+    }
+
     /// Merges every disk table into the bottom level, unthrottled. Reads and
     /// writes carry on during the merge (#17); only its start and its commit
     /// take the write lock. A background compaction in progress gives way and

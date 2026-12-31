@@ -363,9 +363,10 @@ P.recovery = { name: 'Crash recovery', status: 'run', layer: 'Storage', tag: 'ba
     C(20, 306, 56, [['frame', 150, 'disk', 'ok'], ['damaged', 150, 'bad', 'stop here'], ['frame', 150, 'disk', 'ok'], ['', 110]]) + T(600, 330, 'Good frames after a bad one mean the disk', 's') + T(600, 348, 'is damaged. Refuse to open, and say so.', 's'),
   steps: ['Take a lock, so two programs can’t open the same folder.',
     'Load the live files, delete leftovers, and replay the logs that are still needed.',
-    'Make a fresh copy of the newest log before trusting it, because the system may only have it in memory.'],
+    'Make a fresh copy of the newest log before trusting it, because the system may only have it in memory.',
+    'If the disk itself is lost, restore a backup: a checked copy of every table. One that was cut short refuses to open.'],
   why: 'It’s tested by killing a real process over and over in the middle of writes, then checking every write that got an OK.',
-  nums: [['Space needed to open', 'usually about 1 MiB']], links: [src('lsm.rs'), src('wal.rs'), ['tests/', 'https://github.com/Youdahe123/youdaheDB/tree/main/tests']] };
+  nums: [['Space needed to open', 'usually about 1 MiB']], links: [src('lsm.rs'), src('wal.rs'), src('backup.rs'), ['docs/backup.md', 'https://github.com/Youdahe123/youdaheDB/blob/main/docs/backup.md'], ['tests/', 'https://github.com/Youdahe123/youdaheDB/tree/main/tests']] };
 
 P.env = { name: 'The operating system, behind one door', status: 'run', layer: 'Foundation', tag: 'files, clock, randomness, threads: swappable for a simulation',
   line: 'The engine reaches files, the clock and randomness through one small interface, so tests can replace all of it.',

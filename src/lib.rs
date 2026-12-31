@@ -40,6 +40,7 @@
 //! }
 //! ```
 
+pub mod backup;
 mod bloom;
 pub mod client;
 pub mod config;

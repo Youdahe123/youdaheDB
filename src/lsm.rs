@@ -2,6 +2,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::backup::{Pins, Snapshot, SnapshotTable};
 use crate::env::{tmp_path, EnvLock, EnvRef};
 use crate::log::log_warn;
 use crate::manifest::{self, Edit, Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
@@ -43,7 +44,7 @@ fn utf8(path: &Path) -> io::Result<&str> {
 }
 
 // zero padded so a lexicographic sort matches a numeric one
-fn sst_name(id: u64) -> String {
+pub(crate) fn sst_name(id: u64) -> String {
     format!("sst-{id:06}.sst")
 }
 
@@ -389,6 +390,8 @@ pub struct LsmTree {
     // Cleared by reopening; a manual compact() still runs.
     compaction_paused: bool,
     next_id: u64,
+    // tables a backup is copying: a compaction doesn't delete them (#48)
+    pins: Arc<Pins>,
     // Keep the OS lock until after the WAL and tables have been dropped.
     // Never unlink LOCK: a new inode would allow two independent owners.
     _directory_lock: Box<dyn EnvLock>,
@@ -644,6 +647,7 @@ impl LsmTree {
             },
             compaction_paused: false,
             next_id,
+            pins: Arc::default(),
             _directory_lock: directory_lock,
         })
     }
@@ -1074,6 +1078,30 @@ impl LsmTree {
         (self.env.clone(), self.dir.clone())
     }
 
+    /// The live tables, kept on disk until the snapshot is dropped (#48).
+    /// Whatever is only in the memtable is not in it: flush first.
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        let tables = self
+            .levels
+            .iter()
+            .enumerate()
+            .flat_map(|(level, tables)| tables.iter().map(move |t| (level as u8, t)))
+            .map(|(level, t)| SnapshotTable {
+                id: t.id,
+                level,
+                path: t.sst.path().to_path_buf(),
+                size: t.sst.file_len(),
+            })
+            .collect();
+        Snapshot::pin(
+            self.env.clone(),
+            self.dir.clone(),
+            self.pins.clone(),
+            tables,
+            self.manifest.version(),
+        )
+    }
+
     pub(crate) fn pause_compaction(&mut self) {
         self.compaction_paused = true;
     }
@@ -1289,7 +1317,8 @@ impl LsmTree {
         level.extend(outputs);
         level.sort_by(|a, b| a.sst.smallest().cmp(&b.sst.smallest()));
         debug_assert!(check_level(level, job.out as usize, &self.dir).is_ok());
-        Ok(old)
+        // a backup still copying one of these deletes it afterwards
+        Ok(self.pins.retire(old))
     }
 
     // The next compaction, as (inputs as (level, id), output level), or None.
