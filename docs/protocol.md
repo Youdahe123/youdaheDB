@@ -344,6 +344,9 @@ must not replay a statement after losing its response.
 
 Closing the connection cancels a running SELECT: the server looks for the
 close before each page of the scan and stops without answering. Shutting only
-the writing side counts as closing. The close isn't seen while the client has
-sent another request behind the SELECT. Statements that write always finish.
-Servers up to 0.1.6 finish the SELECT too.
+the writing side counts as closing, so keep it open until the reply arrives.
+The close isn't seen while the client has sent another request behind the
+SELECT, or while one page crosses many deleted rows that compaction hasn't
+removed yet. A client that vanishes without closing (its power or network
+went) isn't noticed. Statements that write always finish. Servers up to 0.1.9
+finish the SELECT too.

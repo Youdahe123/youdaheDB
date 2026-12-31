@@ -528,3 +528,57 @@ fn clients_leaving_at_any_moment_never_wedge_the_server() {
     c.send(&[(1, sql(SCAN))]);
     whole_scan(c.recv(), 1);
 }
+
+#[test]
+fn a_close_at_the_first_and_the_last_ask_stops_there() {
+    let (_e, server, gate) = start(|_| {});
+    for ask in [1, WHOLE_SCAN] {
+        let before = gate.asks();
+        gate.hold(ask);
+        let mut c = Raw::open(&server);
+        c.send(&[(1, sql(SCAN))]);
+        gate.wait_held(1);
+        c.0.shutdown(Shutdown::Write).unwrap();
+        gate.wait_saw_close(1);
+        gate.release();
+        assert_eq!(c.rest(), b"", "answered after a close at ask {ask}");
+        wait_for("the slot", || server.connections() == 0);
+        assert_eq!(gate.asks() - before, ask);
+    }
+}
+
+/// A write already sent behind a SELECT runs, and the SELECT before it is
+/// answered, however the client closes its writing side.
+#[test]
+fn a_write_pipelined_behind_a_select_survives_a_half_close() {
+    let (e, server, gate) = start(|_| {});
+    let mut c = Raw::open(&server);
+    c.send(&[
+        (1, sql(SCAN)),
+        (2, sql("INSERT INTO t (id, n) VALUES ('new', 7)")),
+        (3, Request::Ping),
+    ]);
+    c.0.shutdown(Shutdown::Write).unwrap();
+    whole_scan(c.recv(), 1);
+    assert!(matches!(c.recv(), (2, Response::Value(Some(_)))));
+    assert_eq!(c.recv(), (3, Response::Pong));
+    assert_eq!(c.rest(), b"");
+    assert_eq!(gate.asks(), WHOLE_SCAN);
+    assert!(e.doc_get("t", "new").unwrap().is_some());
+}
+
+/// Half a frame behind a SELECT counts as waiting bytes, never as a request.
+#[test]
+fn a_truncated_write_behind_a_select_never_runs() {
+    let (e, server, _gate) = start(|_| {});
+    let mut c = Raw::open(&server);
+    let mut bytes = sql(SCAN).encode(1);
+    let write = sql("DELETE FROM t WHERE id = '0001'").encode(2);
+    bytes.extend_from_slice(&write[..write.len() - 1]);
+    c.0.write_all(&bytes).unwrap();
+    c.0.shutdown(Shutdown::Write).unwrap();
+    whole_scan(c.recv(), 1);
+    assert_eq!(c.rest(), b"");
+    wait_for("the slot", || server.connections() == 0);
+    assert!(e.doc_get("t", "0001").unwrap().is_some());
+}

@@ -454,8 +454,8 @@ impl Client {
     }
 
     /// Interrupts I/O on this connection only. Use one attempt and discard
-    /// the client after cancelling. The server stops a running SELECT at its
-    /// next page; other work it has started may finish.
+    /// the client after cancelling. A server newer than 0.1.9 stops a
+    /// running SELECT at its next page; other work it has started may finish.
     pub fn interrupt_handle(&self) -> std::io::Result<impl FnOnce() + Send + 'static> {
         let stream = self
             .stream
