@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -11,6 +11,10 @@ import { canonicalCode, hashCode } from "./codes.mjs";
 import { download } from "./download.mjs";
 import { status, record, buckets, incidents, runChecks } from "./status.mjs";
 import worker from "./worker.mjs";
+
+// Some tests seed events hours or minutes apart and expect one UTC day, so the
+// clock stands at noon: they failed when run near midnight.
+mock.timers.enable({ apis: ["Date"], now: new Date().setUTCHours(12, 0, 0, 0) });
 
 // `trip`: wait a macrotask before each query, like a D1 round trip, so
 // parallel requests interleave between statements.
