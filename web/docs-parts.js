@@ -364,7 +364,7 @@ P.recovery = { name: 'Crash recovery', status: 'run', layer: 'Storage', tag: 'ba
   steps: ['Take a lock, so two programs can’t open the same folder.',
     'Load the live files, delete leftovers, and replay the logs that are still needed.',
     'Make a fresh copy of the newest log before trusting it, because the system may only have it in memory.',
-    'If the disk itself is lost, restore a backup: a checked copy of every table. One that was cut short refuses to open.'],
+    'If the disk itself is lost, restore a backup: a checked copy of every table. A backup that was cut short is refused.'],
   why: 'It’s tested by killing a real process over and over in the middle of writes, then checking every write that got an OK.',
   nums: [['Space needed to open', 'usually about 1 MiB']], links: [src('lsm.rs'), src('wal.rs'), src('backup.rs'), ['docs/backup.md', 'https://github.com/Youdahe123/youdaheDB/blob/main/docs/backup.md'], ['tests/', 'https://github.com/Youdahe123/youdaheDB/tree/main/tests']] };
 

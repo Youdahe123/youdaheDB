@@ -84,4 +84,5 @@ fn a_mistyped_directory_is_an_error_not_an_empty_backup() {
         "one at a time",
     );
     fails(&["--backup"], "needs a value");
+    fails(&["--restore", &backup], "--restore needs --dir");
 }

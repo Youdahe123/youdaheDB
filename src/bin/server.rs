@@ -300,6 +300,11 @@ fn main() {
     if backup_action.is_some() && (print || action.is_some()) {
         usage_fail("--backup, --check-backup and --restore go with --dir and --config only");
     }
+    if matches!(backup_action, Some(BackupAction::Restore(_)))
+        && !flags.iter().any(|(flag, ..)| *flag == "--dir")
+    {
+        usage_fail("--restore needs --dir, the new directory to restore to");
+    }
     if print && action.is_some() {
         usage_fail("--print-config can't be combined with --add-user or --remove-user");
     }

@@ -31,7 +31,7 @@ use crate::lsm::{sst_name, unlink_inputs};
 use crate::manifest::{Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::sstable::SSTable;
 
-const BACKUP_NAME: &str = "BACKUP";
+pub(crate) const BACKUP_NAME: &str = "BACKUP";
 const TABLES: &str = "tables";
 const LOCK: &str = "LOCK";
 const FIRST_LINE: &str = "youdahedb-backup 1";
@@ -214,6 +214,10 @@ impl Contents {
         };
         let next = field("next")?;
         let log = field("log")?;
+        // room for the numbers still to be handed out
+        if next.max(log) > u64::MAX / 2 {
+            return Err("a number is out of range".into());
+        }
         let mut tables = Vec::new();
         let mut seen = BTreeMap::new();
         for line in lines {
@@ -282,18 +286,38 @@ fn in_file(path: &Path, e: io::Error) -> io::Error {
 // what an earlier attempt that failed cleanly leaves (the lock and an empty
 // tables folder).
 fn claim_empty(env: &EnvRef, dir: &Path) -> io::Result<Box<dyn EnvLock>> {
-    let missing: Vec<&Path> = dir
-        .ancestors()
-        .take_while(|p| !p.as_os_str().is_empty() && !env.exists(p))
-        .collect();
-    env.create_dir_all(dir)?;
+    let new: Vec<bool> = dir.ancestors().map(|p| !env.exists(p)).collect();
+    // looked at before locking too, so a refusal leaves no LOCK behind
+    if !new[0] {
+        only_ours(env, dir)?;
+    }
+    env.create_dir_all(dir).map_err(|e| in_file(dir, e))?;
     let lock = env.lock_file(&dir.join(LOCK)).map_err(|e| match e.kind() {
         io::ErrorKind::WouldBlock => {
             io::Error::new(e.kind(), format!("{} is in use", dir.display()))
         }
-        _ => e,
+        _ => in_file(dir, e),
     })?;
-    for path in env.read_dir(dir)? {
+    only_ours(env, dir)?;
+    // The folders' own names, outermost first. The ones that were already
+    // there too: an earlier attempt may have made them and stopped before
+    // this. A parent this user can't open isn't one it made anything in.
+    for (path, new) in dir.ancestors().zip(new).collect::<Vec<_>>().iter().rev() {
+        if path.file_name().is_none() {
+            continue;
+        }
+        match env.sync_dir(path) {
+            Err(e) if !new && e.kind() == io::ErrorKind::PermissionDenied => {}
+            // above `dir`, on something that can't be synced
+            Err(_) if !new && *path != dir => {}
+            done => done.map_err(|e| in_file(path, e))?,
+        }
+    }
+    Ok(lock)
+}
+
+fn only_ours(env: &EnvRef, dir: &Path) -> io::Result<()> {
+    for path in env.read_dir(dir).map_err(|e| in_file(dir, e))? {
         let ours = path == dir.join(LOCK)
             || (path == dir.join(TABLES) && env.read_dir(&path).is_ok_and(|v| v.is_empty()));
         if !ours {
@@ -303,11 +327,7 @@ fn claim_empty(env: &EnvRef, dir: &Path) -> io::Result<Box<dyn EnvLock>> {
             ));
         }
     }
-    // the new folders' own names, outermost first
-    for path in missing.iter().rev() {
-        env.sync_dir(path)?;
-    }
-    Ok(lock)
+    Ok(())
 }
 
 // Reads `path` to the end, writing it to `to` if given. Returns its size
@@ -402,7 +422,7 @@ fn write_files(env: &EnvRef, snapshot: &Snapshot, dest: &Path) -> io::Result<Bac
     env.sync_dir(&folder)?;
     // the commit point: from here on this is a backup
     let path = dest.join(BACKUP_NAME);
-    write_tmp(env, &path, contents.encode().as_bytes())?;
+    write_tmp(env, &path, contents.encode().as_bytes()).map_err(|e| in_file(&path, e))?;
     install_tmp(env, &path)?;
     Ok(contents.info())
 }
@@ -446,8 +466,8 @@ fn check_copy(
 /// Logins aren't part of a database directory, so they aren't in a backup:
 /// keep a copy of the users file too.
 ///
-/// If this is interrupted, `dest` refuses to open; delete it and restore
-/// again.
+/// If this is interrupted once copying has started, `dest` refuses to open;
+/// delete it and restore again. Before that it holds no data.
 pub fn restore(env: &EnvRef, backup: &str, dest: &str) -> io::Result<BackupInfo> {
     let (backup, dest) = (Path::new(backup), Path::new(dest));
     let contents = check_all(env, backup)?;
@@ -457,7 +477,7 @@ pub fn restore(env: &EnvRef, backup: &str, dest: &str) -> io::Result<BackupInfo>
     // it. So the manifest comes first, as a note that open refuses, and the
     // real one replaces it at the end.
     let manifest = dest.join(MANIFEST_NAME);
-    write_tmp(env, &manifest, crate::manifest::RESTORING)?;
+    write_tmp(env, &manifest, crate::manifest::RESTORING).map_err(|e| in_file(&manifest, e))?;
     install_tmp(env, &manifest)?;
     let mut version = Version {
         next: contents.next,

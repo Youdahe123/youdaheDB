@@ -98,10 +98,16 @@ fn both_ends_must_be_missing_or_empty() {
         assert!(db.backup(dest).is_err(), "backup into {dest}");
     }
     let e = restore(&env, "root/b", "root/db").unwrap_err();
-    assert_eq!(e.kind(), io::ErrorKind::WouldBlock, "{e}");
+    assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
     drop(db);
     let e = restore(&env, "root/b", "root/db").unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+    // two at once: the second one waits for nobody
+    env.create_dir_all(Path::new("root/busy")).unwrap();
+    let held = env.lock_file(Path::new("root/busy/LOCK")).unwrap();
+    let e = restore(&env, "root/b", "root/busy").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::WouldBlock, "{e}");
+    drop(held);
     assert!(restore(&env, "root/b", "root/b").is_err());
     assert!(restore(&env, "root/db", "root/c").is_err());
     assert!(
@@ -383,14 +389,18 @@ fn any_damaged_byte_is_found_before_anything_is_restored() {
 #[test]
 fn a_table_that_is_already_damaged_fails_the_backup() {
     let (m, env) = mem();
-    let db = open(&env, "root/db").unwrap();
-    fill(&db, 60);
+    let db = Engine::open_with_options(&env, "root/db", Options::default()).unwrap();
+    for i in 0..2000 {
+        db.put(&format!("k{i:05}"), &"v".repeat(60)).unwrap();
+    }
     db.flush().unwrap();
     db.wait_for_background();
     let path = db.snapshot_for_test().tables[0].path.clone();
     let mut bytes = m.read_all(&path).unwrap();
     bytes[40] ^= 1;
     m.write_all(&path, &bytes).unwrap();
+    // opening it doesn't notice: only reading the records does
+    SSTable::open(&env, &path).unwrap();
     let e = db.backup("root/b").unwrap_err();
     assert!(e.to_string().contains("can't be backed up"), "{e}");
     assert!(verify(&env, "root/b").is_err());
@@ -400,6 +410,53 @@ fn a_table_that_is_already_damaged_fails_the_backup() {
         .filter(|p| p.starts_with("root/b"))
         .collect();
     assert_eq!(left, [PathBuf::from("root/b/LOCK")], "cleaned up");
+}
+
+#[test]
+fn every_folder_name_is_synced_even_when_an_earlier_try_made_it() {
+    let (m, env) = mem();
+    let db = open(&env, "root/db").unwrap();
+    fill(&db, 30);
+    let folders = ["root/new", "root/new/b", "root/new/b/tables"];
+    let synced = |m: &MemEnv| {
+        let all = m.take_dir_syncs();
+        let backup = all.iter().position(|p| p.ends_with(BACKUP_NAME));
+        folders.map(|f| all[..backup.unwrap()].contains(&PathBuf::from(f)))
+    };
+    // made by hand, or by a try that stopped before syncing them
+    env.create_dir_all(Path::new("root/new/b/tables")).unwrap();
+    m.take_dir_syncs();
+    db.backup("root/new/b").unwrap();
+    assert_eq!(synced(&m), [true; 3]);
+    let folders = ["root/r/new", "root/r/new/db"];
+    env.create_dir_all(Path::new("root/r/new")).unwrap();
+    restore(&env, "root/new/b", "root/r/new/db").unwrap();
+    let all = m.take_dir_syncs();
+    for f in folders {
+        assert!(all.contains(&PathBuf::from(f)), "{f}: {all:?}");
+    }
+}
+
+#[test]
+fn a_backup_does_not_open_as_an_empty_database() {
+    let (_, env) = mem();
+    let db = open(&env, "root/db").unwrap();
+    fill(&db, 30);
+    db.backup("root/b").unwrap();
+    let e = open(&env, "root/b").err().unwrap();
+    assert!(e.to_string().contains("is a backup"), "{e}");
+    assert!(verify(&env, "root/b").is_ok());
+}
+
+#[test]
+fn a_refused_folder_is_left_as_it_was() {
+    let (m, env) = mem();
+    let db = open(&env, "root/db").unwrap();
+    env.create_dir_all(Path::new("root/mine")).unwrap();
+    m.write_all(Path::new("root/mine/photo"), b"x").unwrap();
+    let e = db.backup("root/mine").unwrap_err();
+    assert!(e.to_string().contains("not empty"), "{e}");
+    assert!(!env.exists(Path::new("root/mine/LOCK")));
 }
 
 #[test]
@@ -426,6 +483,7 @@ fn the_list_refuses_anything_it_does_not_know() {
     let e = Contents::parse(&signed("youdahedb-backup 2\nbase x\n")).unwrap_err();
     assert!(e.contains("newer version"), "{e}");
     for body in [
+        format!("youdahedb-backup 1\nnext 9\nlog {}\n", u64::MAX),
         "youdahedb-backup 1\n".to_owned(),
         "youdahedb-backup 1\nlog 4\nnext 9\n".to_owned(),
         format!("{head}table 9 0 1 x\n"),

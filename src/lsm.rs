@@ -455,6 +455,15 @@ impl LsmTree {
         // there every table on disk was installed by an atomic rename, so the
         // listing is the live set, and it becomes the first manifest.
         let manifest = Manifest::open(env, &dir)?;
+        if manifest.is_none() && env.exists(&dir.join(crate::backup::BACKUP_NAME)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} is a backup, not a database: restore it to another directory",
+                    dir.display()
+                ),
+            ));
+        }
         let version = match &manifest {
             Some(manifest) => manifest.version().clone(),
             None => Version {

@@ -133,6 +133,10 @@ struct State {
     locks: BTreeMap<PathBuf, u64>,
     // bumped by every crash; handles and locks from an older epoch are dead
     epoch: u64,
+    // every path given to sync_dir that worked, for tests of what was synced
+    // (this disk makes new folders durable at once; a real one may not)
+    #[cfg(test)]
+    dir_syncs: Vec<PathBuf>,
 }
 
 pub struct MemEnv {
@@ -270,6 +274,11 @@ impl MemEnv {
     }
 
     /// Whole contents of a file, for tests.
+    #[cfg(test)]
+    pub(crate) fn take_dir_syncs(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut lock(&self.state).dir_syncs)
+    }
+
     pub fn read_all(&self, path: &Path) -> io::Result<Vec<u8>> {
         let inode = lock(&self.state).lookup(path)?;
         let data = lock(&inode).data.clone();
@@ -531,6 +540,8 @@ impl Env for MemEnv {
             return Err(sync_failed());
         }
         dir.durable = dir.entries.clone();
+        #[cfg(test)]
+        state.dir_syncs.push(path.to_path_buf());
         Ok(())
     }
 

@@ -22,7 +22,9 @@ It holds every write acknowledged before the call, and may hold some made while 
 
 **Logins are not in a backup.** They live in the users file (`server.users_file`), outside the data directory. Keep a copy of that too.
 
-**Disk space:** a backup is about the size of the tables. While one runs, tables that a compaction replaces are kept until it ends, so the database itself can take up to twice its size.
+**Disk space:** a backup is about the size of the tables. While one runs, tables that a compaction replaces are kept until it ends, so the database itself can take up to twice its size, plus the backup if it is on the same disk.
+
+**Who can read it:** a backup holds all your data and is not encrypted. Its files get your user's normal permissions, so on a shared machine put it in a folder only you can open.
 
 ## Check
 
@@ -30,7 +32,7 @@ It holds every write acknowledged before the call, and may hold some made while 
 youdahedb-server --check-backup /backups/2026-12-30
 ```
 
-Reads everything and compares it with the checksums. It changes nothing. Do this after copying a backup to another machine.
+Reads everything and compares it with the checksums. It changes nothing. Do this after copying a backup to another machine, and again from time to time: the check made during a backup usually reads from memory, so it can't tell you the backup disk kept its copy.
 
 ## Restore
 
@@ -49,6 +51,7 @@ youdahedb-server --dir ./restored --restore /backups/2026-12-30
 | `... is damaged: it doesn't match its checksum` | The backup changed after it was made. Use another copy. |
 | `... can't be backed up` | A table in the database is damaged. Keep your older backups; this one was not made. |
 | `... is a restore that never finished` | The restore was interrupted. Delete that directory and run it again. |
+| `... is a backup, not a database` | The server was started on a backup folder. Restore it to a new directory first. |
 | `... is not empty` after a backup that was killed | Delete the unfinished backup folder and run it again. |
 
 ## Format

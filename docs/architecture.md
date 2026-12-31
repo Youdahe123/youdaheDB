@@ -585,7 +585,7 @@ An empty log file is fine after a crash. An empty MANIFEST would mean “no data
 1. Take a lock, so two programs can’t open the same folder.
 2. Load the live files, delete leftovers, and replay the logs that are still needed.
 3. Make a fresh copy of the newest log before trusting it, because the system may only have it in memory.
-4. If the disk itself is lost, restore a backup: a checked copy of every table. One that was cut short refuses to open.
+4. If the disk itself is lost, restore a backup: a checked copy of every table. A backup that was cut short is refused.
 
 It’s tested by killing a real process over and over in the middle of writes, then checking every write that got an OK.
 
