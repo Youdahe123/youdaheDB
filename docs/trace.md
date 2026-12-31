@@ -21,7 +21,7 @@ The steps come in the order they happened. Each has `at`, when it began counting
 | `level_skip` | No table in this level covers the key (level 1 and below) |
 | `bloom_skip` | The table's Bloom filter ruled the key out, so its file wasn't read |
 | `range_skip` | The key sorts before the table's first key, so its file wasn't read |
-| `block_read` | Opened the table, read one block and searched it |
+| `block_read` | Opened the table, read one block and searched it. Its time includes the Bloom filter and index checks before that |
 
 `memtable` and `block_read` carry an `outcome`: `found`, `deleted` (a tombstone, which ends the search), `not_found` or `error`. A `block_read` that ends in `not_found` is usually a Bloom filter false positive.
 

@@ -310,9 +310,9 @@ impl Tracer for Recorder<'_> {
             step: step(),
         };
         let t = &mut self.trace.totals;
-        t.in_steps += event.took;
+        t.in_steps = t.in_steps.saturating_add(event.took);
         match event.step {
-            Step::ReadLock => t.lock_wait += event.took,
+            Step::ReadLock => t.lock_wait = t.lock_wait.saturating_add(event.took),
             Step::Memtable { .. } => {}
             Step::LevelSkip { .. } => t.level_skips += 1,
             Step::BloomSkip { .. } => t.bloom_skips += 1,
