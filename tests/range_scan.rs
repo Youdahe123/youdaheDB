@@ -132,17 +132,20 @@ fn bounds_are_owned_and_guards_can_be_iterated_again() {
     let dir = TestDir::new();
     let db = dir.open();
     db.put("user:1", "v").unwrap();
-    for scan in [
-        {
+    // opened one at a time: each holds a read lock until it is dropped
+    let opens: [fn(&Engine) -> io::Result<Scan<'_>>; 2] = [
+        |db| {
             let start = String::from("user:");
             let end = String::from("user;");
-            db.scan_range(Some(&start), Some(&end)).unwrap()
+            db.scan_range(Some(&start), Some(&end))
         },
-        {
+        |db| {
             let prefix = String::from("user:");
-            db.scan_prefix(&prefix).unwrap()
+            db.scan_prefix(&prefix)
         },
-    ] {
+    ];
+    for open in opens {
+        let scan = open(&db).unwrap();
         for _ in 0..2 {
             assert_eq!(
                 scan.iter()
