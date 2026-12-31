@@ -857,6 +857,7 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("reopen"), "{err}");
         assert_eq!(m.version(), &Version::default(), "failed edit not applied");
+        assert!(m.is_poisoned());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -979,5 +980,100 @@ mod tests {
             up.is_err(),
             "manifest accepted moving table 0 from L2 to L0"
         );
+    }
+
+    #[test]
+    fn a_table_moved_to_the_level_it_is_on_is_refused() {
+        let mut v = version(&[], 4);
+        v.live.insert(3, 1);
+        let to = |level| Edit {
+            add: vec![(3, level)],
+            del: vec![3],
+            next: 4,
+            ..Edit::default()
+        };
+        assert!(v.apply(&to(1)).is_err());
+        assert_eq!(v.apply(&to(2)).unwrap().live[&3], 2);
+    }
+
+    #[test]
+    fn using_a_reserved_id_closes_the_reservation_with_nothing_deleted() {
+        let mut v = version(&[], 5);
+        v.reserved = Some((3, 5));
+        let v = v
+            .apply(&Edit {
+                add: vec![(3, 1)],
+                next: 5,
+                ..Edit::default()
+            })
+            .unwrap();
+        assert_eq!(v.reserved, None);
+    }
+
+    #[test]
+    fn a_reservation_must_fit_between_the_old_next_and_the_new() {
+        let v = version(&[], 5);
+        let rsv = |lo, hi| {
+            v.apply(&Edit {
+                next: 10,
+                rsv: Some((lo, hi)),
+                ..Edit::default()
+            })
+        };
+        for (lo, hi) in [(5, 10), (7, 7)] {
+            assert_eq!(rsv(lo, hi).unwrap().reserved, Some((lo, hi)));
+        }
+        for (lo, hi) in [(4, 10), (5, 11), (9, 7)] {
+            assert!(rsv(lo, hi).is_err(), "{lo}-{hi}");
+        }
+        assert_eq!(Edit::parse("next 10;rsv 7-7").unwrap().rsv, Some((7, 7)));
+        assert!(Edit::parse("next 10;rsv 8-7").is_err());
+    }
+
+    // only "no such file" means there is no manifest: taking another error
+    // for that would start an empty database over a real one
+    #[test]
+    fn a_manifest_that_cannot_be_opened_is_an_error() {
+        let env = crate::env::std_env();
+        let dir = Path::new("bad\0dir");
+        assert!(Manifest::open(&env, dir).is_err());
+        assert!(remove_tmp(&env, dir).is_err());
+    }
+
+    #[test]
+    fn a_manifest_cut_at_or_inside_its_header_says_which() {
+        let dir = temp_dir();
+        let path = dir.join(MANIFEST_NAME);
+        let header = record::header(MANIFEST_MAGIC, 7);
+        for (len, why) in [(15, "shorter than its header"), (16, "no edits")] {
+            fs::write(&path, &header[..len]).unwrap();
+            let err = Manifest::open(&crate::env::std_env(), &dir).err().unwrap();
+            assert!(err.to_string().contains(why), "{len} bytes: {err}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_manifest_is_rewritten_only_past_the_edit_limit() {
+        let dir = temp_dir();
+        let path = dir.join(MANIFEST_NAME);
+        let mut m = Manifest::create(&crate::env::std_env(), &dir, Version::default()).unwrap();
+        let one_edit = fs::read(&path).unwrap();
+        m.compact_log().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), one_edit, "already one snapshot");
+
+        let add = |id| Edit {
+            add: vec![(id, 0)],
+            next: id + 1,
+            ..Edit::default()
+        };
+        m.append(&add(0)).unwrap();
+        assert_eq!(m.edits, 2);
+        m.edits = MAX_EDITS - 1;
+        m.append(&add(1)).unwrap();
+        assert_eq!(m.edits, MAX_EDITS, "at the limit, not past it");
+        m.append(&add(2)).unwrap();
+        assert_eq!(m.edits, 1, "past it");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -540,4 +540,156 @@ mod tests {
         assert!(check_size("k", Some(&"v".repeat(MAX_VALUE_LEN + 1))).is_err());
         assert!(check_size("k", Some("v")).is_ok());
     }
+
+    fn damage<T: fmt::Debug>(r: io::Result<T>) -> Damage {
+        Corruption::of(&r.unwrap_err()).unwrap().damage
+    }
+
+    // the exact bytes on disk, worked out outside this code (zlib's crc32):
+    // a checksum that changed the same way for reads and writes would pass
+    // every round trip and still make existing files unreadable
+    #[test]
+    fn a_record_keeps_its_bytes_on_disk() {
+        let mut rec = Vec::new();
+        encode(&mut rec, 7, "key", Some("value"));
+        #[rustfmt::skip]
+        let want = [0x02, 0x07, 0xf6, 0xb5, 0x03, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x6f, 0x03, 0x3a, 0xac, 0x6b, 0x65, 0x79, 0x76, 0x61, 0x6c, 0x75, 0x65];
+        assert_eq!(rec, want);
+    }
+
+    #[test]
+    fn a_header_cut_short_is_refused() {
+        let h = header(SST_MAGIC, 7);
+        assert_eq!(
+            damage(parse_header(Path::new("t"), &h[..10], SST_MAGIC)),
+            Damage::UnknownFormat
+        );
+        assert_eq!(parse_header(Path::new("t"), &h, SST_MAGIC).unwrap(), 7);
+    }
+
+    fn read_whole(rec: &[u8]) -> io::Result<(String, Option<String>, u64)> {
+        read(&mut &rec[..], Path::new("t"), 7, 0, rec.len() as u64)
+    }
+
+    #[test]
+    fn records_at_the_size_limits_read_and_one_byte_past_is_refused() {
+        let key = |n| "k".repeat(n);
+        let value = |n| "v".repeat(n);
+        for (k, v) in [
+            (String::new(), None), // nothing but a head
+            (key(MAX_KEY_LEN), None),
+            ("k".into(), Some(value(MAX_VALUE_LEN))),
+        ] {
+            let mut rec = Vec::new();
+            encode(&mut rec, 7, &k, v.as_deref());
+            let size = rec.len() as u64;
+            assert!(read_whole(&rec).unwrap() == (k, v, size), "{size} bytes");
+        }
+        for (k, v) in [
+            (key(MAX_KEY_LEN + 1), None),
+            ("k".into(), Some(value(MAX_VALUE_LEN + 1))),
+        ] {
+            let mut rec = Vec::new();
+            encode(&mut rec, 7, &k, v.as_deref());
+            assert_eq!(damage(read_whole(&rec).map(|_| ())), Damage::BadLength);
+        }
+    }
+
+    // a batch frame with valid checksums around whatever it is given
+    fn frame(count: u32, body_len: u32, body: &[u8]) -> Vec<u8> {
+        let mut head = count.to_le_bytes().to_vec();
+        head.extend(body_len.to_le_bytes());
+        head.extend(salted_crc(7, body).to_le_bytes());
+        let mut out = salted_crc(7, &head).to_le_bytes().to_vec();
+        out.extend(head);
+        out.extend(body);
+        out
+    }
+
+    fn read_frame(bytes: &[u8]) -> io::Result<(Vec<Entry>, u64)> {
+        read_batch(&mut &bytes[..], Path::new("t"), 7, 0, bytes.len() as u64)
+    }
+
+    // Truncated is cut off as a torn write; BadBatch refuses to open. A head
+    // that no writer could have produced must never be the first kind, even
+    // when the body is missing too.
+    #[test]
+    fn an_impossible_batch_head_is_never_taken_for_a_torn_write() {
+        let max = MAX_BATCH_BODY as u32;
+        for (count, body_len) in [(0, 0), (1, max + 1), (2, 8)] {
+            assert_eq!(
+                damage(read_frame(&frame(count, body_len, b""))),
+                Damage::BadBatch,
+                "count {count}, body {body_len}"
+            );
+        }
+        for (count, body_len) in [(1, 8), (1, max), (max / 8, max)] {
+            assert_eq!(
+                damage(read_frame(&frame(count, body_len, b""))),
+                Damage::Truncated,
+                "count {count}, body {body_len}"
+            );
+        }
+    }
+
+    #[test]
+    fn batch_entries_at_the_size_limits_read_and_anything_past_is_refused() {
+        let key = "k".repeat(MAX_KEY_LEN);
+        let value = "v".repeat(MAX_VALUE_LEN);
+        // the last entry is its two lengths and nothing else
+        let entries = [(&*key, None), ("k", Some(&*value)), ("", None)];
+        let mut bytes = Vec::new();
+        encode_batch(&mut bytes, 7, &entries);
+        let (read, size) = read_frame(&bytes).unwrap();
+        assert_eq!(size, bytes.len() as u64);
+        assert!(read
+            .iter()
+            .map(|(k, v)| (&**k, v.as_deref()))
+            .eq(entries.iter().copied()));
+
+        let (key, value) = (key + "k", value + "v");
+        for entry in [(&*key, None), ("k", Some(&*value))] {
+            let mut bytes = Vec::new();
+            encode_batch(&mut bytes, 7, &[entry]);
+            assert_eq!(damage(read_frame(&bytes).map(|_| ())), Damage::BadBatch);
+        }
+
+        let entry = |key_len: u32, value_len: u32, bytes: &[u8]| {
+            let mut e = key_len.to_le_bytes().to_vec();
+            e.extend(value_len.to_le_bytes());
+            e.extend(bytes);
+            e
+        };
+        // lengths running past the body, and a second entry with no room left
+        for (count, body) in [
+            (1, entry(5, 0, b"abc")),
+            (1, entry(1, 5, b"abc")),
+            (2, entry(5, 0, b"abcdefgh")),
+        ] {
+            let bytes = frame(count, body.len() as u32, &body);
+            assert_eq!(damage(read_frame(&bytes)), Damage::BadBatch, "{body:?}");
+        }
+    }
+
+    // a crash can't write a valid checksum over bad text, so this is damage
+    // even in the last place, where a torn write would be cut off
+    #[test]
+    fn a_bad_last_record_with_a_valid_checksum_refuses_the_log() {
+        let mut log = Vec::new();
+        encode(&mut log, 7, "good", Some("1"));
+        let start = log.len();
+        encode(&mut log, 7, "k", Some("v"));
+        log[start + 16] = 0xFF; // not utf-8
+        let body_crc = salted_crc(7, &log[start + 16..]).to_le_bytes();
+        log[start + 12..start + 16].copy_from_slice(&body_crc);
+        let head_crc = salted_crc(7, &log[start + 4..start + 16]).to_le_bytes();
+        log[start..start + 4].copy_from_slice(&head_crc);
+        let env = crate::env::std_env();
+        let len = log.len() as u64;
+        let mut file = io::Cursor::new(&log);
+        assert_eq!(
+            damage(read_log(&*env, &mut file, Path::new("t"), 7, 0, len)),
+            Damage::Utf8
+        );
+    }
 }
