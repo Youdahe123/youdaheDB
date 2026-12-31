@@ -169,7 +169,7 @@ secret to turn it off.
 ### The welcome email
 
 The same first download sends the person a welcome (beta/welcome.mjs): their
-download number, a checklist for their system and a few tips. Replies go to
+number among all installs (website, pip and npm), a checklist for their system and a few tips. Replies go to
 `NOTIFY_EMAIL`; without that secret it isn't sent. At most 5 a day per network
 address and 40 a day in all. To see it, run `node beta/dev.mjs` and open
 <http://localhost:4173/dev/welcome>. When the app's first-run steps change,

@@ -32,7 +32,7 @@ test("notify: once per new person, after the download is counted", async () => {
   assert.equal(told[0].platform, "linux");
   const sent = [];
   assert.equal(await notify({ db, send: async (m) => sent.push(m) }, told[1]), true);
-  assert.equal(sent[0].subject, "Download #3: b@example.com");
+  assert.equal(sent[0].subject, "Install #3: b@example.com");
 });
 test("notify: the message has the person, the counts and a cat that exists", () => {
   const seen = new Set();

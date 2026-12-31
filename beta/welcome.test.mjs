@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { DAILY, PER_IP, message, steps, welcome } from "./welcome.mjs";
+import { notify } from "./notify.mjs";
 import worker from "./worker.mjs";
 
 function store() {
@@ -49,6 +50,19 @@ test("welcome: one address can't send many, and the day has a cap", async () => 
   const down = async () => { throw Error("down"); };
   assert.equal(await welcome({ db: store().db, ip: "3", send: down }, { platform: "linux" }), false);
 });
+test("welcome: the number counts pip and npm installs too, in both emails", async () => {
+  const { sql, db } = store();
+  const save = sql.prepare("INSERT INTO beta_settings(key,value) VALUES(?,?)");
+  save.run("installs:pypi", JSON.stringify({ days: { "2026-12-29": 500, "2026-12-30": 40 } }));
+  save.run("installs:npm", JSON.stringify({ days: { "2026-12-30": 365 } }));
+  const add = sql.prepare("INSERT INTO beta_events(at,type) VALUES(0,'download')");
+  for (let i = 0; i < 135; i++) add.run();
+  const got = [], send = async (m) => got.push(m.subject);
+  await welcome({ db, ip: "1", send }, { platform: "linux" });
+  await notify({ db, send }, { email: "a@example.com", platform: "linux", version: "1" });
+  assert.match(got[0], /install #1,040\b/);
+  assert.equal(got[1], "Install #1,040: a@example.com");
+});
 test("welcome: the Worker sends it once per person, with replies to the owner", async (t) => {
   const mails = [];
   t.mock.method(globalThis, "fetch", async (url, init) => (mails.push(JSON.parse(init.body)), new Response("{}")));
@@ -66,6 +80,6 @@ test("welcome: the Worker sends it once per person, with replies to the owner", 
   assert.equal(mails.length, 2);
   const [mine] = mails.filter((m) => m.to[0] === "new@example.com");
   assert.equal(mine.reply_to, "owner@example.com");
-  assert.match(mine.subject, /download #\d/);
+  assert.match(mine.subject, /install #\d/);
   assert.equal(mails.filter((m) => m.to[0] === "owner@example.com").length, 1);
 });

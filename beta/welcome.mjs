@@ -1,5 +1,6 @@
 // The welcome email: sent once, right after someone's first download. Their
-// download number, then a checklist for the system they downloaded for.
+// number among all installs (website, pip and npm), then a checklist for the
+// system they downloaded for.
 import { overLimit } from "./api.mjs";
 import { counts } from "./installs.mjs";
 
@@ -87,9 +88,9 @@ export function message({ platform, number }) {
   const ask = "What are you hoping to use it for? Just hit reply. Even one line helps, and I read all of them.";
   const why = "You're getting this because you downloaded youdaheDB. Don't want more emails? Reply \"stop\".";
   return {
-    subject: "You're download " + no + ". Here's how to start",
+    subject: "You're install " + no + ". Here's how to start",
     text: [
-      "You're download " + no + ".",
+      "You're install " + no + ".",
       "",
       "Hey, I'm Youdahe, and I'm building youdaheDB. Thanks for trying it. Here's how to get your first project running on " + s.name + ".",
       ...list.flatMap((x, i) => ["", "[ ] " + (i + 1) + ". " + x.do, ...x.how.map((h) => (h.code ? "\n" + h.code.replace(/^(?=.)/gm, "    ") + "\n" : h))]),
@@ -112,7 +113,7 @@ export function message({ platform, number }) {
 <table role="presentation" bgcolor="#000000" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#000;border:1px solid rgba(255,255,255,.08);font-family:Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;color:#fff">
 <tr><td class="px" style="padding:18px 32px;border-bottom:1px solid rgba(255,255,255,.08);${MONO}font-size:13px;color:#fff"><img src="${SITE}/favicon-192.png" width="22" height="22" alt="" style="vertical-align:-6px;margin-right:9px;border:0">youdaheDB</td></tr>
 <tr><td class="px" style="padding:36px 32px 30px">
-<p style="margin:0;font-size:17px;color:rgba(255,255,255,.7)">You're download</p>
+<p style="margin:0;font-size:17px;color:rgba(255,255,255,.7)">You're install</p>
 <p class="no" style="margin:4px 0 22px;font-size:84px;line-height:1;letter-spacing:-.04em;font-weight:600;color:#fff">${no}</p>
 <p style="margin:0;font-size:16px;line-height:1.6;color:rgba(255,255,255,.85)">Hey, I'm Youdahe, and I'm building youdaheDB. Thanks for trying it. Here's how to get your first project running on ${s.name}.</p>
 </td></tr>
@@ -139,7 +140,8 @@ export async function welcome({ db, ip, send }, { platform }) {
   try {
     if (await overLimit(db, "welcome-ip:" + ip, PER_IP, 86400)) return false;
     if (await overLimit(db, "welcome", DAILY, 86400)) return false;
-    await send(message({ platform, number: (await counts(db)).website }));
+    const count = await counts(db);
+    await send(message({ platform, number: count.total ?? count.website }));
     return true;
   } catch (e) {
     console.error("welcome not sent:", e?.message ?? e);
