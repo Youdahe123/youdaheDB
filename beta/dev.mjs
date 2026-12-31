@@ -156,7 +156,7 @@ createServer(async (req, res) => {
       const os = url.searchParams.get("os") || "mac-arm";
       const names = { "mac-arm": "Mac", windows: "Windows", linux: "Linux" };
       if (!names[os]) return void res.writeHead(404).end();
-      const mail = welcomeMail({ platform: os, number: 136 });
+      const mail = welcomeMail({ platform: os, number: 1040 });
       const bar = `<div style="padding:14px;text-align:center;background:#111;font:14px system-ui;color:#aaa">${Object.entries(names)
         .map(([k, v]) => `<a href="?os=${k}" style="color:${k === os ? "#fff" : "#888"};margin:0 10px">${v}</a>`)
         .join("")}<br><span style="display:inline-block;margin-top:8px">Subject: ${mail.subject}</span></div>`;

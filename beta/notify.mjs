@@ -24,7 +24,7 @@ export function message({ email, platform, version, count }) {
   const cell = (label, v) =>
     `<td style="padding:12px 0;width:33%;text-align:center;border-top:1px solid #e5e5e5"><b style="font-size:18px">${n(v)}</b><br><span style="color:#777;font-size:12px">${label}</span></td>`;
   return {
-    subject: "Download #" + n(count.website) + ": " + email,
+    subject: "Install #" + n(total) + ": " + email,
     text: [
       email + " just downloaded youdaheDB (" + what + ").",
       "",
