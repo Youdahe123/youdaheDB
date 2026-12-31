@@ -264,15 +264,13 @@ impl SSTable {
         let mut consumed: u64 = 0;
 
         while consumed < index_len {
+            let too_long = || Corruption::error(path, index_offset + consumed, Damage::BadLength);
             let mut len_buf = [0u8; 4];
-            reader.read_exact(&mut len_buf)?;
+            reader.read_exact(&mut len_buf).map_err(|_| too_long())?;
             let key_len = u32::from_le_bytes(len_buf) as usize;
-            if key_len > reader.len() {
-                return Err(Corruption::error(
-                    path,
-                    index_offset + consumed,
-                    Damage::BadLength,
-                ));
+            // the key, and the 8-byte offset after it
+            if reader.len().saturating_sub(key_len) < 8 {
+                return Err(too_long());
             }
 
             let mut key_buf = vec![0u8; key_len];
@@ -1144,5 +1142,137 @@ mod tests {
             assert!(Corruption::of(&err).is_some(), "{err}");
             fs::remove_file(path).unwrap();
         }
+    }
+
+    // a version 1 table with valid checksums, holding `a` and `b`, around
+    // whatever index `index` makes from their two offsets and the index's own
+    fn crafted(name: &str, index: impl Fn(u64, u64, u64) -> Vec<u8>) -> (PathBuf, u64) {
+        let mut bytes = record::header(SST_MAGIC_V1, 7).to_vec();
+        let a = bytes.len() as u64;
+        record::encode(&mut bytes, 7, "a", Some("1"));
+        let b = bytes.len() as u64;
+        record::encode(&mut bytes, 7, "b", Some("2"));
+        let index_offset = bytes.len() as u64;
+        let index = index(a, b, index_offset);
+        bytes.extend(&index);
+        bytes.extend(index_crc(&index, index_offset).to_le_bytes());
+        bytes.extend(index_offset.to_le_bytes());
+        let path = temp_path(name);
+        fs::write(&path, &bytes).unwrap();
+        (path, index_offset)
+    }
+
+    fn index_entry(key: &str, offset: u64) -> Vec<u8> {
+        let mut e = (key.len() as u32).to_le_bytes().to_vec();
+        e.extend(key.as_bytes());
+        e.extend(offset.to_le_bytes());
+        e
+    }
+
+    fn open_damage(path: &Path) -> (u64, Damage) {
+        let err = SSTable::open(&crate::env::std_env(), path).err().unwrap();
+        let c = Corruption::of(&err).unwrap_or_else(|| panic!("not corruption: {err}"));
+        (c.offset, c.damage)
+    }
+
+    #[test]
+    fn an_index_entry_pointing_at_the_wrong_place_is_refused_where_it_is() {
+        type Second = fn(u64, u64, u64) -> (&'static str, u64);
+        let cases: [(&str, Second); 5] = [
+            ("the same key twice", |_, b, _| ("a", b)),
+            ("a smaller key", |_, b, _| ("Z", b)),
+            ("the same offset twice", |a, _, _| ("b", a)),
+            ("an offset inside the header", |_, _, _| ("b", 8)),
+            ("an offset past the records", |_, _, end| ("b", end)),
+        ];
+        for (what, second) in cases {
+            let (path, index_offset) = crafted("bad_entry", |a, b, end| {
+                let (key, offset) = second(a, b, end);
+                [index_entry("a", a), index_entry(key, offset)].concat()
+            });
+            // the first entry is 13 bytes
+            let want = (index_offset + 13, Damage::BadFooter);
+            assert_eq!(open_damage(&path), want, "{what}");
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_index_cut_inside_an_entry_is_corruption() {
+        // inside the key's length, the key, and the offset after it
+        for keep in [2, 4, 5, 12] {
+            let (path, index_offset) = crafted("cut_entry", |a, b, _| {
+                [&index_entry("a", a)[..], &index_entry("b", b)[..keep]].concat()
+            });
+            let want = (index_offset + 13, Damage::BadLength);
+            assert_eq!(open_damage(&path), want, "{keep} bytes");
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_damaged_version_1_index_fails_its_checksum() {
+        let (path, index_offset) = crafted("v1_flip", |a, b, _| {
+            [index_entry("a", a), index_entry("b", b)].concat()
+        });
+        SSTable::open(&crate::env::std_env(), &path).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[index_offset as usize + 4] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(open_damage(&path), (index_offset, Damage::Checksum));
+
+        // and an impossible footer is reported at the footer
+        let len = bytes.len();
+        bytes[len - 8..].copy_from_slice(&u64::MAX.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(open_damage(&path), (len as u64 - 8, Damage::BadFooter));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_smallest_table_opens_and_anything_shorter_is_truncated() {
+        let path = temp_path("smallest");
+        let mut bytes = record::header(SST_MAGIC_V1, 7).to_vec();
+        bytes.extend(index_crc(&[], HEADER_LEN).to_le_bytes());
+        bytes.extend(HEADER_LEN.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let t = SSTable::open(&crate::env::std_env(), &path).unwrap();
+        assert_eq!((t.smallest(), t.largest()), (None, None));
+        assert_eq!(t.index_memory(), 0);
+
+        // version 2 has a longer footer, so the same length is too short
+        for len in [HEADER_LEN + FOOTER_V1, HEADER_LEN + FOOTER - 1] {
+            let mut bytes = record::header(SST_MAGIC, 7).to_vec();
+            bytes.resize(len as usize, 0);
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(open_damage(&path), (0, Damage::Truncated), "{len} bytes");
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_block_closes_only_once_it_is_full() {
+        let t = write_numbered("full_blocks", &numbered(1_000));
+        assert!(t.index.len() > 10);
+        for pair in t.index.windows(2) {
+            assert!(pair[1].1 - pair[0].1 >= BLOCK_SIZE, "{pair:?}");
+        }
+        let keys: usize = t.index.iter().map(|(k, _)| k.len()).sum();
+        assert!(t.index_memory() >= keys + t.index.len() * 8);
+        fs::remove_file(t.path()).unwrap();
+    }
+
+    #[test]
+    fn a_run_stops_at_the_record_that_reaches_its_target() {
+        let path = temp_path("run_target");
+        // 18 bytes each on disk
+        let mut rows = ["a", "b", "c", "d", "e"]
+            .into_iter()
+            .map(|k| Ok((k, Some("1"))));
+        let env = crate::env::std_env();
+        let t = SSTable::write_run(&env, &mut rows, &path, 3 * 18).unwrap();
+        assert_eq!(t.largest(), Some("c"));
+        assert_eq!(rows.next().unwrap().unwrap().0, "d", "left for the next");
+        fs::remove_file(path).unwrap();
     }
 }
