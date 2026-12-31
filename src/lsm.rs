@@ -289,7 +289,10 @@ fn overlaps(t: &SSTable, lo: &str, hi: &str) -> bool {
 // the level's single-table lookup would miss a key, and there is no safe way
 // to repair it (moving tables into L0 would order them by id, which is not
 // version order for compaction output).
-fn build_levels(tables: Vec<(u64, u8, SSTable)>, dir: &Path) -> io::Result<Vec<Vec<Table>>> {
+pub(crate) fn build_levels(
+    tables: Vec<(u64, u8, SSTable)>,
+    dir: &Path,
+) -> io::Result<Vec<Vec<Table>>> {
     let mut levels: Vec<Vec<Table>> = (0..=MAX_LEVEL).map(|_| Vec::new()).collect();
     for (id, level, sst) in tables {
         levels[level as usize].push(Table {

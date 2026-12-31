@@ -32,6 +32,8 @@ use crate::manifest::{Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::sstable::SSTable;
 
 pub(crate) const BACKUP_NAME: &str = "BACKUP";
+// a line is about 100 bytes, so this is over half a million tables
+const MAX_LIST: u64 = 64 << 20;
 const TABLES: &str = "tables";
 const LOCK: &str = "LOCK";
 const FIRST_LINE: &str = "youdahedb-backup 1";
@@ -252,6 +254,9 @@ impl Contents {
             )),
             _ => e,
         })?;
+        if file.len()? > MAX_LIST {
+            return Err(invalid(format!("{} is too big", path.display())));
+        }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         String::from_utf8(bytes)
@@ -317,9 +322,14 @@ fn claim_empty(env: &EnvRef, dir: &Path) -> io::Result<Box<dyn EnvLock>> {
 }
 
 fn only_ours(env: &EnvRef, dir: &Path) -> io::Result<()> {
-    for path in env.read_dir(dir).map_err(|e| in_file(dir, e))? {
+    let files = |dir: &Path| {
+        let mut files = env.read_dir(dir).map_err(|e| in_file(dir, e))?;
+        files.retain(|p| !is_mac_metadata(p));
+        Ok::<_, io::Error>(files)
+    };
+    for path in files(dir)? {
         let ours = path == dir.join(LOCK)
-            || (path == dir.join(TABLES) && env.read_dir(&path).is_ok_and(|v| v.is_empty()));
+            || (path == dir.join(TABLES) && files(&path).is_ok_and(|v| v.is_empty()));
         if !ours {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -328,6 +338,13 @@ fn only_ours(env: &EnvRef, dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+// On a drive that can't hold a file's attributes (ExFAT, FAT), macOS puts
+// them in a second file next to it: `._LOCK` beside `LOCK`.
+fn is_mac_metadata(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"._"))
 }
 
 // Reads `path` to the end, writing it to `to` if given. Returns its size
@@ -373,6 +390,12 @@ fn check_table(env: &EnvRef, path: &Path) -> io::Result<()> {
 
 /// Copies `snapshot` into `dest`. On an error, what was copied is deleted.
 pub(crate) fn write(env: &EnvRef, snapshot: &Snapshot, dest: &Path) -> io::Result<BackupInfo> {
+    if dest.starts_with(&snapshot.dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is inside the database's own directory", dest.display()),
+        ));
+    }
     let _lock = claim_empty(env, dest)?;
     let written = write_files(env, snapshot, dest);
     if written.is_err() {
@@ -442,6 +465,15 @@ fn check_all(env: &EnvRef, backup: &Path) -> io::Result<Contents> {
             hash_file(env, p, None)
         })?;
     }
+    // and that together they are a database that opens
+    let mut tables = Vec::with_capacity(contents.tables.len());
+    for table in &contents.tables {
+        let path = copy_path(backup, table.id);
+        let sst = SSTable::open(env, &path).map_err(|e| in_file(&path, e))?;
+        tables.push((table.id, table.level, sst));
+    }
+    crate::lsm::build_levels(tables, &backup.join(TABLES))
+        .map_err(|e| invalid(format!("can't use {}: {e}", backup.display())))?;
     Ok(contents)
 }
 

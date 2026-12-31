@@ -449,6 +449,29 @@ fn a_backup_does_not_open_as_an_empty_database() {
 }
 
 #[test]
+fn a_mac_metadata_file_does_not_make_a_folder_full() {
+    let (m, env) = mem();
+    let db = open(&env, "root/db").unwrap();
+    let want = fill(&db, 30);
+    for dir in ["root/b", "root/a"] {
+        env.create_dir_all(Path::new(dir)).unwrap();
+        let path = format!("{dir}/._LOCK");
+        m.write_all(Path::new(&path), b"x").unwrap();
+    }
+    db.backup("root/b").unwrap();
+    assert_eq!(restored(&env, "root/b", "root/a"), want);
+}
+
+#[test]
+fn a_backup_inside_the_database_is_refused() {
+    let (_, env) = mem();
+    let db = open(&env, "root/db").unwrap();
+    let e = db.backup("root/db/sst-000099.sst").unwrap_err();
+    assert!(e.to_string().contains("inside"), "{e}");
+    assert!(!env.exists(Path::new("root/db/sst-000099.sst")));
+}
+
+#[test]
 fn a_refused_folder_is_left_as_it_was() {
     let (m, env) = mem();
     let db = open(&env, "root/db").unwrap();
@@ -504,4 +527,126 @@ fn the_list_refuses_anything_it_does_not_know() {
     ] {
         assert!(Contents::parse(text).is_err(), "{text:?}");
     }
+}
+
+// ── QA (#48) ──
+
+// Damage to a table that is already open, so only the backup's own reading
+// can find it. Nothing may be copied quietly.
+#[test]
+fn qa_every_damaged_byte_of_a_live_table_fails_the_backup() {
+    let (m, env) = mem();
+    let db = open(&env, "root/db").unwrap();
+    fill(&db, 60);
+    db.flush().unwrap();
+    db.wait_for_background();
+    let paths: Vec<PathBuf> = db
+        .snapshot_for_test()
+        .tables
+        .iter()
+        .map(|t| t.path.clone())
+        .collect();
+    for path in &paths {
+        let good = m.read_all(path).unwrap();
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 1 << (at % 8);
+            m.write_all(path, &bad).unwrap();
+            let e = db
+                .backup("root/b")
+                .expect_err(&format!("{path:?} byte {at}"));
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(e.to_string().contains(name), "byte {at}: {e}");
+            assert!(verify(&env, "root/b").is_err());
+        }
+        m.write_all(path, &good).unwrap();
+    }
+    db.backup("root/b").unwrap();
+}
+
+// Restores a backup made of copies of one real table, listed by `forge` with
+// correct checksums. Refusing is fine, before `dest` is made. If it is
+// accepted, it must open and keep what is written to it.
+fn qa_forged(forge: impl FnOnce(&mut Contents)) {
+    let (m, env) = mem();
+    let db = open(&env, "root/db").unwrap();
+    fill(&db, 200);
+    db.flush().unwrap();
+    db.compact().unwrap();
+    db.backup("root/b").unwrap();
+    drop(db);
+    let mut list = Contents::read(&env, Path::new("root/b")).unwrap();
+    let bytes = m
+        .read_all(&copy_path(Path::new("root/b"), list.tables[0].id))
+        .unwrap();
+    list.tables.truncate(1);
+    forge(&mut list);
+    for t in &list.tables {
+        m.write_all(&copy_path(Path::new("root/b"), t.id), &bytes)
+            .unwrap();
+    }
+    m.write_all(Path::new("root/b/BACKUP"), list.encode().as_bytes())
+        .unwrap();
+    if restore(&env, "root/b", "root/a").is_err() {
+        assert!(!env.exists(Path::new("root/a")), "refused, but made dest");
+        return;
+    }
+    let db = open(&env, "root/a").expect("restore said it worked, but it won't open");
+    let mut acked = rows(&db);
+    for i in 0..3 {
+        let key = format!("new{i}");
+        if db.put(&key, "x").is_ok() {
+            acked.insert(key, "x".into());
+        }
+        let _ = db.flush();
+    }
+    let _ = db.compact();
+    drop(db);
+    let db = open(&env, "root/a").expect("won't reopen after writes");
+    // keys only, so a failure is readable
+    let (got, want) = (rows(&db), acked);
+    let lost: Vec<_> = want.keys().filter(|k| !got.contains_key(*k)).collect();
+    assert!(lost.is_empty(), "lost acknowledged writes: {lost:?}");
+    assert!(got == want);
+}
+
+fn qa_copies(list: &mut Contents, level: u8, ids: std::ops::Range<u64>) {
+    let base = list.tables[0].clone();
+    list.tables = ids
+        .map(|id| Entry {
+            id,
+            level,
+            ..base.clone()
+        })
+        .collect();
+}
+
+#[test]
+fn qa_a_forged_list_of_ordinary_numbers_restores() {
+    qa_forged(|list| {
+        qa_copies(list, 0, 2..8);
+        list.next = 8;
+        list.log = 1_000_000;
+    });
+}
+
+#[test]
+fn qa_a_forged_next_id_never_destroys_the_restored_database() {
+    qa_forged(|list| {
+        qa_copies(list, 0, 2..8);
+        list.next = u64::MAX;
+    });
+}
+
+#[test]
+fn qa_a_forged_log_number_never_loses_writes() {
+    qa_forged(|list| list.log = u64::MAX);
+}
+
+#[test]
+fn qa_overlapping_tables_below_l0_are_refused_by_restore() {
+    qa_forged(|list| {
+        qa_copies(list, 1, 2..4);
+        list.next = 8;
+    });
 }

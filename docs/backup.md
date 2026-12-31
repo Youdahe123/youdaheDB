@@ -40,7 +40,7 @@ Reads everything and compares it with the checksums. It changes nothing. Do this
 youdahedb-server --dir ./restored --restore /backups/2026-12-30
 ```
 
-`--dir` must be missing or empty: a restore never writes over a database. The whole backup is checked before anything is written. Then start the server on the new directory, with your copy of the users file.
+`--dir` must be missing or empty: a restore never writes over a database. The whole backup is checked before anything is written. Then start the server on the new directory, with your copy of the users file. Don't start it if the restore was interrupted: one stopped before it copied anything opens as an empty database. Delete the directory and restore again.
 
 ## When something goes wrong
 
@@ -49,10 +49,12 @@ youdahedb-server --dir ./restored --restore /backups/2026-12-30
 | `database directory is already open` | Stop the server first, or call `Engine::backup` from the program that has it open. |
 | `... is not a finished backup: it has no BACKUP file` | The backup was cut short, or the path is wrong. Use another one. |
 | `... is damaged: it doesn't match its checksum` | The backup changed after it was made. Use another copy. |
-| `... can't be backed up` | A table in the database is damaged. Keep your older backups; this one was not made. |
+| `... can't be backed up`, or `manifest lists ..., which can't be opened` | A table in the database is damaged. Keep your older backups; this one was not made. |
 | `... is a restore that never finished` | The restore was interrupted. Delete that directory and run it again. |
 | `... is a backup, not a database` | The server was started on a backup folder. Restore it to a new directory first. |
-| `... is not empty` after a backup that was killed | Delete the unfinished backup folder and run it again. |
+| `... is not empty` after a backup or restore that was killed | Delete the unfinished folder and run it again. |
+| `... is in use` | Another backup or restore is writing to that folder. Let it finish, or use another one. |
+| `... is inside the database's own directory` | Pick a folder outside the database, best on another disk. |
 
 ## Format
 
