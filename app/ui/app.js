@@ -1293,6 +1293,7 @@
       Q.ms += r.ms != null ? r.ms : performance.now() - t0;
       Q.pages++;
       drawResults();
+      if (!more) ask.ran();
     }).catch(function (e) {
       if (id !== active) return;
       var msg = errText(e), loc = /line 1, column (\d+)/.exec(msg);
@@ -1391,6 +1392,7 @@
     if (invoke) invoke('open_link', { name: name }).catch(function (e) { console.error(e); });
   }
   $('s-feedback').onclick = function () { openLink('feedback'); };
+  $('s-discord').onclick = function () { openLink('discord'); };
 
   // Is a newer version on the download page? Asked at most once a day (the
   // time of the last answer is kept; on launch and every 6 h it looks
@@ -1445,7 +1447,16 @@
 
   // what's new, once after an update; decided here, before checkUpdate()
   // or the first launch save anything
-  var news = YNews.mount({ store: store, feedback: function () { openLink('feedback'); } });
+  var news = YNews.mount({ store: store, answer: function (q, then) { ask.open(q, then); } });
+  // the question card; `ran` counts queries that worked
+  var ask = YAsk.mount({
+    store: store,
+    send: function (q, message, email) {
+      if (!invoke) return Promise.reject('Not connected to the app.');
+      return invoke('send_feedback', { question: q, message: message, email: email });
+    },
+    busy: function () { return !invoke || YIntro.open() || news.open() || !$('pt-tour-wrap').hidden; }
+  });
 
   /* ── ⌘K: go to a collection or a view ── */
   var pick = 0, picks = [];
@@ -1458,6 +1469,7 @@
     items.push({ label: 'Open tutorial', k: 'help', go: function () { setView('tutorial'); } });
     items.push({ label: 'Replay intro', k: 'help', go: function () { YIntro.replay(); } });
     items.push({ label: 'What’s new', k: 'help', go: news.show });
+    items.push({ label: 'Join the Discord', k: 'help', go: function () { openLink('discord'); } });
     items.push({ label: 'Send feedback', k: 'help', go: function () { openLink('feedback'); } });
     items.push({ label: 'Check for updates: ' + (updatesOn() ? 'on (turn off)' : 'off (turn on)'), k: 'setting', go: toggleUpdates });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);

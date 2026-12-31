@@ -2,9 +2,9 @@
 
 ## Public downloads
 
-The waitlist is over: anyone can download. `/download.html` links to
-`GET /api/download/:platform` (`mac-arm`, `mac-intel`, `linux`, `windows`, no auth),
-which 302-redirects to the GitHub release asset of the current version
+Anyone can download after typing an email. `/download.html` is a form that
+posts it to `/api/download/:platform` (`mac-arm`, `mac-intel`, `linux`,
+`windows`, no sign-in), which 302-redirects to the GitHub release asset of the current version
 (`beta_settings.current_version`, the version the admin Releases card picks;
 0.1.4 if that's missing):
 
@@ -14,7 +14,17 @@ which 302-redirects to the GitHub release asset of the current version
 - windows: `youdahedb-app-X-x86_64-pc-windows-msvc.msi` (from 0.1.8; a 404 for
   a release without one, and the page hides its button)
 
-Each GET logs an anonymous `download` event whose detail is
+A GET, such as an old link, goes to `/download.html`. The address isn't
+verified. It lands in `download_emails` (migration 0007), one row per
+address, with no IP or country; if that write fails the download still
+starts. The files are public on GitHub, so this asks, it can't enforce.
+List them:
+
+```sh
+npx wrangler d1 execute youdahedb-beta --remote --command "SELECT email, platform, version, downloads, datetime(last_at,'unixepoch') last FROM download_emails ORDER BY last_at DESC"
+```
+
+Each download logs an anonymous `download` event whose detail is
 `<platform> <version> <country>` (Cloudflare's `request.cf.country`, `XX` if
 unknown). No IP, member, email or user agent. 30 requests per IP per 10
 minutes (`beta_limits` keeps only a digest of the IP until the window ends);
@@ -29,7 +39,7 @@ secret); a valid invite code just goes to /download.html. The email
 passcode and survey routes stay in api.mjs but no page uses them, and the
 Supabase waitlist table stays as it is.
 
-Production: nothing new to migrate. `npx wrangler deploy` picks up the
+Production: run migration 0007, then deploy. `npx wrangler deploy` picks up the
 `/api/download/*` entry in `run_worker_first`.
 
 ## Review on this Mac
@@ -147,6 +157,20 @@ from the adaptive dataset. On the free plan that dataset can cover less than
 24 h or be refused; the tab then labels the window or falls back to daily
 totals (no top paths). The map is web/admin-world.json, built once by
 beta/tools/world.mjs from world-atlas (Natural Earth 1:110m, public domain).
+
+### The homepage download counter
+
+`GET /api/installs` (beta/installs.mjs) answers `{website, pip, npm, total}`,
+all-time. Website downloads are counted from `beta_events` and are live. The
+*/5 cron reads pypistats (without mirrors) and the npm downloads API at most
+once an hour and saves every day's count in `beta_settings` under
+`installs:pypi` and `installs:npm`, because pypistats drops days after about
+180. No migration. Visitors never trigger a registry call, and an outage keeps
+the last count. Until the first cron run the homepage hides the strip.
+
+pip and npm counts include automated installs (CI, bots, npm mirrors), so
+they are installs, not people. Preview with real numbers:
+`INSTALLS_LIVE=1 node beta/dev.mjs`.
 
 ### Releasing to beta
 

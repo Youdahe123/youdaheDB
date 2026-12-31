@@ -119,7 +119,14 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
 - **What's new** (`news.js`): once after an update, when the intro ends, a
   popup says what changed; closing it starts the walkthrough. A new install
   doesn't get it. **What's new** in ⌘K opens it again. For a release with
-  news, change `NEWS` there.
+  news, change `NEWS` there. It ends with one question; **Answer** opens the
+  question card.
+- **Question card** (`ask.js`, `feedback.rs`): once ever, after three
+  queries that worked or on a later day, a card asks what you use youdaheDB
+  for. **Send** posts the answer, an optional email, the app version and the
+  OS to youdahedb.dev with the OS's `curl`. Nothing is sent otherwise.
+- **Join Discord** in ⌘K and the status bar opens `https://youdahedb.dev/discord`,
+  which redirects to the current invite (`web/_redirects`).
 - **Send feedback** in ⌘K and the status bar opens
   `https://youdahedb.dev/feedback.html` in your browser.
 
