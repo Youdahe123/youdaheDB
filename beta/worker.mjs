@@ -2,10 +2,12 @@ import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { download } from "./download.mjs";
 import { status, record } from "./status.mjs";
+import { installs, refresh } from "./installs.mjs";
 
 // The public status result: cached per isolate, and in the Cache API so
 // every isolate in a colo shares it (status.mjs).
 const statusCache = {};
+const installsCache = {};
 function statusEdge(origin) {
   const key = (k) => new Request(origin + "/__status-cache/" + k);
   return {
@@ -142,11 +144,11 @@ function github({ GITHUB_TOKEN }) {
 }
 
 export default {
-  // The */5 cron in wrangler.jsonc: uptime history for /api/status. A failed
-  // run is skipped, never thrown.
+  // The */5 cron in wrangler.jsonc: uptime history for /api/status,
+  // and the pip and npm counts for /api/installs. A failed run is skipped, never thrown.
   async scheduled(controller, env, ctx) {
     try {
-      if (env?.BETA_DB) await record({ db: d1(env.BETA_DB) });
+      if (env?.BETA_DB) await Promise.all([record({ db: d1(env.BETA_DB) }), refresh({ db: d1(env.BETA_DB) })]);
       else console.error("status history: no BETA_DB binding");
     } catch (e) {
       console.error("status history: scheduled failed:", e?.message ?? e);
@@ -188,6 +190,8 @@ export default {
         edge: typeof caches === "undefined" ? null : statusEdge(new URL(request.url).origin),
         ip: request.headers.get("cf-connecting-ip") || "unknown",
       });
+    if (path === "/api/installs")
+      return installs(request, { db: env.BETA_DB ? d1(env.BETA_DB) : null, cache: installsCache });
     // Public installer links. Without D1 they still redirect (to the
     // fallback version), they just aren't counted.
     if (path.startsWith("/api/download/")) {

@@ -158,6 +158,20 @@ from the adaptive dataset. On the free plan that dataset can cover less than
 totals (no top paths). The map is web/admin-world.json, built once by
 beta/tools/world.mjs from world-atlas (Natural Earth 1:110m, public domain).
 
+### The homepage download counter
+
+`GET /api/installs` (beta/installs.mjs) answers `{website, pip, npm, total}`,
+all-time. Website downloads are counted from `beta_events` and are live. The
+*/5 cron reads pypistats (without mirrors) and the npm downloads API at most
+once an hour and saves every day's count in `beta_settings` under
+`installs:pypi` and `installs:npm`, because pypistats drops days after about
+180. No migration. Visitors never trigger a registry call, and an outage keeps
+the last count. Until the first cron run the homepage hides the strip.
+
+pip and npm counts include automated installs (CI, bots, npm mirrors), so
+they are installs, not people. Preview with real numbers:
+`INSTALLS_LIVE=1 node beta/dev.mjs`.
+
 ### Releasing to beta
 
 New versions still start as a tag: push `vX.Y.Z` and the Release workflow
