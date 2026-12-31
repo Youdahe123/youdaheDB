@@ -1,4 +1,4 @@
-//! #24 outside the simulator: three nodes on the real clock, the real disk
+//! #24 and #25 outside the simulator: three nodes on the real clock, the real disk
 //! and real randomness, each on its own thread, using only the public API.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 use std::collections::BTreeMap;
@@ -8,13 +8,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use youdaheDB::env::std_env;
-use youdaheDB::raft::{Config, Message, Node, NodeId, RaftStorage, Role, Term};
+use youdaheDB::raft::{Config, Entry, Index, Message, Node, NodeId, RaftStorage, Role, Term};
 
 /// What each node last was, and who led each term.
 #[derive(Default)]
 struct Seen {
     roles: BTreeMap<NodeId, (Term, Role)>,
     leaders: BTreeMap<Term, NodeId>,
+    // where each running node's log ends
+    ends: BTreeMap<NodeId, (Index, Term)>,
+    // how many more entries the leader should add
+    wanted: u64,
 }
 
 type Peers = Arc<Mutex<BTreeMap<NodeId, Sender<Message>>>>;
@@ -41,6 +45,11 @@ fn drive(mut node: Node, rx: Receiver<Message>, peers: Peers, seen: Arc<Mutex<Se
             next = rx.try_recv().map_err(|_| RecvTimeoutError::Timeout);
         }
         out.extend(node.tick().unwrap().messages);
+        if *node.role() == Role::Leader {
+            let n = std::mem::take(&mut seen.lock().unwrap().wanted);
+            let data = (0..n).map(|i| format!("{}-{i}", node.term()).into_bytes());
+            out.extend(node.propose(data.collect()).unwrap().1.messages);
+        }
         {
             let mut seen = seen.lock().unwrap();
             let now = (node.term(), node.role().clone());
@@ -49,6 +58,9 @@ fn drive(mut node: Node, rx: Receiver<Message>, peers: Peers, seen: Arc<Mutex<Se
                 assert_eq!(first, node.id(), "two leaders in term {}", now.0);
             }
             seen.roles.insert(node.id(), now);
+            let log = node.storage();
+            let end = (log.last_index(), log.last_term());
+            seen.ends.insert(node.id(), end);
         }
         let peers = peers.lock().unwrap();
         for m in out {
@@ -93,7 +105,36 @@ impl Cluster {
     fn stop(&mut self, id: NodeId) {
         self.peers.lock().unwrap().remove(&id);
         self.threads.remove(&id).unwrap().join().unwrap();
-        self.seen.lock().unwrap().roles.remove(&id);
+        let mut seen = self.seen.lock().unwrap();
+        seen.roles.remove(&id);
+        seen.ends.remove(&id);
+    }
+
+    /// Adds `n` entries and waits until every running node has them.
+    fn write(&self, n: u64) {
+        let (leader, _) = self.elect();
+        let before = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.wanted = n;
+            seen.ends[&leader].0
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            {
+                let seen = self.seen.lock().unwrap();
+                let first = *seen.ends.values().next().unwrap();
+                if first.0 >= before + n && seen.ends.values().all(|&e| e == first) {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("logs differ: {:?}", self.seen.lock().unwrap().ends);
+    }
+
+    fn log(&self, id: NodeId) -> Vec<Entry> {
+        let s = RaftStorage::open(&std_env(), &self.path(id), id).unwrap();
+        s.entries(1, s.last_index() + 1, usize::MAX).unwrap()
     }
 
     /// Waits until every running node follows one leader in one term. The
@@ -134,11 +175,14 @@ impl Drop for Cluster {
 }
 
 #[test]
-fn qa_real_clocks_and_disks_elect_replace_and_readmit_a_leader() {
+fn qa_real_clocks_and_disks_replace_a_leader_and_keep_one_log() {
     let mut c = Cluster::new(3);
     for _ in 0..5 {
+        c.write(100);
         let (old, term) = c.elect();
         c.stop(old);
+        // the one that is down has to catch up on these
+        c.write(100);
         let (new, later) = c.elect();
         assert_ne!(new, old);
         assert!(later > term, "term {later} after {term}");
@@ -146,4 +190,12 @@ fn qa_real_clocks_and_disks_elect_replace_and_readmit_a_leader() {
         let (_, last) = c.elect();
         assert!(last >= later);
     }
+    c.write(1);
+    for id in 1..=3 {
+        c.stop(id);
+    }
+    let log = c.log(1);
+    assert!(log.len() >= 1001, "{}", log.len());
+    assert_eq!(c.log(2), log);
+    assert_eq!(c.log(3), log);
 }

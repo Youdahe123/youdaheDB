@@ -150,7 +150,12 @@ fn scan_streams_rows_before_a_later_disk_error_and_releases_on_drop() {
             io::ErrorKind::InvalidData
         );
     }
-    assert!(db.inner.try_write().is_ok());
+    // the background threads may hold the lock for a moment after a flush
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while db.inner.try_write().is_err() {
+        assert!(std::time::Instant::now() < deadline, "scan kept the lock");
+        thread::sleep(Duration::from_millis(5));
+    }
     db.put("new", "value").unwrap();
 }
 

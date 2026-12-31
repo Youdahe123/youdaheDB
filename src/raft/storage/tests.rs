@@ -142,7 +142,9 @@ fn entries_honors_max_bytes_but_returns_at_least_one() {
     s.append(&[e(1, 1, "aaaa"), e(1, 2, "bbbb"), e(1, 3, "cccc")])
         .unwrap();
     assert_eq!(s.entries(1, 4, 0).unwrap().len(), 1);
-    assert_eq!(s.entries(1, 4, 8).unwrap().len(), 2);
+    // each takes 20 bytes of header and 4 of data
+    assert_eq!(s.entries(1, 4, 47).unwrap().len(), 1);
+    assert_eq!(s.entries(1, 4, 48).unwrap().len(), 2);
     assert_eq!(s.entries(2, 3, 100).unwrap(), vec![e(1, 2, "bbbb")]);
     for (lo, hi) in [(0, 2), (2, 2), (3, 5), (4, 5)] {
         assert!(s.entries(lo, hi, 100).is_err(), "[{lo}, {hi})");

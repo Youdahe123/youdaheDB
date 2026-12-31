@@ -31,8 +31,9 @@ const headers = {
 const text = (status, body) =>
   new Response(body + "\n", { status, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
 
-// services: { db, ip, country }
-export async function download(request, { db, ip, country }) {
+// services: { db, ip, country, onNew? }. onNew is called with an address's
+// first download: { email, platform, version }.
+export async function download(request, { db, ip, country, onNew }) {
   if (!["GET", "HEAD", "POST"].includes(request.method)) return text(405, "Method not allowed.");
   const url = new URL(request.url);
   const platform = url.pathname.slice("/api/download/".length);
@@ -66,16 +67,18 @@ export async function download(request, { db, ip, country }) {
   await record(db, now, "download", null, null, platform + " " + release.version + " " + where);
   // Losing an address is better than refusing the download.
   try {
-    await db.run(
+    const row = await db.get(
       `INSERT INTO download_emails(email,first_at,last_at,platform,version) VALUES(?,?,?,?,?)
        ON CONFLICT(email) DO UPDATE SET last_at=excluded.last_at, downloads=downloads+1,
-         platform=excluded.platform, version=excluded.version`,
+         platform=excluded.platform, version=excluded.version
+       RETURNING downloads`,
       email,
       now,
       now,
       platform,
       release.version,
     );
+    if (row?.downloads === 1) onNew?.({ email, platform, version: release.version });
   } catch (e) {
     console.error("download email not stored:", e?.message ?? e);
   }

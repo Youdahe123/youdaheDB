@@ -25,21 +25,15 @@ test('the first launch opens the Tutorial after the walkthrough, once', () => {
   assert.doesNotMatch(intro.split('function enter()')[1].split('/* ── 4:')[0], /toured|entered/);
 });
 
-test('the update banner: Rust-side check, at most daily, can be turned off, silent offline', () => {
+test('the update banner: Rust-side check, every launch, can be turned off, silent offline', () => {
   const app = ui('app.js'), html = ui('index.html');
   assert.match(html, /<div class="upd" id="upd" role="status" hidden>/);
   assert.match(html, /id="upd-dl"[^>]*>Download</);
   assert.match(html, /id="upd-x"[^>]*aria-label="Dismiss"/);
-  assert.match(app, /UPDATE_EVERY = 6 \* 3600 \* 1000, UPDATE_GAP = 24 \* 3600 \* 1000/);
-  assert.match(app, /checkUpdate\(\); setInterval\(checkUpdate, UPDATE_EVERY\)/);
-  assert.match(app, /'youdaheDB v' \+ version \+ ' is out'/);
-  assert.match(app, /invoke\('update_check'\)\.then\(function \(u\) \{[\s\S]*?\}, function \(\) \{/);
-  // at most once a day: the last answer's time is kept and checked first
-  const c = app.split('function checkUpdate()')[1].split('\n  }\n')[0];
-  assert.ok(c.indexOf('updatesOn()') < c.indexOf('UPDATE_GAP') && c.indexOf('UPDATE_GAP') < c.indexOf("invoke('update_check')"));
-  assert.match(c, /store\(ULAST, String\(Date\.now\(\)\)\)/);
+  assert.match(app, /if \(invoke\) \{[^}]*checkUpdate\(\); setInterval\(function \(\) \{ checkUpdate\(\); \}, UPDATE_EVERY\)/);
+  assert.match(app, /label: 'Check for updates now', k: 'help', go: function \(\) \{ checkUpdate\(true\); \}/);
   // the opt-out is in ⌘K
-  assert.match(app, /label: 'Check for updates: ' \+ \(updatesOn\(\) \? 'on \(turn off\)' : 'off \(turn on\)'\), k: 'setting', go: toggleUpdates/);
+  assert.match(app, /label: 'Check for updates on its own: ' \+ \(updatesOn\(\) \? 'on \(turn off\)' : 'off \(turn on\)'\), k: 'setting', go: toggleUpdates/);
   assert.match(app, /\$\('upd-dl'\)\.onclick = function \(\) \{ openLink\('download'\); \}/);
   assert.match(rs('update.rs'), /RELEASE_URL: &str = "https:\/\/youdahedb\.dev\/api\/beta\/release"/);
   assert.match(rs('main.rs'), /generate_handler!\[[^\]]*\bupdate_check,/);
@@ -55,6 +49,104 @@ test('Send feedback is in ⌘K and the status bar; links are fixed names', () =>
   assert.match(intro, /\("download", "https:\/\/youdahedb\.dev\/download\.html"\)/);
   assert.match(intro, /\("feedback", "https:\/\/youdahedb\.dev\/feedback\.html"\)/);
   assert.match(app, /invoke\('open_link', \{ name: name \}\)/);
+});
+
+// the update code out of app.js, run against a stand-in window
+function updates(answer, saved = {}) {
+  const src = ui('app.js');
+  const code = src.slice(src.indexOf('  var UPDATE_EVERY'), src.indexOf('  // The first launch after install'));
+  const els = {}, $ = id => els[id] || (els[id] = { hidden: true, dataset: {}, textContent: '' });
+  const timers = new Map(), w = { answer, asked: 0, saved, els, timers };
+  const localStorage = {
+    getItem: k => (k in saved ? saved[k] : null),
+    setItem: (k, v) => { saved[k] = v; }, removeItem: k => { delete saved[k]; }
+  };
+  let id = 0;
+  const invoke = () => { w.asked++; return w.answer(); };
+  Object.assign(w, new Function('$', 'invoke', 'localStorage', 'setTimeout', 'clearTimeout', 'openLink',
+    code + '\nreturn { checkUpdate: checkUpdate, toggleUpdates: toggleUpdates };')(
+    $, invoke, localStorage, (f, ms) => { timers.set(++id, { f, ms }); return id; }, t => timers.delete(t), () => {}));
+  w.shows = () => ($('upd').hidden ? null : $('upd-msg').textContent);
+  return w;
+}
+const settle = () => new Promise(r => setImmediate(r));
+const out = v => () => Promise.resolve({ version: v });
+const none = () => Promise.resolve(null);
+const fails = () => Promise.reject('offline');
+
+test('every launch asks, even right after the last answer, and shows only what it hears now', async () => {
+  // what 0.1.9 saved when it found 0.1.9, before being updated to it
+  const saved = { 'youdahedb.update.last': String(Date.now()), 'youdahedb.update.found': '0.1.9' };
+  const w = updates(none, saved);
+  w.checkUpdate(); await settle();
+  assert.equal(w.asked, 1);
+  assert.equal(w.shows(), null);
+  w.answer = out('0.2.0');
+  w.checkUpdate(); await settle();
+  assert.equal(w.shows(), 'youdaheDB v0.2.0 is out');
+  assert.equal(w.els['upd-dl'].hidden, false);
+});
+
+test('a check with no answer is quiet, not counted, and asked again in 10 minutes', async () => {
+  const w = updates(fails);
+  w.checkUpdate(); await settle();
+  assert.equal(w.shows(), null);
+  assert.equal(w.saved['youdahedb.update.last'], undefined);
+  assert.deepEqual([...w.timers.values()].map(t => t.ms), [600000]);
+  w.answer = out('0.2.0');
+  [...w.timers.values()][0].f(); await settle();
+  assert.equal(w.shows(), 'youdaheDB v0.2.0 is out');
+  assert.equal(w.timers.size, 0);
+});
+
+test('a dismissed version stays hidden until asked for, a newer one shows', async () => {
+  const w = updates(out('0.2.0'));
+  w.checkUpdate(); await settle();
+  w.els['upd-x'].onclick();
+  w.checkUpdate(); await settle();
+  assert.equal(w.shows(), null);
+  w.checkUpdate(true); await settle();
+  assert.equal(w.shows(), 'youdaheDB v0.2.0 is out');
+  w.els['upd-x'].onclick();
+  w.answer = out('0.2.1');
+  w.checkUpdate(); await settle();
+  assert.equal(w.shows(), 'youdaheDB v0.2.1 is out');
+});
+
+test('check now always answers, also when turned off, and closing it dismisses no version', async () => {
+  const w = updates(none, { 'youdahedb.update.off': '1' });
+  w.checkUpdate(); await settle();
+  assert.equal(w.asked, 0);
+  w.checkUpdate(true);
+  assert.equal(w.shows(), 'Checking for updates…');
+  await settle();
+  assert.equal(w.shows(), 'You’re on the latest version.');
+  assert.equal(w.els['upd-dl'].hidden, true);
+  w.els['upd-x'].onclick();
+  assert.equal(w.saved['youdahedb.update.dismissed'], undefined);
+  w.answer = fails;
+  w.checkUpdate(true); await settle();
+  assert.match(w.shows(), /Couldn’t check/);
+  // closed while still asking: the answer doesn't bring it back
+  w.answer = none;
+  w.checkUpdate(true);
+  w.els['upd-x'].onclick();
+  await settle();
+  assert.equal(w.shows(), null);
+});
+
+test('a check on its own does not leave "Checking for updates…" up', async () => {
+  for (const [answer, says] of [[none, /latest version/], [fails, /Couldn’t check/], [out('0.2.0'), /v0\.2\.0 is out/]]) {
+    const w = updates(answer);
+    w.checkUpdate(true);
+    w.checkUpdate();
+    await settle();
+    assert.match(w.shows(), says);
+    // and checks on its own still run after it
+    const asked = w.asked;
+    w.checkUpdate(); await settle();
+    assert.equal(w.asked, asked + 1);
+  }
 });
 
 test('Join Discord is in ⌘K, the status bar and on the homepage, all through one redirect', () => {

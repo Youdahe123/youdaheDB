@@ -572,7 +572,8 @@ cargo mutants --file src/record.rs -- --lib                 # needs: cargo insta
 ## Beyond the storage engine
 
 Designed in the [engineering report](https://youdahe123.github.io/pdf/project1_distributed_database.pdf).
-The consistent hash ring is implemented; the remaining layers below are planned.
+The consistent hash ring is implemented. Raft's storage, elections and log replication
+work in tests ([design](docs/raft.md)), but nothing uses them yet. The rest is planned.
 
 ### Consensus — Raft, one group per shard
 

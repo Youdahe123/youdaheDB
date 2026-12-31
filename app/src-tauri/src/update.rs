@@ -4,7 +4,8 @@
 //! The app has no HTTP client of its own (the engine is std-only, with no
 //! TLS by default), and the endpoint sends no CORS header the webview could
 //! use, so this runs the OS's own `curl` (macOS, Windows 10+, most Linux).
-//! Without it, or offline, the check just finds nothing.
+//! Without it, or offline, the check is an error: not the same answer as
+//! "nothing newer", so the window knows to ask again.
 
 use std::cmp::Ordering;
 use std::process::{Command, Stdio};
@@ -25,13 +26,13 @@ pub struct Available {
     pub version: String,
 }
 
-/// The released version if it's newer than `current`. `None` when it isn't,
-/// or when the check couldn't run (offline, no curl, a bad answer).
-pub fn check(current: &str) -> Option<Available> {
-    newer(&fetch()?, current)
+/// The released version if it's newer than `current`, `None` when it isn't.
+/// An error when the check couldn't run (offline, no curl, a bad answer).
+pub fn check(current: &str) -> Result<Option<Available>, String> {
+    Ok(newer(&fetch(RELEASE_URL)?, current))
 }
 
-fn fetch() -> Option<String> {
+fn fetch(url: &str) -> Result<String, String> {
     let mut cmd = Command::new("curl");
     #[cfg(windows)]
     {
@@ -51,16 +52,16 @@ fn fetch() -> Option<String> {
             "--max-filesize",
             "65536",
         ])
-        .arg(RELEASE_URL)
+        .arg(url)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()?;
+        .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
-        return None;
+        return Err(format!("no answer from the update check ({})", out.status));
     }
-    let r: Release = serde_json::from_slice(&out.stdout).ok()?;
-    Some(r.version)
+    let r: Release = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    Ok(r.version)
 }
 
 /// `released` if it's a valid version newer than `current`.
@@ -206,6 +207,13 @@ mod tests {
             assert!(!is_newer(bad, "0.1.5"), "{bad:?}");
         }
         assert!(!is_newer("0.1.6", "garbage"));
+    }
+
+    // an unanswered check must not look like "nothing newer"
+    #[test]
+    fn a_check_that_gets_no_answer_is_an_error() {
+        assert!(fetch("https://127.0.0.1:1/").is_err());
+        assert!(fetch("http://127.0.0.1:1/").is_err());
     }
 
     #[test]

@@ -2,6 +2,8 @@ import { beta } from "./api.mjs";
 import { admin } from "./admin.mjs";
 import { download } from "./download.mjs";
 import { status, record } from "./status.mjs";
+import { notify } from "./notify.mjs";
+import { welcome } from "./welcome.mjs";
 import { installs, refresh } from "./installs.mjs";
 
 // The public status result: cached per isolate, and in the Cache API so
@@ -200,6 +202,20 @@ export default {
         db: env.BETA_DB ? d1(env.BETA_DB) : { get: none, run: none, all: none },
         ip: request.headers.get("cf-connecting-ip") || "unknown",
         country: request.cf?.country,
+        onNew: (who) => {
+          if (!env.BETA_DB || !env.NOTIFY_EMAIL || !env.RESEND_API_KEY) return;
+          const mail = (to) => async (message) => {
+            const r = await fetch("https://api.resend.com/emails", {
+              method: "POST",
+              headers: { Authorization: "Bearer " + env.RESEND_API_KEY, "Content-Type": "application/json" },
+              body: JSON.stringify({ from: "youdaheDB <hello@youdahedb.dev>", to: [to], reply_to: env.NOTIFY_EMAIL, ...message }),
+            });
+            if (!r.ok) throw Error("HTTP " + r.status);
+          };
+          const db = d1(env.BETA_DB), ip = request.headers.get("cf-connecting-ip") || "unknown";
+          ctx.waitUntil(notify({ db, send: mail(env.NOTIFY_EMAIL) }, who));
+          ctx.waitUntil(welcome({ db, ip, send: mail(who.email) }, who));
+        },
       });
     }
     if (!path.startsWith("/api/beta/"))

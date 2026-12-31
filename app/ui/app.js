@@ -1394,43 +1394,54 @@
   $('s-feedback').onclick = function () { openLink('feedback'); };
   $('s-discord').onclick = function () { openLink('discord'); };
 
-  // Is a newer version on the download page? Asked at most once a day (the
-  // time of the last answer is kept; on launch and every 6 h it looks
-  // whether a day has passed), never when turned off in ⌘K. Offline, or
-  // with no answer, nothing shows. Dismissing hides that version.
-  var UPDATE_EVERY = 6 * 3600 * 1000, UPDATE_GAP = 24 * 3600 * 1000;
+  // Is a newer version on the download page? Asked on every launch and every
+  // 6 h after, never when turned off in ⌘K. With no answer nothing shows, and
+  // it asks again in 10 minutes. Dismissing hides that version. "Check for
+  // updates now" always says what it found.
+  var UPDATE_EVERY = 6 * 3600 * 1000, UPDATE_RETRY = 10 * 60 * 1000, updRetry = 0, updAsk = 0, updNow = false;
   var UKEY = 'youdahedb.update.dismissed', ULAST = 'youdahedb.update.last',
-    UFOUND = 'youdahedb.update.found', UOFF = 'youdahedb.update.off';
+    UOFF = 'youdahedb.update.off';
   function store(k, v) {
     try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
     catch (e) { /* no storage: this launch only */ }
     return null;
   }
   function updatesOn() { return store(UOFF) !== '1'; }
-  function showUpdate(version) {
-    if (!version || !updatesOn() || store(UKEY) === version) return;
-    $('upd-msg').textContent = 'youdaheDB v' + version + ' is out';
-    $('upd').dataset.version = version;
+  function banner(msg, version) {
+    $('upd-msg').textContent = msg;
+    $('upd').dataset.version = version || '';
+    $('upd-dl').hidden = !version;
     $('upd').hidden = false;
   }
-  function checkUpdate() {
-    if (!invoke || !updatesOn()) return;
-    var last = +store(ULAST) || 0;
-    if (Date.now() - last < UPDATE_GAP) { showUpdate(store(UFOUND)); return; }
+  function checkUpdate(now) {
+    if (!invoke || (!now && (!updatesOn() || updNow))) return; // "now" is still asking: its answer does for both
+    updNow = !!now;
+    clearTimeout(updRetry);
+    var ask = ++updAsk;
+    if (now) banner('Checking for updates…');
     invoke('update_check').then(function (u) {
       store(ULAST, String(Date.now()));
-      store(UFOUND, u && u.version ? u.version : null);
-      showUpdate(u && u.version);
-    }, function () { /* offline: say nothing, ask again next time */ });
+      if (ask !== updAsk) return; // a later check answers for this one
+      updNow = false;
+      var v = u && u.version;
+      if (v && (now || (updatesOn() && store(UKEY) !== v))) banner('youdaheDB v' + v + ' is out', v);
+      else if (now) banner('You’re on the latest version.');
+    }, function () {
+      if (ask !== updAsk) return;
+      updNow = false;
+      if (now) banner('Couldn’t check for updates. Are you online?');
+      updRetry = setTimeout(function () { checkUpdate(); }, UPDATE_RETRY);
+    });
   }
   function toggleUpdates() {
-    if (updatesOn()) { store(UOFF, '1'); $('upd').hidden = true; }
+    if (updatesOn()) { store(UOFF, '1'); clearTimeout(updRetry); $('upd').hidden = true; }
     else { store(UOFF, null); checkUpdate(); }
   }
   $('upd-dl').onclick = function () { openLink('download'); };
   $('upd-x').onclick = function () {
     $('upd').hidden = true;
-    try { localStorage.setItem(UKEY, $('upd').dataset.version || ''); } catch (e) { /* hidden for this launch */ }
+    updAsk++; updNow = false; // an answer still on its way doesn't bring it back
+    if ($('upd').dataset.version) store(UKEY, $('upd').dataset.version);
   };
 
   // The first launch after install opens the Tutorial once the intro and its
@@ -1471,7 +1482,8 @@
     items.push({ label: 'What’s new', k: 'help', go: news.show });
     items.push({ label: 'Join the Discord', k: 'help', go: function () { openLink('discord'); } });
     items.push({ label: 'Send feedback', k: 'help', go: function () { openLink('feedback'); } });
-    items.push({ label: 'Check for updates: ' + (updatesOn() ? 'on (turn off)' : 'off (turn on)'), k: 'setting', go: toggleUpdates });
+    items.push({ label: 'Check for updates now', k: 'help', go: function () { checkUpdate(true); } });
+    items.push({ label: 'Check for updates on its own: ' + (updatesOn() ? 'on (turn off)' : 'off (turn on)'), k: 'setting', go: toggleUpdates });
     return items.filter(function (it) { return !q || it.label.toLowerCase().indexOf(q) >= 0; }).slice(0, 40);
   }
   function drawSearch() {
@@ -1545,5 +1557,5 @@
   drawData(); drawColls(); drawIndexes(); drawDetail(); drawProjects();
   // Show the local welcome and intro (intro.js) on every launch, while the server starts.
   YIntro.init({ setView: setView, setLogTab: setLogTab, restart: restart, invoke: invoke, toured: firstLaunch, news: news.first });
-  if (invoke) { loadProjects(); poll(); checkUpdate(); setInterval(checkUpdate, UPDATE_EVERY); } else offline();
+  if (invoke) { loadProjects(); poll(); checkUpdate(); setInterval(function () { checkUpdate(); }, UPDATE_EVERY); } else offline();
 })();
