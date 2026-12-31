@@ -158,6 +158,14 @@ from the adaptive dataset. On the free plan that dataset can cover less than
 totals (no top paths). The map is web/admin-world.json, built once by
 beta/tools/world.mjs from world-atlas (Natural Earth 1:110m, public domain).
 
+### A note for every new download
+
+With the `NOTIFY_EMAIL` secret set (`npx wrangler secret put NOTIFY_EMAIL`), an
+address's first download sends that person's address, build and the current
+counts to it through Resend, with a cat (beta/notify.mjs). Repeat downloads
+don't. It stops at 50 a day, because the form takes any address. Delete the
+secret to turn it off. The person downloading is not sent anything.
+
 ### The homepage download counter
 
 `GET /api/installs` (beta/installs.mjs) answers `{website, pip, npm, total}`,
