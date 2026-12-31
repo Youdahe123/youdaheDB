@@ -614,9 +614,11 @@ fn shutdown_while_a_client_is_mid_frame_and_pipelining() {
 
     // a pipeliner: every PUT answered OK must be in the engine
     let addr = server.local_addr();
+    let (welcomed, ready) = std::sync::mpsc::channel();
     let piper = std::thread::spawn(move || {
         let mut c = Client::raw_at(addr).unwrap();
         assert!(matches!(c.call(&hello(1, 1)), Response::Welcome { .. }));
+        welcomed.send(()).unwrap();
         let mut acked = Vec::new();
         let mut buf = Vec::new();
         for i in 0..2_000u32 {
@@ -632,6 +634,8 @@ fn shutdown_while_a_client_is_mid_frame_and_pipelining() {
         }
         acked
     });
+    // shut down mid-pipeline, not mid-handshake, however slow the machine
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
     std::thread::sleep(Duration::from_millis(30));
     let t = Instant::now();
     server.shutdown();
