@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: qa-${{ github.ref }}
+  group: qa-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -32,6 +32,7 @@ jobs:
 
       # the engine is std-only: its normal dependency tree is itself alone
       - name: No dependencies
+        shell: bash   # adds pipefail: a failing cargo tree must not pass
         run: |
           deps=$(cargo tree -e normal --prefix none | sort -u)
           echo "$deps"
