@@ -26,6 +26,7 @@ macro_rules! eprintln {
 }
 use std::path::Path;
 
+use youdaheDB::backup;
 use youdaheDB::config::{Config, MAX_CONFIG_FILE};
 use youdaheDB::env::{std_env, EnvRef};
 use youdaheDB::server::{is_loopback_addr, Server};
@@ -38,7 +39,10 @@ const USAGE: &str =
 [--compaction-rate SIZE|unlimited] [--allow-plaintext-remote] [--users-file PATH] \
 [--log-level LEVEL]
        youdahedb-server --users-file PATH --add-user NAME [--read-only] [--iterations N]   (password on stdin)
-       youdahedb-server --users-file PATH --remove-user NAME";
+       youdahedb-server --users-file PATH --remove-user NAME
+       youdahedb-server --dir PATH --backup BACKUP     (with the server stopped)
+       youdahedb-server --dir PATH --restore BACKUP    (PATH must be missing or empty)
+       youdahedb-server --check-backup BACKUP";
 
 // flag -> config key; each takes a value
 const FLAGS: &[(&str, &str)] = &[
@@ -122,6 +126,43 @@ fn edit_users(env: &EnvRef, cfg: &Config, action: UserAction, iterations: Option
     println!("youdahedb-server: {done} in {path_str}");
 }
 
+enum BackupAction {
+    Write(String),
+    Check(String),
+    Restore(String),
+}
+
+// --backup / --check-backup / --restore (#48): do it and exit
+fn run_backup(env: &EnvRef, cfg: &Config, action: BackupAction) {
+    let dir = &cfg.storage.dir;
+    let (info, done) = match &action {
+        BackupAction::Write(to) => {
+            // opening makes a missing database, so a typo in --dir would
+            // end in a perfectly good backup of nothing
+            if !env.exists(&Path::new(dir).join("MANIFEST")) {
+                fail(&format!("no database in {dir}"));
+            }
+            let engine = Engine::open_with_config(env, cfg)
+                .unwrap_or_else(|e| fail_io(&format!("can't open {dir}: {e}")));
+            let info = engine.backup(to);
+            (info, format!("backed up {dir} to {to}"))
+        }
+        BackupAction::Check(at) => (backup::verify(env, at), format!("{at} is intact")),
+        BackupAction::Restore(from) => (
+            backup::restore(env, from, dir),
+            format!("restored {from} to {dir}"),
+        ),
+    };
+    let info = info.unwrap_or_else(|e| fail_io(&e.to_string()));
+    println!(
+        "youdahedb-server: {done} ({} tables, {} bytes)",
+        info.tables, info.bytes
+    );
+    if !matches!(action, BackupAction::Check(_)) {
+        println!("youdahedb-server: logins are not part of a backup; keep the users file too");
+    }
+}
+
 fn fail(message: &str) -> ! {
     eprintln!("youdahedb-server: {message}");
     std::process::exit(2);
@@ -185,6 +226,7 @@ fn main() {
     let mut print = false;
     let mut action = None;
     let mut iterations = None;
+    let mut backup_action = None;
     let mut read_only = false;
     let mut flags: Vec<(&str, &str, String)> = Vec::new();
     let mut it = args.iter();
@@ -213,6 +255,17 @@ fn main() {
                 };
                 if action.replace(a).is_some() {
                     usage_fail("one --add-user or --remove-user at a time");
+                }
+            }
+            "--backup" | "--check-backup" | "--restore" => {
+                let path = value(arg);
+                let a = match arg.as_str() {
+                    "--backup" => BackupAction::Write(path),
+                    "--check-backup" => BackupAction::Check(path),
+                    _ => BackupAction::Restore(path),
+                };
+                if backup_action.replace(a).is_some() {
+                    usage_fail("--backup, --check-backup and --restore: one at a time");
                 }
             }
             "--read-only" => read_only = true,
@@ -244,6 +297,14 @@ fn main() {
             .unwrap_or_else(|e| fail(&e.to_string()));
     }
     let mut server_cfg = cfg.server_config().unwrap_or_else(|e| fail(&e.to_string()));
+    if backup_action.is_some() && (print || action.is_some()) {
+        usage_fail("--backup, --check-backup and --restore go with --dir and --config only");
+    }
+    if matches!(backup_action, Some(BackupAction::Restore(_)))
+        && !flags.iter().any(|(flag, ..)| *flag == "--dir")
+    {
+        usage_fail("--restore needs --dir, the new directory to restore to");
+    }
     if print && action.is_some() {
         usage_fail("--print-config can't be combined with --add-user or --remove-user");
     }
@@ -262,6 +323,9 @@ fn main() {
     }
     if iterations.is_some() {
         usage_fail("--iterations only goes with --add-user");
+    }
+    if let Some(action) = backup_action {
+        return run_backup(&env, &cfg, action);
     }
     server_cfg.users = cfg
         .load_users(&env)

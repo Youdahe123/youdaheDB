@@ -238,6 +238,15 @@ youdahedb-server: db.toml:5: compaction.l0_stop = 4: must be greater than compac
 
 Exit status 2 means a configuration or usage error; 1 means the data directory couldn't be opened or the port bound. `--listen` takes an IP address or `localhost:PORT` and no longer looks up other host names. Every key, its default and its range are in [docs/config.md](docs/config.md).
 
+### Backups
+
+```sh
+youdahedb-server --dir ./data --backup /backups/monday     # with the server stopped
+youdahedb-server --dir ./restored --restore /backups/monday
+```
+
+A backup is checked record by record as it is made, and checked again before a restore writes anything. From Rust, `db.backup(path)` works while the database is in use. Logins live in the users file, not in the backup. See [docs/backup.md](docs/backup.md).
+
 ---
 
 ## Sharing the engine between threads
