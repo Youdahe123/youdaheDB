@@ -2,7 +2,7 @@
 // before its walkthrough. A new install never sees it (everything is new
 // there); ⌘K → What's new opens it again.
 //
-// For a release with news, change `version` and `items` here. A release
+// For a release with news, change `version`, `items` and `ask` here. A release
 // without any leaves them: whoever skipped a version still gets its news.
 (function () {
   'use strict';
@@ -13,7 +13,9 @@
       { h: 'The Windows app is here (beta)', p: 'The same database, screens and SDKs, on 64-bit Windows 10 and 11. Know someone on Windows? Send them to youdahedb.dev.' },
       { h: 'Safer after a crash', p: 'We fixed rare cases where a crash, a power cut or a failed disk write could lose saved data or stop a database from opening.' },
       { h: 'New collections show up in Data', p: 'Save your first document from code, then open Data: its collection is there, with no restart.' }
-    ]
+    ],
+    // one question about this release, answered in the app (ask.js)
+    ask: 'Did installing or updating give you any trouble?'
   };
   var SEEN = 'youdahedb.news.seen';
   // Any of these was saved by an earlier launch, so this isn't a new install.
@@ -32,7 +34,7 @@
   window.YNews = {
     news: NEWS,
     pending: pending,
-    // api: { store, feedback }
+    // api: { store, answer(question, then) }
     mount: function (api) {
       var $ = function (id) { return document.getElementById(id); };
       var box = $('news'), due = pending(api.store), after = null, back = null;
@@ -45,6 +47,7 @@
         li.append(b, p);
         $('news-list').append(li);
       });
+      $('news-ask').textContent = NEWS.ask;
       function show(then) {
         after = then || null;
         back = document.activeElement;
@@ -63,7 +66,13 @@
         if (f) f(); else if (back && back.focus) back.focus({ preventScroll: true });
       }
       $('news-ok').onclick = close;
-      $('news-fb').onclick = api.feedback;
+      // what was to follow waits until the answer's card closes too
+      $('news-fb').onclick = function () {
+        var f = after;
+        after = null;
+        close();
+        api.answer(NEWS.ask, f);
+      };
       document.addEventListener('keydown', function (e) {
         if (!box.hidden && e.key === 'Escape') { e.preventDefault(); close(); }
       });

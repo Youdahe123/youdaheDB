@@ -1,0 +1,134 @@
+/* The map at the top of docs.html, and the drawings it opens (docs-map.js). */
+.map-head{display:flex;align-items:flex-end;gap:24px 40px;flex-wrap:wrap;padding:40px 0 20px}
+.map-head h1{font-size:40px;margin:0 0 8px}
+.map-head p{margin:0;color:var(--t2);font-size:15px;max-width:62ch}
+.map-head > div:first-child{flex:1 1 420px}
+.tours{display:flex;flex-wrap:wrap;gap:8px}
+/* the map runs to the edges of the window; the words around it stay in a column */
+.map-wide{--side:max(26px,calc((100% - 1720px)/2 + 26px))}
+.map-head,.map-key{position:relative;z-index:2;margin:0 var(--side);pointer-events:none} .map-head > *{pointer-events:auto;transition:opacity .3s,visibility .3s}
+.map-wide.touring .map-head > *{opacity:0;visibility:hidden}
+.stage{position:relative;overflow:hidden;margin-top:-104px}
+.stage.is-open{margin:0 var(--side);border:1px solid var(--line)}
+.map-key{display:flex;flex-wrap:wrap;gap:6px 22px;padding:12px 0 0;font-size:12.5px;color:var(--t2)}
+.map-key i{display:inline-block;width:11px;height:11px;border:1px solid;margin-right:7px;vertical-align:-1px}
+.map-key .k-mem{border-color:var(--cat-1)} .map-key .k-disk{border-color:var(--cat-3)}
+.map-key .k-wip{border-color:var(--st-warn)} .map-key .k-plan{border-color:var(--t2);border-style:dashed}
+
+/* drawings */
+.draw{display:block;width:100%;height:auto}
+.draw .b{fill:var(--fill);stroke:var(--t3);stroke-width:1}
+.draw .b.mem{stroke:var(--cat-1);fill:color-mix(in srgb,var(--cat-1) 11%,transparent)}
+.draw .b.disk{stroke:var(--cat-3);fill:color-mix(in srgb,var(--cat-3) 12%,transparent)}
+.draw .b.hot{stroke:var(--t0);stroke-width:1.6;fill:var(--fill-2)}
+.draw .b.bad{stroke:var(--cat-2);stroke-dasharray:3 3;fill:color-mix(in srgb,var(--cat-2) 9%,transparent)}
+.draw .b.plan{stroke:var(--t2);stroke-dasharray:6 5;fill:none}
+.draw .f{fill:none;stroke:var(--line);stroke-width:1}
+.draw .ring{fill:none;stroke:var(--t3);stroke-width:1.5}
+.draw .a{fill:none;stroke:var(--t2);stroke-width:1.3}
+.draw .a.bad{stroke:var(--cat-2);stroke-dasharray:4 4} .draw .a.plan{stroke-dasharray:6 5}
+marker .head{fill:var(--t2)} marker .head.bad{fill:var(--cat-2)}
+.draw .t{font-family:var(--sans);font-size:13px;fill:var(--t1);white-space:pre}
+.draw .t.h{font-size:15px;font-weight:500;fill:var(--t0)}
+.draw .t.s{font-size:12.5px;fill:var(--t2)}
+.draw .t.m{font-family:var(--mono);font-size:12px;fill:var(--t1)}
+.draw .t.l{font-size:12.5px;fill:var(--t2)}
+/* the text in a drawing has to be read, so it's a step brighter than page meta */
+.stage{--t2:rgba(255,255,255,.66)} .light .stage{--t2:rgba(0,0,0,.66)}
+
+/* the map: a canvas for the models, real buttons for the parts */
+.map{position:relative;height:clamp(780px,calc(100vh + 80px),1180px);cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none;transition:opacity .3s}
+.map.turning{cursor:grabbing} .map.diving{opacity:0;transition:opacity .28s ease .24s}
+.map canvas{position:absolute;inset:0;width:100%;height:100%}
+.map .node{position:absolute;left:0;top:0;width:0;height:0;padding:0;cursor:pointer;outline:none;z-index:1;will-change:transform}
+.map .node::before{content:"";position:absolute;left:calc(var(--w,34px)*-1);top:calc(var(--w,34px)*-.9);width:calc(var(--w,34px)*2);height:calc(var(--w,34px)*.9 + var(--r,20px))}
+.map .node:focus-visible::before{outline:2px solid var(--t0);outline-offset:2px}
+.map .node b,.map .node span{position:absolute;left:0;top:var(--r,20px);transform:translateX(-50%);white-space:nowrap;transition:opacity .25s}
+.map .node b{font-size:14px;font-weight:500;line-height:19px;color:var(--t0);text-shadow:0 0 6px var(--bg),0 0 12px var(--bg),0 0 2px var(--bg)}
+.map .node span{margin-top:21px;font-size:12.5px;line-height:18px;color:var(--t1);background:var(--pop);border:1px solid var(--line);padding:2px 9px;opacity:0;pointer-events:none}
+.map .node.dim b{opacity:.3} .map .node.mute b{opacity:0}
+.map .node.hot,.map .node.now{z-index:3} .map .node.hot b,.map .node.now b{opacity:1} .map .node.hot span{opacity:1}
+.map .c-plan b{color:var(--t2)}
+.map .plane-t{position:absolute;left:0;top:7px;font-size:12.5px;color:var(--t2);white-space:nowrap;pointer-events:none;transition:opacity .3s}
+.map.touring .plane-t{opacity:.35}
+.map .plane-t{top:3px;font-size:13px}
+.map .mark{position:absolute;left:0;top:0;font-size:44px;font-weight:500;color:var(--t0);opacity:0;transition:opacity .35s;pointer-events:none;white-space:nowrap}
+.map.folded .mark{opacity:1;transition-delay:.25s}
+.map.folded .node,.map.folded .plane-t{visibility:hidden} .map .node b,.map .plane-t{animation:none}
+.map:not(.folded) .node,.map:not(.folded) .plane-t{visibility:visible;transition:visibility 0s 1.25s}
+.map .foot-row{position:absolute;right:26px;bottom:12px;display:flex;align-items:center;gap:16px;z-index:4}
+.map .state{margin:0;font-size:12.5px;color:var(--t2);font-variant-numeric:tabular-nums} .map.folded .state,.map.touring .foot-row{visibility:hidden}
+
+/* one part, opened */
+.open{position:absolute;inset:0 0 auto 0;opacity:0;transform:scale(.97);visibility:hidden;
+  transition:opacity .35s ease,transform .45s cubic-bezier(.2,.7,.2,1),visibility 0s .4s;padding:22px 30px 30px}
+.stage.is-open .open{position:relative;opacity:1;transform:none;visibility:visible;transition-delay:.18s,.18s,0s}
+.stage.is-open .map{position:absolute;left:0;right:0;top:0;opacity:0;pointer-events:none;visibility:hidden}
+.stage.is-open .plain{display:none}
+.crumb{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px;font-size:13px;color:var(--t2)}
+.crumb .sp{flex:1}
+.open h2{font-size:34px;margin:0 0 8px;outline:none}
+.open .one{font-size:16.5px;color:var(--t1);max-width:66ch;margin:0 0 22px}
+.open .top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,520px);gap:20px 40px;align-items:center;margin-bottom:20px}
+.open .top .one{margin:0}
+.around{display:block;width:100%;height:auto;overflow:visible}
+.around .e{fill:none;stroke:var(--t3);stroke-width:1.2} .around .e.plan{stroke-dasharray:4 5}
+.around g{color:var(--t0)} .around .c-mem{color:var(--glow-mem)} .around .c-disk{color:var(--glow-disk)} .around .c-wip{color:var(--st-warn)} .around .c-plan{color:var(--t3)}
+.around .sl{fill:color-mix(in srgb,currentColor 24%,var(--bg));stroke:currentColor;stroke-width:1.2;stroke-linejoin:round}
+.around .me .hi{fill:currentColor} .around .me .mi{fill:color-mix(in srgb,currentColor 62%,var(--bg));stroke:none} .around .me .lo{fill:color-mix(in srgb,currentColor 32%,var(--bg));stroke:none}
+.around text{font-family:var(--sans);font-size:13px;fill:var(--t1)} .around .hit{fill:transparent}
+.around .nb{cursor:pointer;outline:none} .around .nb:hover .sl,.around .nb:focus-visible .sl{fill:currentColor} .around .nb:hover text,.around .nb:focus-visible text{fill:var(--t0);text-decoration:underline;text-underline-offset:3px}
+.stage .p{fill:var(--p);filter:drop-shadow(0 0 5px var(--p));pointer-events:none} .stage .p.bad{fill:var(--cat-2);filter:drop-shadow(0 0 5px var(--cat-2))}
+.stage{--glow-mem:#4c9dff;--glow-disk:#26d696;--p:#9cc9ff} .light .stage{--glow-mem:var(--cat-1);--glow-disk:var(--cat-3);--p:var(--cat-1)}
+.open figure{margin:0 0 26px;border:1px solid var(--line);padding:20px 20px 14px;background:var(--fill)}
+/* the boxes in a drawing are slabs too, seen from above */
+.open .draw .b{fill:color-mix(in srgb,var(--t0) 6%,var(--bg));filter:drop-shadow(0 4px 0 color-mix(in srgb,var(--t0) 17%,var(--bg)))}
+.open .draw .b.mem{stroke:var(--glow-mem);fill:color-mix(in srgb,var(--cat-1) 22%,var(--bg));filter:drop-shadow(0 4px 0 color-mix(in srgb,var(--cat-1) 52%,var(--bg)))}
+.open .draw .b.disk{stroke:var(--glow-disk);fill:color-mix(in srgb,var(--cat-3) 22%,var(--bg));filter:drop-shadow(0 4px 0 color-mix(in srgb,var(--cat-3) 52%,var(--bg)))}
+.open .draw .b.hot{fill:color-mix(in srgb,var(--t0) 13%,var(--bg));filter:drop-shadow(0 4px 0 color-mix(in srgb,var(--t0) 55%,var(--bg)))}
+.open .draw .b.plan,.open .draw .b.bad{filter:none}
+.open .src{margin:0 0 26px} .open .src pre{margin:0;padding:16px 18px;border:1px solid var(--line);background:var(--fill);font-family:var(--mono);font-size:12.5px;line-height:1.65;color:var(--t1);overflow-x:auto}
+.open .draw .b.bad{fill:color-mix(in srgb,var(--cat-2) 14%,var(--bg))} .open .draw .b.plan{fill:none}
+.open .scroll{overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--thumb) transparent}
+.open figcaption{margin-top:14px;color:var(--t1);font-size:14px;max-width:84ch}
+.open .cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,.8fr);gap:34px}
+.open h3{font-size:15px;font-weight:500;margin:0 0 10px;color:var(--t0)}
+.open .cols p,.open .cols li{color:var(--t2);font-size:14px}
+.open ol{margin:0;padding-left:20px} .open li{margin-bottom:9px}
+.open dl{margin:0 0 20px;display:grid;grid-template-columns:auto 1fr;gap:7px 16px;font-size:13px}
+.open dt{color:var(--t2)} .open dd{margin:0;color:var(--t1)}
+.open .links a{display:inline-block;margin:0 14px 6px 0;color:var(--t1);border-bottom:1px solid var(--t4);font-family:var(--mono);font-size:12px}
+.open .links a:hover{border-color:var(--t0)}
+.open .on{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:28px;padding-top:18px;border-top:1px solid var(--line)}
+.pstat{font-size:12.5px;padding:2px 9px;border:1px solid var(--line);white-space:nowrap}
+.pstat.run,.pstat.tested,.pstat.example{color:var(--st-good);border-color:currentColor} .pstat.wip{color:var(--st-warn);border-color:currentColor}
+.light .pstat.wip{color:#8a5a00} .light .pstat.run,.pstat.tested,.pstat.example{color:#087a08}
+.pstat.built,.pstat.plan{color:var(--t1);border-style:dashed;border-color:var(--t3)}
+
+/* the tour's caption, at the foot of the window */
+.tour{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:45;width:min(760px,calc(100vw - 32px));
+  background:var(--pop);border:1px solid var(--t3);padding:14px 18px;display:grid;grid-template-columns:1fr auto;gap:10px 20px;align-items:center}
+.tour[hidden]{display:none}
+.light .tour{background:#fff}
+.tour .w{font-size:12.5px;color:var(--t2)} .tour p{margin:2px 0 0;font-size:15px;color:var(--t0);min-height:3.2em}
+.tour .c{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.tour .btn:disabled{opacity:.35;cursor:default}
+
+/* phones: the same parts as a list, since the map would be too small to read */
+.plain{display:none;padding:6px 18px 18px}
+.plain h3{font-size:14px;color:var(--t2);margin:20px 0 6px}
+.plain button{display:block;width:100%;text-align:left;padding:13px 14px;border:1px solid var(--line);border-bottom:0;cursor:pointer}
+.plain button:last-child,.plain button:has(+ h3){border-bottom:1px solid var(--line)}
+.plain button b{display:block;font-weight:500;color:var(--t0);font-size:15px} .plain button span{color:var(--t2);font-size:13px}
+.plain button.now{outline:2px solid var(--t0);outline-offset:-2px}
+.stage button:focus-visible,.tour button:focus-visible,.tours button:focus-visible{outline:2px solid var(--cat-1);outline-offset:2px}
+@media (max-width:1100px){.open .cols{grid-template-columns:1fr 1fr}}
+@media (max-width:900px){
+  .map{height:380px} .map .node{pointer-events:none} .map .node:not(.now) b{opacity:0} .map .plane-t{display:none} .map .mark{font-size:26px} .map .foot-row{right:14px;left:14px;justify-content:space-between;bottom:0}
+  .plain{display:block} .stage{margin-top:0} .stage.is-open{margin:0 14px} .open .top{grid-template-columns:1fr}
+  .map-head,.map-key{margin:0 14px} .map-head{padding-top:26px} .map-head h1{font-size:30px}
+  .open{padding:16px 14px 22px} .open .cols{grid-template-columns:1fr;gap:24px} .open h2{font-size:26px}
+  .open figure{padding:12px} .open .scroll .draw{min-width:760px}
+  .tour{grid-template-columns:1fr} .tour .c{justify-content:flex-start}
+}
+@media (prefers-reduced-motion:reduce){.map,.open,.stage.is-open .open{transition:none}}

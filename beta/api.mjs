@@ -59,7 +59,7 @@ const invalid = () =>
   );
 const login = () => error(401, "Please sign in again.");
 const kinds = ["bug", "idea", "praise", "other"];
-const validEmail = (email) =>
+export const validEmail = (email) =>
   email.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
 
 // Append to the event history. History is a side effect: a failed write is

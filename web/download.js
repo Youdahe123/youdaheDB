@@ -1,4 +1,4 @@
-// The public download page. Every button is a plain link to
+// The public download page. Every button submits the email form to its own
 // /api/download/:platform, so it works before (and without) this script.
 const $ = (id) => document.getElementById(id);
 // Old invite emails link here with ?code=…; nothing needs it now, so drop it
@@ -38,11 +38,11 @@ function lead(platform) {
   // The detected platform takes the big button; the one it replaces moves down.
   const alt = $("dl-alts").querySelector('[data-platform="' + platform + '"]');
   alt.dataset.platform = was;
-  alt.href = "/api/download/" + was;
+  alt.setAttribute("formaction", "/api/download/" + was);
   alt.firstChild.textContent = SHORT[was];
   alt.querySelector("[data-size]").dataset.size = was;
   main.dataset.platform = platform;
-  main.href = "/api/download/" + platform;
+  main.setAttribute("formaction", "/api/download/" + platform);
   $("dl-main-label").textContent = LABEL[platform];
   notes(platform);
 }
@@ -65,14 +65,14 @@ function paintSizes() {
   });
 }
 paintSizes();
-// Version and sizes come from the server; without them the links still work.
+// Version and sizes come from the server; without them the buttons still work.
 fetch("/api/beta/release")
   .then((r) => (r.ok ? r.json() : null))
   .then((r) => {
     if (!r || !/^[0-9A-Za-z.-]{1,40}$/.test(r.version)) return;
     sizes = r.sizes || { "mac-arm": r.size };
     $("dl-version").textContent = "v" + r.version + " · Mac · " + (sizes.windows ? "Windows · " : "") + "Linux";
-    $("dl-all").href = REPO + "/releases/tag/v" + r.version;
+    $("dl-all").href = REPO + "/releases/download/v" + r.version + "/SHA256SUMS";
     // Its button is hidden until a release with an .msi is current.
     if (sizes.windows) {
       $("dl-alts").querySelector('[data-platform="windows"]').hidden = false;
@@ -82,14 +82,21 @@ fetch("/api/beta/release")
   })
   .catch(() => {});
 
-// The download is the link itself. On a Mac, show how to get past
-// Gatekeeper while it runs.
-document.querySelectorAll("a[data-platform]").forEach((a) =>
-  a.addEventListener("click", () => {
-    if (a.dataset.platform.startsWith("mac")) setTimeout(openSteps, 400);
-    else notes(a.dataset.platform);
-  }),
-);
+// The form's own submit starts the download; the page stays. The email is
+// remembered in this browser for the next version. On a Mac, show how to get
+// past Gatekeeper while it runs.
+const EMAIL = "ydb-email";
+try {
+  $("email").value ||= localStorage.getItem(EMAIL) || "";
+} catch {}
+$("dl-form").addEventListener("submit", (e) => {
+  try {
+    localStorage.setItem(EMAIL, $("email").value.trim());
+  } catch {}
+  const platform = (e.submitter || main).dataset.platform;
+  if (platform.startsWith("mac")) setTimeout(openSteps, 400);
+  else notes(platform);
+});
 $("open-steps").onclick = openSteps;
 // Install lines and their copy text come from sdk.js; read at click time.
 document.querySelectorAll("[data-install-copy]").forEach((b) => {

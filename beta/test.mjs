@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -11,6 +11,10 @@ import { canonicalCode, hashCode } from "./codes.mjs";
 import { download } from "./download.mjs";
 import { status, record, buckets, incidents, runChecks } from "./status.mjs";
 import worker from "./worker.mjs";
+
+// Some tests seed events hours or minutes apart and expect one UTC day, so the
+// clock stands at noon: they failed when run near midnight.
+mock.timers.enable({ apis: ["Date"], now: new Date().setUTCHours(12, 0, 0, 0) });
 
 // `trip`: wait a macrotask before each query, like a D1 round trip, so
 // parallel requests interleave between statements.
@@ -825,8 +829,12 @@ test("releases: the GitHub list is cached", async () => {
 async function dlRig() {
   const r = await releaseRig();
   let ip = "203.0.113.9";
-  const get = (platform, { country = "DE", method = "GET" } = {}) =>
-    download(new Request("https://test.invalid/api/download/" + platform, { method }), {
+  const get = (platform, { country = "DE", method = "POST", email = "a@example.com", origin } = {}) =>
+    download(new Request("https://test.invalid/api/download/" + platform, {
+      method,
+      ...(method === "POST" ? { body: new URLSearchParams({ email }) } : {}),
+      headers: origin ? { origin } : {},
+    }), {
       db: r.services.db,
       ip,
       country,
@@ -861,9 +869,12 @@ test("download: unknown platforms and other methods are refused", async () => {
   const { get, sql } = await dlRig();
   for (const p of ["win", "", "mac-arm/x", "MAC-ARM", "__proto__", "toString"])
     assert.equal((await get(p)).status, 404, p);
-  assert.equal((await get("mac-arm", { method: "POST" })).status, 405);
-  const head = await get("mac-arm", { method: "HEAD" });
-  assert.equal(head.status, 302);
+  assert.equal((await get("mac-arm", { method: "PUT" })).status, 405);
+  for (const method of ["GET", "HEAD"]) {
+    const r = await get("mac-arm", { method });
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get("location"), "/download.html");
+  }
   assert.equal(downloads(sql).length, 0);
 });
 
@@ -883,6 +894,22 @@ test("download: Windows gets the .msi, and a 404 for a release without one", asy
   assert.deepEqual(downloads(sql).map((e) => e.detail), ["windows 0.1.3 DE"]);
 });
 
+test("download: it takes an email, kept once per address and apart from the event", async () => {
+  const { get, sql } = await dlRig();
+  for (const email of ["", "nope", "a@b", "a b@example.com", "x".repeat(250) + "@example.com"])
+    assert.equal((await get("mac-arm", { email })).status, 400, email.slice(0, 20));
+  assert.equal((await get("mac-arm", { email: "x".repeat(5000) })).status, 413);
+  assert.equal((await get("mac-arm", { origin: "https://evil.invalid" })).status, 403);
+  assert.equal(downloads(sql).length, 0);
+  assert.equal((await get("mac-arm", { email: " Ada@Example.com ", origin: "https://test.invalid" })).status, 302);
+  assert.equal((await get("linux", { email: "ada@example.com" })).status, 302);
+  const rows = sql.prepare("SELECT email,downloads,platform,version FROM download_emails").all();
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ email: "ada@example.com", downloads: 2, platform: "linux", version: "0.1.4" }]);
+  assert.ok(!JSON.stringify(downloads(sql)).includes("ada"));
+  // Before migration 0007 has run, the download still works.
+  sql.exec("DROP TABLE download_emails");
+  assert.equal((await get("linux")).status, 302);
+});
 test("download: the event is anonymous: platform, version, country only", async () => {
   const { get, sql } = await dlRig();
   await get("mac-arm", { country: "US" });
@@ -916,7 +943,7 @@ test("download: a broken store still redirects", async () => {
   const boom = async () => {
     throw Error("d1 down");
   };
-  const r = await download(new Request("https://test.invalid/api/download/linux"), {
+  const r = await download(new Request("https://test.invalid/api/download/linux", { method: "POST", body: new URLSearchParams({ email: "a@example.com" }) }), {
     db: { get: boom, run: boom, all: boom },
     ip: "x",
   });
@@ -1060,6 +1087,15 @@ test("status: routed first by the Worker and wrangler, with the 5-minute cron", 
     assert.match(conf, /"crons":\s*\["\*\/5 \* \* \* \*"\]/, f);
   }
   assert.equal(typeof worker.scheduled, "function");
+});
+test("status: the prune and the incidents query use an index, not the whole table", () => {
+  const { sql } = statusFixture();
+  const plan = (q) => sql.prepare("EXPLAIN QUERY PLAN " + q).all(0).map((r) => r.detail).join("; ");
+  assert.match(plan("DELETE FROM status_checks WHERE at < ?"), /SEARCH status_checks USING .*INDEX status_checks_at /);
+  assert.match(
+    plan("SELECT id, at, status FROM status_checks WHERE status != 'up' AND at >= ? ORDER BY id, at"),
+    /SEARCH status_checks USING .*INDEX status_checks_bad /,
+  );
 });
 test("status: the cron writes one row per check, rolls up the day, prunes 90 days", async () => {
   const { sql, services, up } = statusFixture();

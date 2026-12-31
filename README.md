@@ -50,37 +50,27 @@ The Rust engine uses only the standard library. The desktop app uses Tauri. Dist
 
 ## System architecture
 
-Five layers, each owning one concern in the data lifecycle. The storage layer is built and tested; the four above it are designed and being built in order. See [Status](#status).
+One server on one machine runs today: a storage engine, documents, indexes, SQL and graphs on top of it, and a server that the desktop app, the SDKs, the CLI and AI agents connect to. Spreading data over several machines is being built and isn't connected yet.
 
 ```
-┌──────────────────────────────────────────────────────────────────────┐
-│  CLIENT LAYER                                                        │
-│  SQL-compatible wire protocol  ·  key-value API                      │
-└───────────────────────────────┬──────────────────────────────────────┘
-                                ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│  QUERY ROUTING LAYER                                                  │
-│  Parser & planner  ·  latency-aware router  ·  txn coordinator (2PC)  │
-└───────────────────────────────┬──────────────────────────────────────┘
-                                ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│  CONSENSUS LAYER — one Raft group per shard                          │
-│  Leader election  ·  log replication  ·  quorum commit  ·  snapshots  │
-└───────────────────────────────┬──────────────────────────────────────┘
-                                ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│  STORAGE ENGINE — LSM-tree                                     ◄ HERE │
-│  Write-ahead log  ·  MemTable  ·  SSTable levels  ·  compaction       │
-└───────────────────────────────┬──────────────────────────────────────┘
-                                ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│  SHARDING & MULTI-REGION REPLICATION                                 │
-│  Consistent hashing (256 vnodes)  ·  auto-rebalancing  ·  CRDTs       │
-└──────────────────────────────────────────────────────────────────────┘
-   Consistency: Strong | Eventual | Causal
+  Desktop app  ·  SDKs and CLI  ·  AI agents (MCP)
+                        │  binary protocol over TCP
+  Server: one thread per connection, SCRAM login, limits
+                        │
+  Documents  ·  Indexes  ·  SQL  ·  Graph and traversals
+                        │  all-or-nothing batches
+  Engine: group commit, many readers or one writer
+        │ 1. log, fsync           │ 2. memory, then OK
+  Write-ahead log             Memtable ── flush ──▶ Levels L0 to L3
+                                                    listed in MANIFEST
+
+  Not connected yet:  Raft (being built)  ·  hash ring (built)
+  Planned:            transactions  ·  Postgres protocol
 ```
 
-**Where the code is today:** the storage engine, from the bottom up. The write-ahead log and MemTable are built and tested; SSTables, compaction and everything above them are designed in the [engineering report](https://youdahe123.github.io/pdf/project1_distributed_database.pdf) and tracked as [open issues](https://github.com/Youdahe123/youdaheDB/issues).
+- **[The map](https://youdahedb.dev/docs.html):** click any part to see how it works, or follow a write from your code to the disk.
+- **[docs/architecture.md](docs/architecture.md):** the same design in writing, with diagrams and file formats.
+- **[Engineering report](https://youdahe123.github.io/pdf/project1_distributed_database.pdf):** the target for many machines, tracked as [open issues](https://github.com/Youdahe123/youdaheDB/issues).
 
 ---
 

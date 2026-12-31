@@ -11,7 +11,8 @@
       "/api/beta/*",
       "/api/admin/*",
       "/api/download/*",
-      "/api/status"
+      "/api/status",
+      "/api/installs"
     ]
   },
   // Uptime history for /api/status (beta/status.mjs, migration 0005).
