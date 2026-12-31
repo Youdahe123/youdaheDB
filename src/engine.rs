@@ -1068,6 +1068,13 @@ impl Engine {
         (result, rec.finish())
     }
 
+    /// Runs `body` while readers have to wait, as a commit makes them.
+    #[cfg(test)]
+    pub(crate) fn with_readers_blocked(&self, body: impl FnOnce()) {
+        let _held = self.write_lock().unwrap();
+        body();
+    }
+
     /// Freezes the memtable as a flush would, and leaves it there.
     #[cfg(test)]
     pub(crate) fn freeze_for_test(&self) {

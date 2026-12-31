@@ -653,6 +653,17 @@ Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One c
 - **`everysec` is not a durability match.** It acknowledges before the fsync, so up to a second of acknowledged writes can be lost. It's in the table to show what fsync costs.
 - **Zipfian follows YCSB:** ranks drawn over YCSB's 10^10 item space, then hashed into the keyspace (`ScrambledZipfianGenerator`). Keys, operation choice and values come from separate seeded streams, so changing the value size or read ratio doesn't change which keys are touched.
 
+**Traces** ([#104](https://github.com/Youdahe123/youdaheDB/issues/104)). `db.get_traced(key)` returns the value and what the read did: the lock wait, each memtable and table it checked or skipped, and the time each took ([docs/trace.md](docs/trace.md)). A plain `get` pays nothing for it. Against the commit before, p50 differed by 2% or less, which is within the noise between identical builds. The same keys read both ways, 40,000 times each, 5,000 keys, 100% reads:
+
+| Reads from | `get` p50 / p99 | `get_traced` p50 / p99 |
+|---|---|---|
+| Memory (100-byte values) | 0.08 / 0.25 µs | 0.25 / 0.38 µs |
+| Mostly a table file (1 KB values) | 19.7 / 45.1 µs | 19.8 / 45.1 µs |
+
+```bash
+cargo run --release --bin bench -- --ops 40000 --keys 5000 --value-size 1024 --read-pct 100 --trace on
+```
+
 **Amplification** (from `Engine::stats()`):
 
 | Workload | Write amplification | Space amplification |
@@ -689,6 +700,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | REPL — put / get / delete / scan / flush / compact, graph node / edge / out / in | ✅ built | |
 | Consistent hash ring — 256 virtual nodes (not yet wired in) | ✅ built | |
 | Benchmark harness — seeded workloads, latency percentiles, amplification, Redis comparison | ✅ built | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
+| Traces: what a `get` did and how long each step took, from the Rust library ([format](docs/trace.md)); writes and scans are next | 🚧 in progress | [#104](https://github.com/Youdahe123/youdaheDB/issues/104) |
 | MANIFEST — durable live-table set, atomic flush and compaction commits | ✅ built | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) |
 | WAL rotation — numbered segments, deleted after a flush commits | ✅ built | [#9](https://github.com/Youdahe123/youdaheDB/issues/9) |
 | Bloom filters — one per SSTable, stable hash, checked before the index | ✅ built | [#5](https://github.com/Youdahe123/youdaheDB/issues/5) |

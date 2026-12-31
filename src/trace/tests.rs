@@ -345,6 +345,32 @@ fn a_failed_read_still_returns_its_trace() {
 }
 
 #[test]
+fn a_wait_for_the_lock_is_reported_as_one() {
+    let (db, env) = open();
+    db.put("a", "1").unwrap();
+    db.wait_for_background();
+    let reader = db.clone();
+    let mut waiting = None;
+    db.with_readers_blocked(|| {
+        let before = env.asked.load(SeqCst);
+        waiting = Some(std::thread::spawn(move || reader.get_traced("a").1));
+        // the trace's start, then the start of its wait
+        for _ in 0..5000 {
+            if env.asked.load(SeqCst) >= before + 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        env.ticks.fetch_add(5000, SeqCst);
+    });
+    let t = waiting.unwrap().join().unwrap();
+    check_times(&t);
+    assert_eq!(t.totals.lock_wait, TICK * 5001, "{t}");
+    assert_eq!(t.events[0].step, Step::ReadLock);
+    assert_eq!(t.events[1].took, TICK, "{t}");
+}
+
+#[test]
 fn a_refused_key_gives_an_empty_trace() {
     let (db, _env) = open();
     let (result, t) = db.get_traced("\0docs");
