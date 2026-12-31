@@ -81,7 +81,8 @@ test("notify: the Worker sends only when both secrets are set, and only to that 
   await run({ NOTIFY_EMAIL: "owner@example.com" });
   assert.equal(calls.length, 0);
   await run({ RESEND_API_KEY: "k", NOTIFY_EMAIL: "owner@example.com" });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], "https://api.resend.com/emails");
-  assert.deepEqual(calls[0][1].to, ["owner@example.com"]);
+  assert.equal(calls.length, 2); // the other one is the welcome email
+  const [note] = calls.filter((c) => c[1].to[0] === "owner@example.com");
+  assert.equal(note[0], "https://api.resend.com/emails");
+  assert.deepEqual(note[1].to, ["owner@example.com"]);
 });
