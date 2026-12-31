@@ -4,8 +4,11 @@
 .map-head p{margin:0;color:var(--t2);font-size:15px;max-width:62ch}
 .map-head > div:first-child{flex:1 1 420px}
 .tours{display:flex;flex-wrap:wrap;gap:8px}
-.map-wide{max-width:1720px;margin:0 auto;padding:0 26px}
-.stage{position:relative;overflow:hidden;border:1px solid var(--line);background:var(--bg)}
+.map-wide{max-width:1720px;margin:0 auto}
+.map-head,.map-key{position:relative;z-index:2;margin:0 26px;pointer-events:none} .map-head > *{pointer-events:auto;transition:opacity .3s,visibility .3s}
+.map-wide.touring .map-head > *{opacity:0;visibility:hidden}
+.stage{position:relative;overflow:hidden;margin-top:-104px}
+.stage.is-open{margin:0 26px;border:1px solid var(--line)}
 .map-key{display:flex;flex-wrap:wrap;gap:6px 22px;padding:12px 0 0;font-size:12.5px;color:var(--t2)}
 .map-key i{display:inline-block;width:11px;height:11px;border:1px solid;margin-right:7px;vertical-align:-1px}
 .map-key .k-mem{border-color:var(--cat-1)} .map-key .k-disk{border-color:var(--cat-3)}
@@ -32,39 +35,53 @@ marker .head{fill:var(--t2)} marker .head.bad{fill:var(--cat-2)}
 /* the text in a drawing has to be read, so it's a step brighter than page meta */
 .stage{--t2:rgba(255,255,255,.66)} .light .stage{--t2:rgba(0,0,0,.66)}
 
-/* the map */
-.map{transform-origin:0 0;transition:transform .55s cubic-bezier(.6,0,.2,1),opacity .4s ease .12s}
-.map .layer{fill:none;stroke:var(--line)}
-.map .layer-t{font-family:var(--sans);font-size:15px;font-weight:500;fill:var(--t2)}
-.map .part{cursor:pointer;outline:none}
-.map .part .hit{fill:var(--bg);stroke:var(--t3);stroke-width:1;transition:stroke .15s,fill .15s}
-.map .part.mem .hit{stroke:var(--cat-1)} .map .part.disk .hit{stroke:var(--cat-3)}
-.map .part.st-wip .hit{stroke:var(--st-warn)} .map .part.st-built .hit,.map .part.st-plan .hit{stroke:var(--t2);stroke-dasharray:7 5}
-.map .part:hover .hit,.map .part:focus-visible .hit{stroke:var(--t0);stroke-dasharray:none;stroke-width:2;fill:var(--fill-2)}
-.map .part .n{font-family:var(--sans);font-size:19px;font-weight:500;fill:var(--t0)}
-.map .part .g{font-family:var(--sans);font-size:13.5px;fill:var(--t2)}
-.map .part .go{font-family:var(--sans);font-size:13px;fill:var(--t0);opacity:0;transition:opacity .15s}
-.map .part:hover .go,.map .part:focus-visible .go{opacity:1}
-.map .art{pointer-events:none}
-.map .st{font-family:var(--sans);font-size:12.5px;fill:var(--t2)}
-.map .link{font-family:var(--sans);font-size:13px;fill:var(--t2)}
-.map.touring .part{opacity:.28;transition:opacity .3s} .map.touring .part.seen{opacity:.7}
-.map.touring .part.now{opacity:1} .map .part.now .hit{stroke:var(--t0);stroke-dasharray:none;stroke-width:2.5;fill:var(--fill-2)}
-.map .token{fill:var(--t0);stroke:var(--bg);stroke-width:3}
+/* the map: a canvas for the light, real buttons for the parts */
+.map{position:relative;height:clamp(780px,112vh,1060px);cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none;transition:opacity .3s}
+.map.turning{cursor:grabbing} .map.diving{opacity:0;transition:opacity .28s ease .24s}
+.map canvas{position:absolute;inset:0;width:100%;height:100%}
+.map .node{position:absolute;left:0;top:0;width:0;height:0;padding:0;cursor:pointer;outline:none;z-index:1}
+.map .node::before{content:"";position:absolute;left:calc(var(--r,20px)*-1.3);top:calc(var(--r,20px)*-1.3);width:calc(var(--r,20px)*2.6);height:calc(var(--r,20px)*2.6);border-radius:50%}
+.map .node:focus-visible::before{outline:2px solid var(--t0);outline-offset:2px}
+.map .node b,.map .node span{position:absolute;left:0;top:var(--r,20px);transform:translateX(-50%);white-space:nowrap;transition:opacity .25s}
+.map .node b{font-size:14px;font-weight:500;line-height:19px;color:var(--t0);text-shadow:0 0 6px var(--bg),0 0 12px var(--bg),0 0 2px var(--bg)}
+.map .node span{margin-top:21px;font-size:12.5px;line-height:18px;color:var(--t1);background:var(--pop);border:1px solid var(--line);padding:2px 9px;opacity:0;pointer-events:none}
+.map .node.dim b{opacity:.3} .map .node.mute b{opacity:0}
+.map .node.hot,.map .node.now{z-index:3} .map .node.hot b,.map .node.now b{opacity:1} .map .node.hot span{opacity:1}
+.map .c-plan b{color:var(--t2)}
+.map .plane-t{position:absolute;left:0;top:7px;font-size:12.5px;color:var(--t2);white-space:nowrap;pointer-events:none;transition:opacity .3s}
+.map.touring .plane-t{opacity:.35}
+.map .hint{position:absolute;right:30px;bottom:14px;margin:0;font-size:12.5px;color:var(--t2);pointer-events:none}
 
 /* one part, opened */
 .open{position:absolute;inset:0 0 auto 0;opacity:0;transform:scale(.97);visibility:hidden;
   transition:opacity .35s ease,transform .45s cubic-bezier(.2,.7,.2,1),visibility 0s .4s;padding:22px 30px 30px}
 .stage.is-open .open{position:relative;opacity:1;transform:none;visibility:visible;transition-delay:.18s,.18s,0s}
-.stage.is-open .map{position:absolute;inset:0;opacity:0;pointer-events:none;visibility:hidden;
-  transition:transform .55s cubic-bezier(.6,0,.2,1),opacity .4s ease .12s,visibility 0s .55s}
+.stage.is-open .map{position:absolute;left:0;right:0;top:0;opacity:0;pointer-events:none;visibility:hidden}
 .stage.is-open .plain{display:none}
 .crumb{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px;font-size:13px;color:var(--t2)}
 .crumb .sp{flex:1}
 .open h2{font-size:34px;margin:0 0 8px;outline:none}
 .open .one{font-size:16.5px;color:var(--t1);max-width:66ch;margin:0 0 22px}
-.open figure{margin:0 0 26px;border:1px solid var(--line);padding:20px 20px 14px;background:var(--fill)}
-.open .scroll{overflow-x:auto}
+.open .top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,520px);gap:20px 40px;align-items:center;margin-bottom:20px}
+.open .top .one{margin:0}
+.around{display:block;width:100%;height:auto;overflow:visible}
+.around .e{fill:none;stroke:var(--t3);stroke-width:1.2} .around .e.plan{stroke-dasharray:4 5}
+.around g{color:var(--t0)} .around .c-mem{color:var(--glow-mem)} .around .c-disk{color:var(--glow-disk)} .around .c-wip{color:var(--st-warn)} .around .c-plan{color:var(--t3)}
+.around g circle{fill:var(--bg);stroke:currentColor;stroke-width:1.5} .around .me .core{fill:currentColor;filter:drop-shadow(0 0 8px currentColor)}
+.around .me .halo{fill:none;stroke-width:1;stroke-dasharray:34 16;opacity:.6;transform-box:fill-box;transform-origin:center;animation:turn 14s linear infinite}
+.around text{font-family:var(--sans);font-size:13px;fill:var(--t1)} .around .hit{fill:transparent}
+.around .nb{cursor:pointer;outline:none} .around .nb:hover circle,.around .nb:focus-visible circle{fill:currentColor;filter:drop-shadow(0 0 7px currentColor)} .around .nb:hover text,.around .nb:focus-visible text{fill:var(--t0);text-decoration:underline;text-underline-offset:3px}
+@keyframes turn{to{transform:rotate(360deg)}}
+.stage .p{fill:var(--p);filter:drop-shadow(0 0 5px var(--p));pointer-events:none} .stage .p.bad{fill:var(--cat-2);filter:drop-shadow(0 0 5px var(--cat-2))}
+.stage{--glow-mem:#4c9dff;--glow-disk:#26d696;--p:#9cc9ff} .light .stage{--glow-mem:var(--cat-1);--glow-disk:var(--cat-3);--p:var(--cat-1)}
+.open figure{margin:0 0 26px;border:1px solid var(--line);padding:20px 20px 14px;
+  background:radial-gradient(circle at 1px 1px,var(--grid) 1px,transparent 1.4px) 0 0/22px 22px,radial-gradient(90% 120% at 50% 0,color-mix(in srgb,var(--cat-1) 9%,transparent),transparent 70%)}
+.open .draw .b{fill:color-mix(in srgb,var(--t0) 5%,var(--bg))}
+.open .draw .b.mem{stroke:var(--glow-mem);fill:color-mix(in srgb,var(--cat-1) 20%,var(--bg));filter:drop-shadow(0 0 7px color-mix(in srgb,var(--glow-mem) 38%,transparent))}
+.open .draw .b.disk{stroke:var(--glow-disk);fill:color-mix(in srgb,var(--cat-3) 20%,var(--bg));filter:drop-shadow(0 0 7px color-mix(in srgb,var(--glow-disk) 32%,transparent))}
+.open .draw .b.hot{filter:drop-shadow(0 0 9px color-mix(in srgb,var(--t0) 32%,transparent))}
+.open .draw .b.bad{fill:color-mix(in srgb,var(--cat-2) 14%,var(--bg))} .open .draw .b.plan{fill:none}
+.open .scroll{overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--thumb) transparent}
 .open figcaption{margin-top:14px;color:var(--t1);font-size:14px;max-width:84ch}
 .open .cols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,.8fr);gap:34px}
 .open h3{font-size:15px;font-weight:500;margin:0 0 10px;color:var(--t0)}
@@ -99,10 +116,11 @@ marker .head{fill:var(--t2)} marker .head.bad{fill:var(--cat-2)}
 .stage button:focus-visible,.tour button:focus-visible,.tours button:focus-visible{outline:2px solid var(--cat-1);outline-offset:2px}
 @media (max-width:1100px){.open .cols{grid-template-columns:1fr 1fr}}
 @media (max-width:900px){
-  .map{display:none} .plain{display:block}
-  .map-wide{padding:0 14px} .map-head{padding-top:26px} .map-head h1{font-size:30px}
+  .map{height:380px} .map .node{pointer-events:none} .map .node:not(.now) b{opacity:0} .map .plane-t{display:none} .map .hint{right:auto;left:18px;bottom:0}
+  .plain{display:block} .stage{margin-top:0} .stage.is-open{margin:0 14px} .open .top{grid-template-columns:1fr}
+  .map-head,.map-key{margin:0 14px} .map-head{padding-top:26px} .map-head h1{font-size:30px}
   .open{padding:16px 14px 22px} .open .cols{grid-template-columns:1fr;gap:24px} .open h2{font-size:26px}
   .open figure{padding:12px} .open .scroll .draw{min-width:760px}
   .tour{grid-template-columns:1fr} .tour .c{justify-content:flex-start}
 }
-@media (prefers-reduced-motion:reduce){.map,.open,.stage.is-open .map,.stage.is-open .open{transition:none}}
+@media (prefers-reduced-motion:reduce){.map,.open,.stage.is-open .open{transition:none} .around .halo{animation:none}}

@@ -23,7 +23,7 @@
 })();
 </script>
 <link rel="stylesheet" href="app.css?v=status2">
-<link rel="stylesheet" href="docs-map.css?v=1">
+<link rel="stylesheet" href="docs-map.css?v=2">
 <style>
 .page{display:grid;grid-template-columns:216px minmax(0,1fr);gap:48px;padding:38px 0 90px}
 .toc{position:sticky;top:82px;align-self:start;max-height:calc(100vh - 110px);overflow-y:auto}
@@ -108,7 +108,7 @@ h1.big{font-size:36px;margin-bottom:12px}
 <div class="map-wide">
   <div class="map-head">
     <div><h1>How youdaheDB works</h1>
-      <p>This is the whole database. Click any part to go inside it, or follow one write from your code to the disk.</p></div>
+      <p>This is the whole database. Click any node to go inside it, turn it around, or follow one write from your code to the disk.</p></div>
     <div class="tours" id="tours" role="group" aria-label="Tours of the map"></div>
   </div>
   <div class="stage" id="stage"></div>
@@ -456,7 +456,7 @@ secs.forEach(s => s && io.observe(s));
 </script>
 <div class="cvtip" id="cvtip"></div>
 <script src="docs-parts.js?v=1"></script>
-<script src="docs-map.js?v=1"></script>
+<script src="docs-map.js?v=2"></script>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=status2"></script>
 </body>
