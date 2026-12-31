@@ -341,3 +341,12 @@ by a JSON array string for positional parameters. Success is a present VALUE
 containing the [SQL result](sql.md) as JSON. Invalid syntax and execution
 errors return BAD_REQUEST. Earlier v3 servers reject the new kind. A client
 must not replay a statement after losing its response.
+
+Closing the connection cancels a running SELECT: the server looks for the
+close before each page of the scan and stops without answering. Shutting only
+the writing side counts as closing, so keep it open until the reply arrives.
+The close isn't seen while the client has sent another request behind the
+SELECT, or while one page crosses many deleted rows that compaction hasn't
+removed yet. A client that vanishes without closing (its power or network
+went) isn't noticed. Statements that write always finish. Servers up to 0.1.9
+finish the SELECT too.
