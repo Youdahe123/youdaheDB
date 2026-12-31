@@ -9,6 +9,7 @@ use crate::manifest::{self, Edit, Manifest, Version, MANIFEST_NAME, MAX_LEVEL};
 use crate::memtable::{Lookup, MemTable};
 use crate::merge::{memtable_source, memtable_source_from, EntryIter, MergeIter};
 use crate::sstable::{SSTable, TMP_SUFFIX};
+use crate::trace::{NoTrace, Outcome, Step, Tracer};
 use crate::wal::Wal;
 
 /// The single log file written before WAL segments existed (#9). Replayed
@@ -786,12 +787,26 @@ impl LsmTree {
         self.flush_error = Some(msg);
     }
 
+    pub fn get(&self, key: &str) -> io::Result<Option<String>> {
+        self.get_with(key, &mut NoTrace)
+    }
+
     // Deleted has to stop the search. Falling through to an older layer that
     // still holds the key brings the deleted value back.
-    pub fn get(&self, key: &str) -> io::Result<Option<String>> {
-        let frozen = self.frozen.iter().map(|f| &*f.mem);
-        for mem in std::iter::once(&self.memtable).chain(frozen) {
-            match mem.get(key) {
+    pub(crate) fn get_with<T: Tracer>(
+        &self,
+        key: &str,
+        tracer: &mut T,
+    ) -> io::Result<Option<String>> {
+        let frozen = self.frozen.iter().map(|f| (true, &*f.mem));
+        for (frozen, mem) in std::iter::once((false, &self.memtable)).chain(frozen) {
+            let began = tracer.now();
+            let found = Ok(mem.get(key));
+            tracer.step(began, || Step::Memtable {
+                frozen,
+                outcome: Outcome::of::<io::Error>(&found),
+            });
+            match found? {
                 Lookup::Found(value) => return Ok(Some(value)),
                 Lookup::Deleted => return Ok(None),
                 Lookup::NotFound => {}
@@ -800,17 +815,28 @@ impl LsmTree {
 
         // L0 tables may overlap: every one, newest first. Below that at most
         // one table per level can hold the key.
-        let deeper = self.levels[1..].iter().filter_map(|level| {
-            let i = level.partition_point(|t| t.sst.largest().is_some_and(|b| b < key));
-            level
-                .get(i)
-                .filter(|t| t.sst.smallest().is_some_and(|a| a <= key))
-        });
-        for table in self.levels[0].iter().chain(deeper) {
-            match table.sst.get(key)? {
-                Lookup::Found(value) => return Ok(Some(value)),
-                Lookup::Deleted => return Ok(None),
-                Lookup::NotFound => {}
+        for (level, tables) in (0u8..).zip(&self.levels) {
+            let candidates = if level == 0 {
+                &tables[..]
+            } else {
+                let began = tracer.now();
+                let i = tables.partition_point(|t| t.sst.largest().is_some_and(|b| b < key));
+                match tables.get(i) {
+                    Some(t) if t.sst.smallest().is_some_and(|a| a <= key) => &tables[i..=i],
+                    _ => {
+                        if !tables.is_empty() {
+                            tracer.step(began, || Step::LevelSkip { level });
+                        }
+                        continue;
+                    }
+                }
+            };
+            for table in candidates {
+                match table.sst.get_with(key, level, table.id, tracer)? {
+                    Lookup::Found(value) => return Ok(Some(value)),
+                    Lookup::Deleted => return Ok(None),
+                    Lookup::NotFound => {}
+                }
             }
         }
 
