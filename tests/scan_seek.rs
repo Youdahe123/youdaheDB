@@ -187,32 +187,35 @@ fn a_scan_does_not_open_tables_outside_its_bounds() {
     let m_table = tables(&mem).into_iter().find(|t| *t != a_table).unwrap();
     counting.opened();
 
-    let scans: [(&str, Scan<'_>, usize, &[&PathBuf]); 6] = [
-        ("all", db.scan().unwrap(), 100, &[&a_table, &m_table]),
+    // Opened one at a time: a scan holds a read lock, and a second one on the
+    // same thread can deadlock behind the compaction thread's write lock.
+    type Open = fn(&Engine) -> std::io::Result<Scan<'_>>;
+    let scans: [(&str, Open, usize, &[&PathBuf]); 6] = [
+        ("all", |db| db.scan(), 100, &[&a_table, &m_table]),
         (
             "below b",
-            db.scan_range(None, Some("b")).unwrap(),
+            |db| db.scan_range(None, Some("b")),
             50,
             &[&a_table],
         ),
         (
             "from m",
-            db.scan_range(Some("m"), None).unwrap(),
+            |db| db.scan_range(Some("m"), None),
             50,
             &[&m_table],
         ),
         (
             "b..n",
-            db.scan_range(Some("b"), Some("n")).unwrap(),
+            |db| db.scan_range(Some("b"), Some("n")),
             50,
             &[&m_table],
         ),
-        ("prefix m0", db.scan_prefix("m0").unwrap(), 50, &[&m_table]),
+        ("prefix m0", |db| db.scan_prefix("m0"), 50, &[&m_table]),
         // between the two tables: neither can hold it
-        ("prefix c", db.scan_prefix("c").unwrap(), 0, &[]),
+        ("prefix c", |db| db.scan_prefix("c"), 0, &[]),
     ];
     for (what, scan, count, opened) in scans {
-        assert_eq!(rows(scan).unwrap().len(), count, "{what}");
+        assert_eq!(rows(scan(&db).unwrap()).unwrap().len(), count, "{what}");
         let got = counting.opened();
         assert_eq!(
             got.keys().collect::<Vec<_>>(),
