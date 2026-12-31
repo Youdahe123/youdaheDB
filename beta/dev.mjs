@@ -9,6 +9,7 @@ import { download } from "./download.mjs";
 import { status, runChecks } from "./status.mjs";
 import { installs, refresh } from "./installs.mjs";
 import { hashCode } from "./codes.mjs";
+import { message as welcomeMail } from "./welcome.mjs";
 import { seedDemo, fakeCloudflare, fakeReleases, fakeRegistries, seedStatusHistory } from "./demo.mjs";
 const conn = new DatabaseSync(":memory:");
 conn.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
@@ -148,6 +149,18 @@ createServer(async (req, res) => {
         ? Response.json({ website: 134, pip: 540, npm: 365, total: 1039 })
         : await installs(new Request(url, { method: req.method }), { db });
       res.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text());
+      return;
+    }
+    // The welcome email as each system gets it. Nothing is sent.
+    if (url.pathname === "/dev/welcome") {
+      const os = url.searchParams.get("os") || "mac-arm";
+      const names = { "mac-arm": "Mac", windows: "Windows", linux: "Linux" };
+      if (!names[os]) return void res.writeHead(404).end();
+      const mail = welcomeMail({ platform: os, number: 136 });
+      const bar = `<div style="padding:14px;text-align:center;background:#111;font:14px system-ui;color:#aaa">${Object.entries(names)
+        .map(([k, v]) => `<a href="?os=${k}" style="color:${k === os ? "#fff" : "#888"};margin:0 10px">${v}</a>`)
+        .join("")}<br><span style="display:inline-block;margin-top:8px">Subject: ${mail.subject}</span></div>`;
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(mail.html.replace(/<body[^>]*>/, (b) => b + bar));
       return;
     }
     if (url.pathname === "/api/status") {
