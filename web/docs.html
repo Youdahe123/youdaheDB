@@ -23,6 +23,7 @@
 })();
 </script>
 <link rel="stylesheet" href="app.css?v=status2">
+<link rel="stylesheet" href="docs-map.css?v=1">
 <style>
 .page{display:grid;grid-template-columns:216px minmax(0,1fr);gap:48px;padding:38px 0 90px}
 .toc{position:sticky;top:82px;align-self:start;max-height:calc(100vh - 110px);overflow-y:auto}
@@ -54,17 +55,12 @@ h1.big{font-size:36px;margin-bottom:12px}
 @media (max-width:880px){ .page{grid-template-columns:minmax(0,1fr);gap:0} .toc{display:none} }
 </style>
 <style>
-.dsteps{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line)}
-.dsteps div{padding:14px;border-right:1px solid var(--line)}.dsteps div:last-child{border-right:0}
-.dsteps span{font-family:var(--mono);font-size:10.5px;color:var(--t3);letter-spacing:.12em}
-.dsteps b{display:block;color:var(--t0);font-weight:500;margin:3px 0}
-.dsteps p{margin:0;font-size:12.5px;color:var(--t2)}
-.dcards{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);border-top:0;margin-bottom:40px}
+.dcards{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);margin-bottom:40px}
 .dcards a{padding:16px;border-right:1px solid var(--line);transition:background .13s}
 .dcards a:last-child{border-right:0}.dcards a:hover{background:var(--fill)}
 .dcards b{display:block;color:var(--t0);font-weight:500;margin-bottom:3px}
 .dcards span{font-size:12.5px;color:var(--t2)}
-@media(max-width:760px){.dsteps,.dcards{grid-template-columns:1fr}.dsteps div,.dcards a{border-right:0;border-bottom:1px solid var(--line)}}
+@media(max-width:760px){.dcards{grid-template-columns:1fr}.dcards a{border-right:0;border-bottom:1px solid var(--line)}}
 </style>
 </head>
 <body>
@@ -108,7 +104,19 @@ h1.big{font-size:36px;margin-bottom:12px}
 })();
 </script>
 
-<main class="wrap"><div class="page">
+<main>
+<div class="map-wide">
+  <div class="map-head">
+    <div><h1>How youdaheDB works</h1>
+      <p>This is the whole database. Click any part to go inside it, or follow one write from your code to the disk.</p></div>
+    <div class="tours" id="tours" role="group" aria-label="Tours of the map"></div>
+  </div>
+  <div class="stage" id="stage"></div>
+  <noscript><p class="notice">The map needs JavaScript. The written reference is below.</p></noscript>
+  <div class="map-key"><span><i class="k-mem"></i>In memory</span><span><i class="k-disk"></i>On disk</span><span><i class="k-wip"></i>Being built</span><span><i class="k-plan"></i>Planned, or not connected yet</span></div>
+</div>
+<div class="tour" id="tour" hidden></div>
+<div class="wrap" id="reference"><div class="page">
 
   <aside class="toc">
     <div class="grp"><div class="label">Concepts</div>
@@ -116,6 +124,7 @@ h1.big{font-size:36px;margin-bottom:12px}
       <a href="#storage">Storage engine</a>
       <a href="#paths">Read &amp; write paths</a>
       <a href="#compaction">Compaction</a>
+      <a href="#models">Documents &amp; graphs</a>
     </div>
     <div class="grp"><div class="label">Distribution</div>
       <a href="#raft">Raft consensus</a>
@@ -123,7 +132,7 @@ h1.big{font-size:36px;margin-bottom:12px}
       <a href="#txn">Transactions</a>
     </div>
     <div class="grp"><div class="label">Interfaces</div>
-      <a href="#sql">SQL layer</a>
+      <a href="#sql">SQL</a>
       <a href="#api">HTTP API</a>
       <a href="#cli">CLI reference</a>
       <a href="#protocol">Wire protocol</a>
@@ -135,18 +144,9 @@ h1.big{font-size:36px;margin-bottom:12px}
   </aside>
 
   <div class="doc">
-    <div class="label" style="margin-bottom:10px">Docs</div>
-    <h1 class="big">youdaheDB docs</h1>
-    <p class="sub">How youdaheDB is put together, why each layer is ordered the way it is, and the
-      interfaces it exposes.</p>
+    <h1 class="big">Reference</h1>
+    <p class="sub">The same system in writing: what each layer promises, and the orderings that make it correct.</p>
 
-    <h3 style="margin:28px 0 10px;font-weight:500;color:var(--t0)">How youdaheDB works</h3>
-    <div class="dsteps">
-      <div><span>01</span><b>Store</b><p>Every write is fsynced and checksummed before OK.</p></div>
-      <div><span>02</span><b>Trace</b><p>Every query returns the path it took and the time each hop cost.</p></div>
-      <div><span>03</span><b>Tune</b><p>Describe your app; the tuner picks settings and explains why.</p></div>
-      <div><span>04</span><b>Connect</b><p>Embed it in Rust, or drive it from your agent over MCP and HTTP.</p></div>
-    </div>
     <div class="dcards">
       <a href="start.html"><b>Quickstart →</b><span>Open a database and write your first key in two minutes.</span></a>
       <a href="agent.html"><b>Onboard with your agent →</b><span>Copy one prompt and your coding agent wires youdaheDB in.</span></a>
@@ -155,31 +155,15 @@ h1.big{font-size:36px;margin-bottom:12px}
 
     <section id="architecture">
       <h2>Architecture</h2>
-      <p>youdaheDB is being built bottom-up into a distributed SQL database. Every layer sits on the one
-        below and nothing is started before its foundation runs end to end. Today the storage engine is
-        built and tested; the layers above it are designed, and the diagram shows the target.</p>
-      <div class="code"><div class="bar"><span>layers</span></div>
-<pre>            <span class="f">┌──────────────────────────────────────┐</span>
-  clients   <span class="f">│</span>  psql · JDBC · psycopg · any ORM     <span class="f">│</span>
-            <span class="f">├──────────────────────────────────────┤</span>
-            <span class="f">│</span>  PostgreSQL wire protocol            <span class="f">│</span>
-            <span class="f">│</span>  SQL parser → cost-based planner     <span class="f">│</span>
-            <span class="f">├──────────────────────────────────────┤</span>
-            <span class="f">│</span>  MVCC · HLC · 2PC · OCC              <span class="f">│</span>
-            <span class="f">├──────────────────────────────────────┤</span>
-            <span class="f">│</span>  hash ring → router → ranges         <span class="f">│</span>
-            <span class="f">├──────────────────────────────────────┤</span>
-            <span class="f">│</span>  Raft — one group per range          <span class="f">│</span>
-            <span class="f">├──────────────────────────────────────┤</span>
-            <span class="f">│</span>  TCP server · client · CLI           <span class="f">│</span>
-            <span class="f">├──────────────────────────────────────┤</span>
-            <span class="f">│</span>  thread-safe engine · group commit   <span class="f">│</span>
-            <span class="f">├──────────────────────────────────────┤</span>
-            <span class="f">│</span>  LSM: WAL · memtable · SSTables      <span class="f">│</span>
-            <span class="f">└──────────────────────────────────────┘</span></pre>
-      </div>
-      <p>The two structural decisions worth naming: <b>each shard is its own Raft group</b>, so sharding
-        (capacity) and replication (durability) stay orthogonal; and <b>the storage engine is a library
+      <p>youdaheDB is built from the bottom up. What runs today is one server on one machine: a storage engine,
+        documents, indexes, SQL and graphs on top of it, and a server that clients and AI agents connect to.
+        Spreading data over several machines is being built and isn’t connected yet. The map above marks which is which.</p>
+      <p><a class="ln" href="#map-commit">Group commit</a>, the <a class="ln" href="#map-wal">write-ahead log</a> and
+        <a class="ln" href="#map-recovery">crash recovery</a> are the parts to open first: they carry the promise that an
+        acknowledged write is never lost. The <a class="ln" href="https://github.com/Youdahe123/youdaheDB/blob/main/docs/architecture.md">written design</a>
+        has every part, the file formats and what a crash leaves behind.</p>
+      <p>The two structural decisions worth naming: <b>each shard will be its own Raft group</b>, so sharding
+        (capacity) and replication (durability) stay separate; and <b>the storage engine is a library
         first</b>, so it is embeddable without a server.</p>
     </section>
 
@@ -265,10 +249,30 @@ sst-0001      → Found <span class="c">→ return</span>
         intact rather than a half-written output.</p>
     </section>
 
+    <section id="models">
+      <h2>Documents, indexes and graphs <span class="pill status built">Built</span></h2>
+      <p>All three are ordinary keys in the engine, in a range that starts with a zero byte and that plain key-value
+        calls can’t touch. That is why one batch can change a document and its indexes together.</p>
+      <table>
+        <colgroup><col style="width:22%"><col style="width:44%"><col style="width:34%"></colgroup>
+        <thead><tr><th>what</th><th>key</th><th>value</th></tr></thead>
+        <tbody>
+          <tr><td class="k">document</td><td>\0d\0&lt;collection&gt;\0&lt;id&gt;</td><td>its JSON</td></tr>
+          <tr><td class="k">index entry</td><td>\0i\0&lt;coll&gt;\0&lt;gen&gt;\0&lt;value&gt;&lt;id&gt;</td><td>empty</td></tr>
+          <tr><td class="k">graph node</td><td>\0gn\0&lt;graph&gt;\0&lt;id&gt;</td><td>properties</td></tr>
+          <tr><td class="k">edge, going out</td><td>\0ge\0&lt;graph&gt;\0&lt;src&gt;\0&lt;label&gt;\0&lt;dst&gt;</td><td>properties</td></tr>
+          <tr><td class="k">edge, coming in</td><td>\0gr\0&lt;graph&gt;\0&lt;dst&gt;\0&lt;label&gt;\0&lt;src&gt;</td><td>empty</td></tr>
+        </tbody>
+      </table>
+      <p style="margin-top:16px">See the drawings of <a class="ln" href="#map-docs">documents</a>, <a class="ln" href="#map-indexes">indexes</a>,
+        <a class="ln" href="#map-graph">graphs</a> and <a class="ln" href="#map-traverse">traversals</a>.</p>
+    </section>
+
     <section id="raft">
-      <h2>Raft consensus <span class="pill status designed">Designed</span></h2>
-      <p>Replication for fault tolerance. Each range is an independent Raft group of three replicas, so
-        losing a node costs availability for nothing as long as a quorum survives.</p>
+      <h2>Raft consensus <span class="pill status designed">Being built</span></h2>
+      <p>Replication for fault tolerance: a group of machines keeps the same log, and a majority is enough to carry on.
+        Durable state, elections and log replication work in tests. Nothing is connected to the engine yet, so today your
+        data lives on one machine. The <a class="ln" href="https://github.com/Youdahe123/youdaheDB/blob/main/docs/raft.md">design</a> says what is done and what isn’t.</p>
       <ul>
         <li><b>Persistent state first.</b> <code>currentTerm</code> and <code>votedFor</code> must survive a
           restart — a node that forgets its vote can vote twice in one term and elect two leaders.</li>
@@ -277,16 +281,15 @@ sst-0001      → Found <span class="c">→ return</span>
         <li><b>Commit index and apply</b>, including the current-term restriction — the classic Raft
           safety bug is committing an entry from a previous term by counting replicas.</li>
       </ul>
-      <div class="rule"><b>Testing comes before snapshots and membership changes.</b> Consensus code is
-        correct in the happy path by construction and wrong in the failure path by default. A chaos
-        harness (partitions, crashes, clock skew) and a linearizability checker land first, because
-        snapshots and joint consensus are exactly where the subtle bugs live.</div>
+      <div class="rule"><b>Testing comes before snapshots and membership changes.</b> Every step already runs on
+        simulated clusters with lost messages, cut links, uneven clocks and power loss in the middle of a write,
+        because failures are where the subtle bugs live.</div>
     </section>
 
     <section id="sharding">
       <h2>Ranges &amp; sharding <span class="pill status designed">Designed</span></h2>
       <p>Sharding is about capacity; Raft is about durability. They are orthogonal.</p>
-      <p>The keyspace is split into contiguous <b>ranges</b>, placed on a consistent hash ring with virtual
+      <p>The <a class="ln" href="#map-ring">hash ring</a> is built and tested but not connected. The rest is a design: the keyspace is split into contiguous <b>ranges</b>, placed on a consistent hash ring with virtual
         nodes. A router maps a key to its range; the range's <b>leaseholder</b> serves reads without a Raft
         round trip. Ranges split when they grow and merge when they shrink.</p>
       <div class="rule"><b>The ring hash must be stable across process restarts.</b> Using Rust's default
@@ -309,7 +312,12 @@ sst-0001      → Found <span class="c">→ return</span>
     </section>
 
     <section id="sql">
-      <h2>SQL layer <span class="pill status designed">Designed</span></h2>
+      <h2>SQL <span class="pill status built">Built, small</span></h2>
+      <p>One statement at a time over your collections: <code>CREATE TABLE</code>, <code>INSERT</code>, <code>SELECT</code> with
+        <code>WHERE</code>, <code>ORDER BY</code> and <code>LIMIT</code>, <code>UPDATE</code> and <code>DELETE</code> by id. A SELECT reads
+        the whole collection. There are no joins, totals or transactions yet. The
+        <a class="ln" href="https://github.com/Youdahe123/youdaheDB/blob/main/docs/sql.md">SQL guide</a> has the details.</p>
+      <h3>The full SQL layer <span class="pill status designed">Designed</span></h3>
       <p>A parser and AST, a cost-based planner with <code>EXPLAIN</code>, and the PostgreSQL wire
         protocol. The wire protocol is deliberately sequenced <em>before</em> the optimizer.</p>
       <div class="rule"><b>Compatibility is the leverage.</b> The moment the Postgres wire protocol lands,
@@ -361,53 +369,46 @@ Index Scan using users_pkey on users  <span class="c">(cost=0.00..8.50 rows=5 wi
     </section>
 
     <section id="cli">
-      <h2>CLI reference <span class="pill status designed">Prototype</span></h2>
-      <p><code>youdahedb</code> is a <code>psql</code> workalike. The meta-commands are identical to the
-        ones in the console's SQL shell — learn them once.</p>
+      <h2>CLI reference <span class="pill status built">Built</span></h2>
+      <p><code>youdahedb-cli</code> talks to a running server. With no command it opens an interactive prompt.</p>
       <table style="margin-top:16px">
-        <colgroup><col style="width:30%"><col style="width:70%"></colgroup>
-        <thead><tr><th>invocation</th><th>what it does</th></tr></thead>
+        <colgroup><col style="width:46%"><col style="width:54%"></colgroup>
+        <thead><tr><th>command</th><th>what it does</th></tr></thead>
         <tbody>
-          <tr><td class="k">youdahedb</td><td>interactive shell with history</td></tr>
-          <tr><td class="k">-c, --command &lt;sql&gt;</td><td>run one statement and exit</td></tr>
-          <tr><td class="k">-H, --host &lt;host&gt;</td><td>server host (env <code>YDB_HOST</code>)</td></tr>
-          <tr><td class="k">-p, --port &lt;port&gt;</td><td>server port (env <code>YDB_PORT</code>)</td></tr>
-          <tr><td class="k">--no-color</td><td>disable ANSI colour</td></tr>
-          <tr><td class="k">echo "..." | youdahedb</td><td>read semicolon-separated statements from stdin</td></tr>
+          <tr><td class="k">get KEY</td><td>print a value</td></tr>
+          <tr><td class="k">put KEY VALUE</td><td>store one; <code>-</code> reads the value from stdin</td></tr>
+          <tr><td class="k">delete KEY</td><td>remove one</td></tr>
+          <tr><td class="k">scan [START [END]]</td><td>rows in key order, with <code>--limit N</code></td></tr>
+          <tr><td class="k">sql STATEMENT [PARAMS]</td><td>one SQL statement, with values as a JSON array</td></tr>
+          <tr><td class="k">doc insert | get | replace | upsert | patch | delete | list</td><td>JSON documents in a collection</td></tr>
+          <tr><td class="k">doc find COLL PATH OP VALUE</td><td>find by an indexed field</td></tr>
+          <tr><td class="k">index create | drop | list</td><td>manage indexes</td></tr>
+          <tr><td class="k">collections</td><td>every collection</td></tr>
+          <tr><td class="k">ping</td><td>is the server there?</td></tr>
         </tbody>
       </table>
-      <h3>Meta-commands</h3>
+      <h3>Options, before the command</h3>
       <table>
-        <colgroup><col style="width:30%"><col style="width:70%"></colgroup>
-        <thead><tr><th>command</th><th>description</th></tr></thead>
+        <colgroup><col style="width:46%"><col style="width:54%"></colgroup>
+        <thead><tr><th>option</th><th>what it does</th></tr></thead>
         <tbody>
-          <tr><td class="k">\l</td><td>list databases</td></tr>
-          <tr><td class="k">\dt</td><td>list tables</td></tr>
-          <tr><td class="k">\d [table]</td><td>describe a table</td></tr>
-          <tr><td class="k">\du</td><td>list roles</td></tr>
-          <tr><td class="k">\dn</td><td>list cluster nodes</td></tr>
-          <tr><td class="k">\dr</td><td>storage — memtable and LSM levels</td></tr>
-          <tr><td class="k">\timing</td><td>toggle query timing</td></tr>
-          <tr><td class="k">\x</td><td>toggle expanded output</td></tr>
-          <tr><td class="k">\conninfo</td><td>connection info</td></tr>
-          <tr><td class="k">\?</td><td>help</td></tr>
-          <tr><td class="k">\q</td><td>quit</td></tr>
+          <tr><td class="k">--addr HOST:PORT</td><td>the server; 127.0.0.1:7878 or <code>$YOUDAHEDB_ADDR</code></td></tr>
+          <tr><td class="k">--user NAME --password-file PATH</td><td>log in; never put a password on the command line</td></tr>
+          <tr><td class="k">--json</td><td>one JSON object per line</td></tr>
+          <tr><td class="k">--timeout 2s, --no-retry</td><td>how long to wait, and whether to try again</td></tr>
         </tbody>
       </table>
-      <h3>Exit codes</h3>
-      <p>Scriptable by design: <code>0</code> success, <code>1</code> query error, <code>2</code>
-        connection error.</p>
+      <p style="margin-top:16px"><code>youdahedb-cli --help</code> lists everything, with the exit codes for scripts.</p>
     </section>
 
     <section id="protocol">
-      <h2>Wire protocol <span class="pill status designed">Designed</span></h2>
-      <p>The native protocol is length-prefixed binary, covering <code>GET</code>, <code>PUT</code>,
-        <code>DELETE</code>, <code>SCAN</code> and <code>PING</code>, one connection per client.</p>
-      <div class="rule"><b>Versioned from the first byte.</b> Retrofitting a version field after clients
-        exist is painful. Malformed input must never panic the server, and each connection's errors are
-        isolated from every other connection.</div>
-      <p>The Postgres-compatible protocol is a separate listener that speaks the real thing — this one
-        stays as the low-overhead internal path.</p>
+      <h2>Wire protocol <span class="pill status built">Built</span></h2>
+      <p>Binary messages over TCP, each with its length up front: key-value, documents, indexes, graphs, traversals and
+        batches. Versions 1 to 4 are supported, and the newest one both sides know is picked at the start.</p>
+      <div class="rule"><b>Versioned from the first byte.</b> Adding a version later, once clients exist, is painful.
+        A malformed message gets an error and never takes the server down.</div>
+      <p>The <a class="ln" href="https://github.com/Youdahe123/youdaheDB/blob/main/docs/protocol.md">protocol document</a> has every
+        message. Open the <a class="ln" href="#map-wire">drawing</a> for the shape of one.</p>
     </section>
 
     <section id="principles">
@@ -433,7 +434,7 @@ Index Scan using users_pkey on users  <span class="c">(cost=0.00..8.50 rows=5 wi
         <a class="btn" href="start.html">Get started →</a></p>
     </section>
   </div>
-</div></main>
+</div></div></main>
 
 <footer class="foot"><div class="wrap in">
   <span class="mono">youdaheDB</span>
@@ -454,6 +455,8 @@ const io = new IntersectionObserver(es => es.forEach(e => {
 secs.forEach(s => s && io.observe(s));
 </script>
 <div class="cvtip" id="cvtip"></div>
+<script src="docs-parts.js?v=1"></script>
+<script src="docs-map.js?v=1"></script>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=status2"></script>
 </body>

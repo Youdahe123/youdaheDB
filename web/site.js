@@ -37,7 +37,7 @@ function palette() {
     { label:'Docs',         hint:'docs.html',    href:'docs.html' },
     { label:'SDKs',         hint:'Python · TypeScript', href:'sdk.html' },
     { label:'Status',       hint:'status.html',  href:'status.html' },
-    { label:'GitHub · repo', hint:'external',    href:'https://github.com/Youdahe123/rust-db' }
+    { label:'GitHub · repo', hint:'external',    href:'https://github.com/Youdahe123/youdaheDB' }
   ];
 
   var items = PAGES.slice();
