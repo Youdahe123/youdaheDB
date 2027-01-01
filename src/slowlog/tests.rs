@@ -96,7 +96,11 @@ fn an_entry_comes_back_by_id_and_in_the_summary() {
     assert!(a < 1 << 52 && b == a + 1);
     let kept = log.get(a).unwrap();
     let events = &kept.trace.as_ref().unwrap().events;
-    assert_eq!((events.len(), events.capacity()), (3, 3), "spare room stays");
+    assert_eq!(
+        (events.len(), events.capacity()),
+        (3, 3),
+        "spare room stays"
+    );
     assert!(log.get(a - 1).is_none() && log.get(b + 1).is_none());
 
     let s = log.summary(Duration::ZERO);
