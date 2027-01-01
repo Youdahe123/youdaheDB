@@ -1,6 +1,6 @@
 # Traces
 
-A trace says what one operation did and where its time went. Today that covers `get` in the Rust library. Writes and scans come next ([#104](https://github.com/Youdahe123/youdaheDB/issues/104)). The server, the clients and the app can't return one yet ([#106](https://github.com/Youdahe123/youdaheDB/issues/106)).
+A trace says what one operation did and where its time went. Today that covers `get` in the Rust library, and ships after 0.1.9. Writes and scans come next ([#104](https://github.com/Youdahe123/youdaheDB/issues/104)). The server, the clients and the app can't return one yet ([#106](https://github.com/Youdahe123/youdaheDB/issues/106)).
 
 ```rust
 let (value, trace) = db.get_traced("user:1");

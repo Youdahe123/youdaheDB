@@ -157,8 +157,8 @@ h1.big{font-size:36px;margin-bottom:12px}
       <h2>Architecture</h2>
       <p>youdaheDB is built from the bottom up. What runs today is one server on one machine: a storage engine,
         documents, indexes, SQL and graphs on top of it, and a server that clients and AI agents connect to.
-        Spreading data over several machines is being built and isn’t connected yet. Query traces, encryption (TLS) and a
-        hosted cloud aren’t built. The map above marks which is which.</p>
+        Spreading data over several machines is being built and isn’t connected yet. Reads can be traced,
+        from the Rust library only (after 0.1.9). Encryption (TLS) and a hosted cloud aren’t built. The map above marks which is which.</p>
       <p>The latest release is 0.1.9. Anything marked “after 0.1.9” works in the source today and ships in the next release.</p>
       <p><a class="ln" href="#map-commit">Group commit</a>, the <a class="ln" href="#map-wal">write-ahead log</a> and
         <a class="ln" href="#map-recovery">crash recovery</a> are the parts to open first: they carry the promise that an
