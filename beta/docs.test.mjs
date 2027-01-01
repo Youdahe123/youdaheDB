@@ -17,7 +17,7 @@ test("docs: architecture.md matches the map's parts", () => {
 test("docs: every part is whole, drawn and placed on the map", () => {
   for (const [id, p] of Object.entries(P)) {
     for (const k of ["name", "layer", "tag", "line", "cap", "why"]) assert.ok(p[k], `${id}.${k}`);
-    assert.ok(["run", "built", "wip", "plan", "example", "tested"].includes(p.status), id);
+    assert.ok(["run", "next", "built", "wip", "plan", "example", "tested"].includes(p.status), id);
     assert.ok(p.steps.length && p.nums.length && p.links.length && p.h > 0, id);
     assert.doesNotMatch(p.draw(), /undefined|NaN/, id);
     assert.match(map, new RegExp(`^  ${id}: \\[`, "m"), `${id} has no place on the map`);

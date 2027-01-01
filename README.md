@@ -240,6 +240,8 @@ Exit status 2 means a configuration or usage error; 1 means the data directory c
 
 ### Backups
 
+After 0.1.9; until then, build the server from source.
+
 ```sh
 youdahedb-server --dir ./data --backup /backups/monday     # with the server stopped
 youdahedb-server --dir ./restored --restore /backups/monday

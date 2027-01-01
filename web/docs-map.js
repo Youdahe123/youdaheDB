@@ -8,7 +8,7 @@
 const { P: PARTS, jobs, tours, esc } = window.YdbParts, P = { ...jobs, ...PARTS };
 const stage = document.getElementById('stage'), tourBox = document.getElementById('tour');
 if (!stage) return;
-const STATUS = { run: 'Runs today', built: 'Built, not connected yet', wip: 'Being built', plan: 'Planned', example: 'Example you can run', tested: 'Runs on every change' };
+const STATUS = { run: 'Runs today', built: 'Built, not connected yet', wip: 'Being built', plan: 'Planned', next: 'Built, ships after 0.1.9', example: 'Example you can run', tested: 'Runs on every change' };
 const quiet = s => s === 'run' || s === 'example' || s === 'tested';
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const HEADS = `<defs>${['ma', 'mb'].map(i => `<marker id="${i}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="head ${i === 'mb' ? 'bad' : ''}"/></marker>`).join('')}</defs>`;
@@ -46,8 +46,9 @@ const AT = {
   sstable: [5, 165, -45, 'disk'],
   bloom: [5, 305, 35, 'mem'],
   manifest: [5, 440, -30, 'disk'],
-  recovery: [6, -330, 0, 'w'],
-  env: [6, 110, 0, 'w'],
+  recovery: [6, -390, 0, 'w'],
+  backup: [6, -160, 0, 'disk'],
+  env: [6, 235, 0, 'w'],
   pgwire: [7, -95, -85, 'plan'],
   txn: [7, 95, -85, 'plan'],
   ring: [7, -95, 80, 'plan'],
@@ -61,11 +62,11 @@ const EDGES = [['desk', 'app'], ['friends', 'app'], ['backend', 'clients'], ['ag
   ['docs', 'commit'], ['indexes', 'commit'], ['graph', 'commit'], ['docs', 'threads'], ['indexes', 'threads'], ['graph', 'threads'],
   ['commit', 'wal'], ['commit', 'memtable'], ['threads', 'memtable'], ['threads', 'levels'],
   ['memtable', 'levels'], ['levels', 'bloom'], ['levels', 'sstable'], ['levels', 'manifest'],
-  ['wal', 'recovery'], ['manifest', 'recovery'], ['wal', 'env'], ['sstable', 'env'], ['manifest', 'env'],
+  ['wal', 'recovery'], ['manifest', 'recovery'], ['levels', 'backup'], ['backup', 'env'], ['wal', 'env'], ['sstable', 'env'], ['manifest', 'env'],
   ['pgwire', 'sql', 'plan'], ['txn', 'commit', 'plan'], ['ring', 'raft', 'plan'], ['raft', 'commit', 'plan']];
 /* the requests that cross the map, in turn, by the route each one takes */
 const REQUESTS = [
-  ['write', 'backend clients wire server sql docs commit', 'UPSERT people/ada'],
+  ['write', 'backend clients wire server docs commit', 'upsert people/ada'],
   ['write', 'friends app wire server graph commit', 'ada knows bob'],
   ['read', 'agent mcp wire server traverse graph threads levels', 'traverse from ada'],
   ['write', 'bench commit', 'put'], ['write', 'crash commit', 'put, then kill -9'],
@@ -103,6 +104,7 @@ const MODEL = {
   bloom: () => row(15, i => [(i % 5 - 2) * 13, ((i / 5 | 0) - 1) * 13, 0, 11, 11, [1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0][i] ? 11 : 2]),
   manifest: () => row(4, i => [0, 0, i * 7, 42 - i * 5, 28, 4]),
   recovery: () => [[-22, 0, 0, 16, 26, 8], [0, 0, 0, 16, 26, 18], [22, 0, 0, 16, 26, 30]],
+  backup: () => [...row(3, i => [-24, 0, i * 8, 26, 24, 5]), [22, 0, 0, 38, 34, 3], ...row(3, i => [22, 0, 4 + i * 8, 26, 24, 5])],
   env: () => [[0, 0, 0, 130, 46, 5], [-42, 0, 5, 32, 28, 9], [0, 0, 5, 32, 28, 9], [42, 0, 5, 32, 28, 9]],
   pgwire: () => [[-16, 0, 0, 24, 28, 18], [16, 0, 0, 24, 28, 18]],
   txn: () => row(3, i => [i * 9 - 9, i * -7 + 6, i * 9, 38, 26, 5]),

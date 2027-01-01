@@ -15,6 +15,7 @@
 //! patches don't lose updates. Each is one atomic, durable engine batch.
 
 use std::io;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::engine::{Engine, WriteBatch};
@@ -102,8 +103,10 @@ pub(crate) struct Locks {
     stripes: Vec<Mutex<()>>,
     // first inserts take this too, so a collection is registered once
     registry: Mutex<()>,
-    // held by the one batch being built that is past `batch::LARGE`; taken
-    // after the stripes and the registry, before the definitions
+    // bytes of index entries in all the batches being built; past
+    // `batch::LARGE`, only the batch holding `large` goes on. That is taken
+    // after the stripes and the registry, before the definitions.
+    building: AtomicUsize,
     large: Mutex<()>,
     indexes: index::Indexes,
 }
@@ -113,6 +116,7 @@ impl Default for Locks {
         Locks {
             stripes: (0..STRIPES).map(|_| Mutex::new(())).collect(),
             registry: Mutex::new(()),
+            building: AtomicUsize::new(0),
             large: Mutex::new(()),
             indexes: index::Indexes::default(),
         }
