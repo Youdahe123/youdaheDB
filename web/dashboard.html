@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Console — youdaheDB</title>
+<title>Console design preview — youdaheDB</title>
+<meta name="description" content="A design preview of the planned youdaheDB console. Everything on it is sample data.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -33,7 +34,10 @@ svg text{font-family:var(--mono)}
 .title .name{font-family:var(--mono);color:var(--t1)}
 .title .search{margin:0 auto;width:min(420px,40%);height:22px;border:1px solid var(--line);background:var(--bg0);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--t3);font-size:11.5px;cursor:text}
 .title .search kbd{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--t3)}
-.title .who{font-family:var(--mono);font-size:11px}
+.title .who{font-family:var(--mono);font-size:11px;white-space:nowrap}
+.pv{display:inline-flex;align-items:center;gap:6px;flex:none;border:1px solid var(--line);padding:2px 7px;font-family:var(--mono);font-size:10.5px;color:var(--warn);white-space:nowrap}
+.pv::before{content:"";width:7px;height:7px;background:var(--warn)}
+.crumbs .pv{margin-left:auto;border:0;padding:0}
 
 .act{background:var(--bg1);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding-top:6px;gap:2px}
 .act button{width:44px;height:42px;display:grid;place-items:center;color:var(--t3);position:relative}
@@ -208,7 +212,9 @@ table{width:100%;border-collapse:collapse}
   .net-r .detail{grid-column:2;grid-row:1/3;margin-top:0;border-top:0;border-left:1px solid var(--line)}
 }
 @media(max-width:1100px){.app{grid-template-columns:44px 190px 1fr}.agent{display:none}.net{grid-template-columns:1fr}.net-r{display:none}}
-@media(max-width:700px){.app{grid-template-columns:44px 1fr}.side{display:none}}
+@media(max-width:700px){.app{grid-template-columns:44px minmax(0,1fr)}.main{grid-column:2;grid-template-columns:minmax(0,1fr)}.editor{overflow-x:auto}.qbar{flex-wrap:wrap}.ptabs{gap:12px;white-space:nowrap}.side,.title .search,.title .proj,.title .lights,.title .name{display:none}.title .who{margin-left:auto}
+  .crumbs{height:auto;min-height:26px;flex-wrap:wrap;padding:5px 14px;white-space:nowrap}.crumbs .pv{margin-left:0}.crumbs .more{display:none}.charts .chart{padding:8px 6px 6px}.status{gap:10px;overflow:hidden}.status .x{display:none}
+  .wf{grid-template-columns:110px minmax(0,1fr) 62px}.view .tune,.view .tlist{display:block;overflow-x:auto}}
 *{scrollbar-width:none}
 ::-webkit-scrollbar{display:none}
 </style>
@@ -218,9 +224,9 @@ table{width:100%;border-collapse:collapse}
 
   <div class="title">
     <div class="lights"><i></i><i></i><i></i></div>
-    <span class="name">youdaheDB</span><span>— social-graph · 3 regions</span>
-    <div class="search" id="search">⌕ Search nodes, queries, traces, keys<kbd>⌘K</kbd></div>
-    <span class="who">prod</span>
+    <span class="name">youdaheDB</span><span class="pv">design preview · sample data</span><span class="proj">— social-graph</span>
+    <div class="search" id="search">⌕ Ask the scripted agent</div>
+    <a class="who" href="home.html" target="_blank" rel="noopener" style="color:var(--t1)">What works today ↗</a>
   </div>
 
   <nav class="act" id="act">
@@ -266,7 +272,7 @@ table{width:100%;border-collapse:collapse}
     <div style="min-height:0;position:relative">
     <!-- network -->
     <div class="view on" id="v-network" style="height:100%">
-      <div class="crumbs">cluster <span>›</span> <b>network map</b> <span>·</span> last 15 min · live</div>
+      <div class="crumbs">cluster <span>›</span> <b>network map</b><span class="pv">planned · runs on one machine today</span></div>
       <div class="net">
         <div class="net-l">
           <div class="toolbar">
@@ -293,28 +299,28 @@ table{width:100%;border-collapse:collapse}
 
     <!-- query -->
     <div class="view" id="v-query" style="height:100%">
-      <div class="crumbs">queries <span>›</span> <b id="q-crumb">followers_of_user.cql</b></div>
-      <div class="editor"><div class="gutter" id="gutter"></div><div class="code" id="code" contenteditable="true" spellcheck="false"></div></div>
-      <div class="qbar"><button class="btn pri" id="run">▶ Run</button><span class="meta">⌘↵ · trace on · shard routing auto</span><span class="meta" id="q-meta" style="margin-left:auto"></span></div>
-      <div class="section-h">Trace</div>
+      <div class="crumbs">queries <span>›</span> <b id="q-crumb">followers_of_user.cql</b><span class="pv">example · MATCH isn’t supported yet</span></div>
+      <div class="editor"><div class="gutter" id="gutter"></div><div class="code" id="code" spellcheck="false"></div></div>
+      <div class="qbar"><button class="btn pri" id="run">▶ Play example</button><span class="meta">⌘↵ · shows saved sample rows</span><span class="meta" id="q-meta" style="margin-left:auto"></span></div>
+      <div class="section-h">Example trace</div>
       <div class="wf" id="q-wf"></div>
-      <div class="section-h">Results</div>
+      <div class="section-h">Sample results</div>
       <table class="results" id="q-res"></table>
     </div>
 
     <!-- traces -->
     <div class="view" id="v-traces" style="height:100%">
-      <div class="crumbs">traces <span>›</span> <b>last 5 min</b> · sorted by duration</div>
+      <div class="crumbs">traces <span>›</span> <b>examples</b><span class="more">· sorted by duration</span><span class="pv">being built · made-up timings</span></div>
       <table class="tlist" id="tlist"></table>
-      <div class="section-h" id="t-h">Trace</div>
+      <div class="section-h" id="t-h">Example trace</div>
       <div class="wf" id="t-wf"></div>
     </div>
 
     <!-- tuning -->
     <div class="view" id="v-tuning" style="height:100%">
-      <div class="crumbs">tuning <span>›</span> <b>profile: <span id="profile">balanced</span></b> · safety settings locked</div>
+      <div class="crumbs">tuning <span>›</span> <b>profile: <span id="profile">balanced</span></b><span class="pv">planned · made-up suggestions</span></div>
       <table class="tune"><thead><tr><th>Setting</th><th>Value</th><th>Why</th><th>Status</th><th></th></tr></thead><tbody id="tune"></tbody></table>
-      <div class="section-h">Locked</div>
+      <div class="section-h">Never a setting · true today</div>
       <table class="tune"><tbody>
         <tr><td>fsync before acknowledging a write</td><td class="v">always</td><td style="color:var(--t2)">not a setting</td><td><span class="pill good">locked</span></td><td></td></tr>
         <tr><td>checksums on every record</td><td class="v">always</td><td style="color:var(--t2)">not a setting</td><td><span class="pill good">locked</span></td><td></td></tr>
@@ -323,25 +329,25 @@ table{width:100%;border-collapse:collapse}
     </div>
 
     <div class="panel">
-      <div class="ptabs"><b>Logs</b><span>Problems</span><span>Terminal</span><span class="sp"></span><span id="log-rate">0 lines/s</span></div>
+      <div class="ptabs"><b>Simulated logs</b><span>Problems</span><span>Terminal</span><span class="sp"></span><span id="log-rate">0 lines/s</span></div>
       <div class="logs" id="logs"></div>
     </div>
   </section>
 
   <aside class="agent">
-    <div class="agent-h"><span class="live"></span>Agent<span class="m">watching cluster</span></div>
+    <div class="agent-h"><span class="live"></span>Agent<span class="m">scripted demo</span></div>
     <div class="chat" id="chat"></div>
     <div class="sugg" id="sugg">
       <button>We're building a multiplayer game</button>
       <button>Why is p99 high?</button>
       <button>What if n2 goes down?</button>
     </div>
-    <div class="ask"><input id="ask" placeholder="Ask about the cluster, or describe your app…"><span class="ctx">↵</span></div>
+    <div class="ask"><input id="ask" placeholder="Try: we’re building a game" aria-label="Ask the scripted agent"><span class="ctx">↵</span></div>
   </aside>
 
   <footer class="status" id="status">
-    <span>◉ us-east · eu-west · ap-south</span><span id="s-nodes">6/6 nodes</span><span id="s-leader">raft term 12 · leader n2</span>
-    <span class="sp"></span><span id="s-p99">p99 —</span><span id="s-prof">profile: balanced</span><span>agent: on</span>
+    <span>sample data</span><span id="s-nodes">6/6 nodes</span><span id="s-leader">raft term 12 · leader n2</span>
+    <span class="sp"></span><span id="s-p99">p99 —</span><span class="x" id="s-prof">profile: balanced</span><span class="x">agent: scripted</span>
   </footer>
 </div>
 <div class="tip" id="tip"></div>
@@ -456,7 +462,7 @@ function detail(){
   $('detail').innerHTML='<h3><span class="dot '+(n.down?'bad':'ok')+'" style="width:8px;height:8px;display:inline-block"></span>'+n.id+'</h3><div class="role">'+n.sub+' · '+role+'</div>'+
   '<div class="kv"><span>CPU</span><b id="d-cpu"></b><div class="meter"><i id="d-meter"></i></div>'+
   '<span>p99 write</span><b id="d-p99"></b><span>shards led</span><b>'+(n.down?0:n.id===leader?2:1)+'</b><span>memtable</span><b>'+(S.profile==='write-heavy'?'38 / 64 MB':'11 / 16 MB')+'</b></div>'+
-  '<div class="btnrow">'+(n.down?'<button class="btn" id="b-heal">Restore '+n.id+'</button>':'<button class="btn danger" id="b-fail">Fail '+n.id+'</button>')+'<button class="btn" id="b-trace">Traces</button></div>';
+  '<div class="btnrow">'+(n.down?'<button class="btn" id="b-heal">Restore '+n.id+'</button>':'<button class="btn danger" id="b-fail">Simulate failure</button>')+'<button class="btn" id="b-trace">Traces</button></div>';
   if($('b-fail'))$('b-fail').onclick=function(){fail(n.id)};
   if($('b-heal'))$('b-heal').onclick=function(){heal(n.id)};
   $('b-trace').onclick=function(){openView('traces')};
@@ -532,7 +538,7 @@ function traces(){
   var list=[];for(var i=0;i<9;i++){var q=queries[i%3],d=q.hops.reduce(function(s,h){return s+h[2]},0)*(S.target/21*.6+.4)*(.7+R()*.9);list.push({q:q,d:d,id:Math.floor(R()*1e5).toString(16)})}
   list.sort(function(a,b){return b.d-a.d});var mx=list[0].d;
   $('tlist').innerHTML=list.map(function(t,i){return '<tr data-t="'+i+'"><td style="color:var(--t3)">q_'+t.id+'</td><td>'+t.q.name+'</td><td><span class="bar" style="width:'+Math.round(t.d/mx*160)+'px"></span></td><td>'+t.d.toFixed(2)+' ms</td></tr>'}).join('');
-  [].forEach.call($('tlist').querySelectorAll('tr'),function(tr){tr.onclick=function(){var t=list[+tr.dataset.t];$('t-h').textContent='Trace q_'+t.id+' · '+t.q.name;waterfall($('t-wf'),t.q.hops,Math.max(.45,S.target/21))}});
+  [].forEach.call($('tlist').querySelectorAll('tr'),function(tr){tr.onclick=function(){var t=list[+tr.dataset.t];$('t-h').textContent='Example trace q_'+t.id+' · '+t.q.name;waterfall($('t-wf'),t.q.hops,Math.max(.45,S.target/21))}});
   $('tlist').querySelector('tr').click();
 }
 
@@ -544,15 +550,15 @@ var settings=[
   {k:'L0 compaction trigger',v:'4 tables',to:'4 tables',why:'healthy',st:'ok'}
 ];
 function tuneTable(){
-  $('tune').innerHTML=settings.map(function(s,i){return '<tr><td>'+s.k+'</td><td class="v">'+(s.st==='applied'?s.to:s.v)+(s.st==='proposed'?' <span style="color:var(--t3)">→ '+s.to+'</span>':'')+'</td><td style="color:var(--t2)">'+s.why+'</td><td><span class="pill '+(s.st==='applied'?'good':s.st==='ok'?'good':'info')+'">'+(s.st==='ok'?'ok':s.st)+'</span></td><td>'+(s.st==='proposed'?'<button class="btn" data-apply="'+i+'">Apply</button>':'')+'</td></tr>'}).join('');
+  $('tune').innerHTML=settings.map(function(s,i){return '<tr><td>'+s.k+'</td><td class="v">'+(s.st==='applied'?s.to:s.v)+(s.st==='proposed'?' <span style="color:var(--t3)">→ '+s.to+'</span>':'')+'</td><td style="color:var(--t2)">'+s.why+'</td><td><span class="pill '+(s.st==='applied'?'good':s.st==='ok'?'good':'info')+'">'+(s.st==='ok'?'ok':'example · '+s.st)+'</span></td><td>'+(s.st==='proposed'?'<button class="btn" data-apply="'+i+'">Apply</button>':'')+'</td></tr>'}).join('');
   [].forEach.call($('tune').querySelectorAll('[data-apply]'),function(b){b.onclick=function(){apply(+b.dataset.apply)}});
   var n=settings.filter(function(s){return s.st==='proposed'}).length;$('tune-badge').textContent=n;$('tune-badge').style.display=n?'grid':'none';
   $('profile').textContent=S.profile;$('s-prof').textContent='profile: '+S.profile;
 }
 function apply(i){
   var s=settings[i];if(s.st!=='proposed')return;s.st='applied';s.fx();tuneTable();
-  log('AGENT','tuner',s.k+' '+s.v+' → '+s.to+' · applied, measuring');
-  [].forEach.call(document.querySelectorAll('.prop[data-i="'+i+'"]'),function(p){p.classList.add('done');p.querySelector('.state').textContent='applied · measuring'});
+  log('AGENT','tuner',s.k+' '+s.v+' → '+s.to+' · applied in this demo');
+  [].forEach.call(document.querySelectorAll('.prop[data-i="'+i+'"]'),function(p){p.classList.add('done');p.querySelector('.state').textContent='applied in demo'});
 }
 
 /* ── failover ── */
@@ -560,7 +566,7 @@ function fail(id){
   var n=byId[id];n.down=true;n.g.classList.add('down');log('ERROR',id,'heartbeat lost · node unreachable');
   if(id===leader){
     setTimeout(function(){log('WARN','raft','election timeout · term '+(term+1)+' · candidates n1, n3')},500);
-    setTimeout(function(){term++;leader='n1';relabel();log('INFO','raft','n1 elected leader · term '+term+' · 0 acked writes lost');
+    setTimeout(function(){term++;leader='n1';relabel();log('INFO','raft','n1 elected leader · term '+term);
       edges=edges.filter(function(e){
         var gone=(e.a===id&&e.b==='n1')||(e.a==='app'&&e.b===id);
         if(gone)e.el.remove();
@@ -569,13 +575,13 @@ function fail(id){
       edges.forEach(function(e){if(e.a===id&&e.kind==='raft')e.a='n1'});
       edges.push({a:'n1',b:id,kind:'raft',base:0.9,mb:31,el:mk('path',{class:'edge'},gE)});
       $('s-leader').textContent='raft term '+term+' · leader n1';
-      bot('n2 went down. n1 won the election in term '+term+' after ~1.2 s; no acknowledged writes were lost because every one was on a quorum before OK. Writes to shards 3 and 4 now route to n1.');
+      bot('In this demo, n2 went down and n1 took over in term '+term+'. That’s the plan: a write is copied to most machines before OK, so losing one doesn’t lose the write. youdaheDB runs on one machine today.');
     },1400);
   }
   $('s-nodes').textContent=nodes.filter(function(x){return !x.client&&!x.down}).length+'/6 nodes';
   styleEdges();detail();treeNodes();
 }
-function heal(id){byId[id].down=false;byId[id].g.classList.remove('down');log('INFO',id,'rejoined as follower · catching up 3,104 entries');
+function heal(id){byId[id].down=false;byId[id].g.classList.remove('down');log('INFO',id,'rejoined as follower');
   if(!edges.some(function(e){return e.a==='app'&&e.b===id}))edges.push({a:'app',b:id,kind:'client',base:1.2,mb:20,el:mk('path',{class:'edge'},gE)});
   $('s-nodes').textContent=nodes.filter(function(x){return !x.client&&!x.down}).length+'/6 nodes';relabel();styleEdges();detail();treeNodes()}
 function relabel(){nodes.forEach(function(n){if(!n.client)n.subEl.textContent=n.down?'down':(n.id===leader?'leader':'follower')})}
@@ -585,7 +591,7 @@ function bot(html,props){
   var c=$('chat'),t=document.createElement('div');t.className='msg bot';t.innerHTML='<span class="who"><i></i>agent</span><div class="typing"><i></i><i></i><i></i></div>';c.appendChild(t);c.scrollTop=c.scrollHeight;
   setTimeout(function(){
     var h='<span class="who"><i></i>agent</span>'+html;
-    (props||[]).forEach(function(i){var s=settings[i];h+='<div class="prop'+(s.st==='applied'?' done':'')+'" data-i="'+i+'"><div class="ph"><b>'+s.k+' → '+s.to+'</b><span class="state">'+(s.st==='applied'?'applied · measuring':'proposed')+'</span></div><div class="pb">'+s.why+'</div><div class="pf"><button class="btn pri" data-a="'+i+'">Apply</button><button class="btn" data-why="'+i+'">Show trace</button></div></div>'});
+    (props||[]).forEach(function(i){var s=settings[i];h+='<div class="prop'+(s.st==='applied'?' done':'')+'" data-i="'+i+'"><div class="ph"><b>'+s.k+' → '+s.to+'</b><span class="state">'+(s.st==='applied'?'applied in demo':'proposed')+'</span></div><div class="pb">'+s.why+'</div><div class="pf"><button class="btn pri" data-a="'+i+'">Apply</button><button class="btn" data-why="'+i+'">Show trace</button></div></div>'});
     t.innerHTML=h;
     [].forEach.call(t.querySelectorAll('[data-a]'),function(b){b.onclick=function(){apply(+b.dataset.a)}});
     [].forEach.call(t.querySelectorAll('[data-why]'),function(b){b.onclick=function(){openView('traces')}});
@@ -595,11 +601,11 @@ function bot(html,props){
 function you(t){var c=$('chat'),m=document.createElement('div');m.className='msg you';m.textContent=t;c.appendChild(m);c.scrollTop=c.scrollHeight}
 function answer(q){
   var s=q.toLowerCase();you(q);
-  if(/game|write|ingest|chat|log/.test(s)){bot('Got it, write-heavy. Right now <code>92%</code> of ops are writes, the memtable flushes every 4 s and p99 write is <code>'+S.target.toFixed(1)+' ms</code>. Two changes, both safe: fsync still happens before every OK.',[0,1])}
+  if(/game|write|ingest|chat|log/.test(s)){bot('Got it, write-heavy. In this sample, <code>92%</code> of ops are writes, the memtable flushes every 4 s and p99 write is <code>'+S.target.toFixed(1)+' ms</code>. Here are two suggestions. Writes would still be on disk before OK.',[0,1])}
   else if(/slow|p99|latency|why/.test(s)){bot('The slowest hop is the edge scan on shard 3 (<code>58%</code> of the query). It reads L0 and L1 because 4 L0 tables overlap. Bigger memtables mean fewer L0 files; misses can skip disk with more Bloom bits.',[0,2]);openView('traces')}
   else if(/read|search|lookup|miss/.test(s)){bot('31% of reads ask for keys that don’t exist. More Bloom bits let those answer from memory.',[2])}
-  else if(/down|fail|n2|leader|outage/.test(s)){bot('Click <code>n2</code> on the map and hit <b>Fail n2</b> to see it. n1 and n3 hold a quorum, so a new leader takes over in about a second and no acknowledged write is lost.');select('n2')}
-  else{bot('Cluster is healthy: 6 nodes, leader <code>'+leader+'</code> in term '+term+', p99 write <code>'+S.target.toFixed(1)+' ms</code>. Tell me what you’re building and I’ll tune for it.')}
+  else if(/down|fail|n2|leader|outage/.test(s)){bot('Press <b>Simulate failure</b> on n2 to see the plan: n1 and n3 still agree, so one of them takes over. This isn’t built yet.');select('n2')}
+  else{bot('I’m a scripted demo with a few set answers. Try one of the suggestions below.')}
 }
 $('ask').addEventListener('keydown',function(e){if(e.key==='Enter'&&this.value.trim()){answer(this.value.trim());this.value=''}});
 [].forEach.call($('sugg').querySelectorAll('button'),function(b){b.onclick=function(){answer(b.textContent)}});
@@ -647,7 +653,7 @@ setInterval(tick,1000);setInterval(spawn,reduce?1e9:120);
 /* ── boot ── */
 loadQuery(0);tuneTable();styleEdges();tick();flows();select('n2');openView('network');animate();
 for(var k=0;k<14;k++){var r=routine[k%routine.length]();log(r[0],r[1],r[2])}
-setTimeout(function(){bot('Watching <b>social-graph</b>. Cross-region replication n2 → n4/n5 is the slowest flow (~40 ms) and 92% of traffic is writes. Describe your app and I’ll tune for it, or click a node to inspect it.')},reduce?0:1200);
+setTimeout(function(){bot('This is a design preview. The cluster, numbers and answers are all made up. Click a node, or pick a question below to see where we’re headed.')},reduce?0:1200);
 
 /* hooks for the recording script */
 window.ydb={answer:answer,openView:openView,select:select,fail:fail,heal:heal,apply:apply,loadQuery:loadQuery,run:run};
