@@ -90,6 +90,8 @@ flowchart LR
 
 The first answer wins, because each step holds older data than the one before it. "Deleted" is an answer. Before a file is read, its Bloom filter gets to rule it out.
 
+In the Rust library, after 0.1.9, `get_traced` returns the same answer with a list of these steps and how long each took ([docs/trace.md](trace.md)). A plain `get` is compiled without it. Writes, scans and the wire protocol have no traces yet.
+
 ## Memory to disk, and what a crash leaves
 
 ```mermaid
