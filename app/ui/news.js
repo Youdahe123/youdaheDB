@@ -7,15 +7,17 @@
 (function () {
   'use strict';
   var NEWS = {
-    version: '0.1.9',
-    title: 'youdaheDB is on Windows',
+    version: '0.1.10',
+    title: 'Backups, faster bulk writes, clearer errors',
     items: [
-      { h: 'The Windows app is here (beta)', p: 'The same database, screens and SDKs, on 64-bit Windows 10 and 11. Know someone on Windows? Send them to youdahedb.dev.' },
-      { h: 'Safer after a crash', p: 'We fixed rare cases where a crash, a power cut or a failed disk write could lose saved data or stop a database from opening.' },
-      { h: 'New collections show up in Data', p: 'Save your first document from code, then open Data: its collection is there, with no restart.' }
+      { h: 'Back up and restore', p: 'Copy a whole database to a folder, check it, and restore it. It’s a command of the standalone server; the app has no button for it. See docs/backup.md on GitHub.' },
+      { h: 'Write a lot at once', p: 'Send up to 10,000 writes in one batch from Python, TypeScript or Rust. All of them are saved, or none.' },
+      { h: 'SQL errors show you where', p: 'Query marks the word an error is about, like a misspelled column. Errors about the whole statement mark nothing.' },
+      { h: 'Cancel really stops a SELECT', p: 'The server stops reading too, instead of finishing in the background. Writes always finish.' },
+      { h: 'You hear about updates sooner', p: 'The app now checks each time it opens. To check yourself, press ⌘K and choose Check for updates now.' }
     ],
     // one question about this release, answered in the app (ask.js)
-    ask: 'Did installing or updating give you any trouble?'
+    ask: 'What should youdaheDB do next?'
   };
   var SEEN = 'youdahedb.news.seen';
   // Any of these was saved by an earlier launch, so this isn't a new install.

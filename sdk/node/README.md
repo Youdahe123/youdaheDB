@@ -50,7 +50,7 @@ await db.batch([
 ```
 
 A batch takes at most 10,000 operations and about 4 MiB, so split bigger loads.
-It needs a youdaheDB server newer than 0.1.9.
+It needs a youdaheDB server 0.1.10 or newer.
 
 `docs(collection, { after, limit })` returns a page with `rows` as key/value
 pairs and `next` as a cursor or null. Document operations include insert,

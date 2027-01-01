@@ -6,6 +6,22 @@ GitHub Release. The tag must match the version in `Cargo.toml`,
 `app/src-tauri/tauri.conf.json`, `sdk/python/pyproject.toml` and
 `sdk/node/package.json`.
 
+## Each release
+
+1. Bump the version in those four files, in `app/src-tauri/Cargo.toml`, in both
+   `Cargo.lock` files and `sdk/node/package-lock.json`, in `VERSION_FALLBACK`
+   in `app/ui/tutorial.js`, and in the download commands in `README.md`.
+2. If there is news for app users, update `app/ui/news.js`. Write the release
+   notes in `docs/releases/X.Y.Z.md`. Update what the docs say isn't released
+   yet.
+3. Merge to `main` and wait for CI and QA to pass there. The workflow refuses a
+   commit they haven't passed on.
+4. Tag that commit `vX.Y.Z` and push the tag.
+5. Put the written notes on the release, which starts with only a list of pull
+   requests: `gh release edit vX.Y.Z --notes-file docs/releases/X.Y.Z.md`
+6. Press Release on the site's admin page. Until then the download page and the
+   app's update notice stay on the old version ([beta/README.md](../beta/README.md)).
+
 ## Signing the Mac app
 
 Without Apple secrets the app and the `youdahedb-server` inside it are ad-hoc
@@ -62,23 +78,32 @@ normal one.
 
 ### npm
 
-Use trusted publishing (OIDC). Publishing with a token failed with `EOTP` for
-v0.1.6, and npm is removing direct publishing with tokens in January 2027.
+Use trusted publishing (OIDC). Every publish with a token since v0.1.6 has
+failed with `EOTP`, and npm plans to end direct publishing with tokens on
+February 28, 2027.
+
+npm expires a publisher that hasn't published once within 2 days; you then have
+to delete it and add it again. So add each one just before its first use.
 
 1. On npmjs.com > youdahedb > Settings > Trusted publishing, add a GitHub
    Actions publisher: organization or user `Youdahe123`, repository
-   `youdaheDB`, workflow filename `release.yml`, environment empty, and allow
-   `npm publish` (new publishers only get `npm stage publish` by default).
-2. Add a second one the same way for `npm-publish.yml`, the workflow that
-   publishes an existing release to npm by hand.
-3. `gh variable set NPM_TRUSTED_PUBLISHING --body true --repo Youdahe123/youdaheDB`
-4. `gh secret delete NPM_TOKEN --repo Youdahe123/youdaheDB`, and revoke the
+   `youdaheDB`, workflow filename `npm-publish.yml`, environment empty, and
+   tick `npm publish` (only `npm stage publish` is allowed by default).
+2. `gh variable set NPM_TRUSTED_PUBLISHING --body true --repo Youdahe123/youdaheDB`
+3. `gh secret delete NPM_TOKEN --repo Youdahe123/youdaheDB`, and revoke the
    token on npmjs.com.
-5. Publish within 2 days: npm expires a publisher that hasn't published once
-   by then, and you have to delete it and add it again.
+4. Test it with a release npm doesn't have yet:
+   `gh workflow run npm-publish.yml --repo Youdahe123/youdaheDB -f tag=vX.Y.Z`
+5. Within 2 days before the next release, add a second publisher the same way
+   for `release.yml`.
 6. Optionally, under the package's Settings > Publishing access, choose
-   "Require two-factor authentication and disallow tokens".
+   "Require two-factor authentication and disallow tokens". Trusted publishing
+   keeps working.
 
-As long as `NPM_TOKEN` is set, the job uses the token. Without it, the job uses
-OIDC when `NPM_TRUSTED_PUBLISHING` is `true`. In both cases the package is
+When `NPM_TRUSTED_PUBLISHING` is `true`, both workflows use OIDC and ignore
+`NPM_TOKEN`. Otherwise they use the token. In both cases the package is
 published with provenance.
+
+If only the npm job fails, the GitHub release and PyPI are already out and
+correct, and `npm install youdahedb` keeps giving the previous version. Fix the
+setup, then use "Re-run failed jobs", or run `npm-publish.yml` with the tag.

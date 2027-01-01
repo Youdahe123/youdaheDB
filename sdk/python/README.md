@@ -55,7 +55,7 @@ db.batch([
 ```
 
 A batch takes at most 10,000 operations and about 4 MiB, so split bigger loads.
-It needs a youdaheDB server newer than 0.1.9.
+It needs a youdaheDB server 0.1.10 or newer.
 
 Use `docs(collection, after=cursor, limit=100)` to page. Each page contains
 `rows` as key/value pairs and `next` as a cursor or None. Document operations

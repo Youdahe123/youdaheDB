@@ -86,11 +86,11 @@ No Rust needed: every [release](https://github.com/Youdahe123/youdaheDB/releases
 
 ```
 # pick your platform from the release page, e.g. Apple Silicon:
-curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/youdahedb-0.1.2-aarch64-apple-darwin.tar.gz
-curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.2/SHA256SUMS
+curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.10/youdahedb-0.1.10-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/Youdahe123/youdaheDB/releases/download/v0.1.10/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS     # Linux: sha256sum --ignore-missing -c SHA256SUMS
-tar xzf youdahedb-0.1.2-aarch64-apple-darwin.tar.gz
-cd youdahedb-0.1.2-aarch64-apple-darwin
+tar xzf youdahedb-0.1.10-aarch64-apple-darwin.tar.gz
+cd youdahedb-0.1.10-aarch64-apple-darwin
 
 ./youdahedb-server &
 ./youdahedb-cli put greeting "hello world"

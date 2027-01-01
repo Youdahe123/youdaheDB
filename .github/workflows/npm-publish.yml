@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write   # provenance
+      id-token: write   # provenance, and trusted publishing
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -37,6 +37,7 @@ jobs:
           grep " youdahedb-$V.tgz\$" SHA256SUMS | sha256sum -c -
       - name: Publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # empty with trusted publishing: npm then uses the job's id-token
+          NODE_AUTH_TOKEN: ${{ vars.NPM_TRUSTED_PUBLISHING != 'true' && secrets.NPM_TOKEN || '' }}
           TAG: ${{ inputs.tag }}
         run: npm publish "./dist/youdahedb-${TAG#v}.tgz" --provenance --access public

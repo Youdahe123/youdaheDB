@@ -78,7 +78,7 @@ with Tauri commands (`db_*`, `kv_*`). Nothing is mocked.
   Run `traverse friends ada 2 out knows`. Depth is 1–16. Direction can be
   `out` (default), `in` or `both`. Omit the label to follow any edge.
   **Cancel** interrupts the editor connection and discards late results.
-  A running SELECT stops on servers newer than 0.1.9; other work already
+  A running SELECT stops on servers from 0.1.10 on; other work already
   dispatched may finish.
   Results as a table or JSON, Load more for the next page, a history in the
   explorer. Parse errors point at the column. [SQL](../docs/sql.md) supports
