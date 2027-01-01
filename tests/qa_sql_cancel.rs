@@ -184,6 +184,12 @@ impl Env for GateEnv {
     fn exists(&self, p: &Path) -> bool {
         self.0.exists(p)
     }
+    fn is_plain_file(&self, path: &Path) -> io::Result<bool> {
+        self.0.is_plain_file(path)
+    }
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        self.0.real_path(path)
+    }
     fn sync_dir(&self, p: &Path) -> io::Result<()> {
         self.0.sync_dir(p)
     }

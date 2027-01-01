@@ -103,6 +103,13 @@ pub trait Env: Send + Sync + 'static {
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     fn exists(&self, path: &Path) -> bool;
+    /// Whether `path` is a plain file, after following links. Asked before
+    /// opening a file that came from someone else: a device can be read
+    /// forever, and opening a pipe waits for a writer.
+    fn is_plain_file(&self, path: &Path) -> io::Result<bool>;
+    /// The one real path of something that exists: absolute, with links and
+    /// `..` resolved.
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf>;
     /// Make the directory entry for `path` durable by syncing its parent
     /// directory (an empty parent means "."). A no-op where unsupported.
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
@@ -463,6 +470,14 @@ impl Env for StdEnv {
 
     fn exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+
+    fn is_plain_file(&self, path: &Path) -> io::Result<bool> {
+        Ok(std::fs::metadata(path)?.is_file())
+    }
+
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        std::fs::canonicalize(path)
     }
 
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
