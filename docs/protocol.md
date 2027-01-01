@@ -1,6 +1,6 @@
 # youdaheDB wire protocol, versions 1 to 4
 
-The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)) version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)) and version 4 [batch writes](#batch-writes) ([#212](https://github.com/Youdahe123/youdaheDB/issues/212)); everything else is the same in all four. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
+The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)), version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)) and version 4 [batch writes](#batch-writes) ([#212](https://github.com/Youdahe123/youdaheDB/issues/212)); everything else is the same in all four. Version 4 ships after 0.1.9; that release speaks 1 to 3. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
 
 ## Frames
 
@@ -117,7 +117,7 @@ One more is answered `BUSY` and closed. Retry with backoff.
 | `0x29` | GRAPH_TRAVERSE | see [Traversals](#traversals) | TRAVERSAL |
 | `0x7F` | STARTTLS | reserved | – |
 
-Kinds `0x10`–`0x1B` need version 2 kinds `0x20`–`0x29` version 3, and kind `0x08` version 4. On an older connection they are answered `BAD_REQUEST`, or `TOO_LARGE` if a field is over the decode limits, and the connection stays open.
+Kinds `0x10`–`0x1B` need version 2, kinds `0x20`–`0x29` version 3, and kind `0x08` version 4. On an older connection they are answered `BAD_REQUEST`, or `TOO_LARGE` if a field is over the decode limits, and the connection stays open.
 
 Keys are at most 64 KiB and values at most 4 MiB; larger ones are answered `TOO_LARGE`. Keys compare as Rust strings: byte order of their UTF-8, with no Unicode normalization. Keys starting with a zero byte are reserved for the server's own data (documents live there): GET, PUT and DELETE of one are answered `BAD_REQUEST`, and SCAN skips them. Upgrading: a database written before #127 that holds such keys keeps them on disk, but they can no longer be read through the key-value API. An unknown or reserved kind is answered `BAD_REQUEST`, and the connection stays open.
 
