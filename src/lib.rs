@@ -62,6 +62,8 @@ mod rate;
 mod record;
 pub mod scram;
 pub mod server;
+#[allow(dead_code)] // until the server records requests
+mod slowlog;
 mod sstable;
 pub mod trace;
 pub mod users;

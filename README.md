@@ -703,6 +703,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | Consistent hash ring — 256 virtual nodes (not yet wired in) | ✅ built | |
 | Benchmark harness — seeded workloads, latency percentiles, amplification, Redis comparison | ✅ built | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
 | Traces: what a `get` did and how long each step took, from the Rust library ([format](docs/trace.md)); writes and scans are next | 🚧 in progress | [#104](https://github.com/Youdahe123/youdaheDB/issues/104) |
+| Slow-query log: what was slow in the last hour, and why. The in-memory store is written; the server doesn't use it yet | 🚧 in progress | [#108](https://github.com/Youdahe123/youdaheDB/issues/108) |
 | MANIFEST — durable live-table set, atomic flush and compaction commits | ✅ built | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) |
 | WAL rotation — numbered segments, deleted after a flush commits | ✅ built | [#9](https://github.com/Youdahe123/youdaheDB/issues/9) |
 | Bloom filters — one per SSTable, stable hash, checked before the index | ✅ built | [#5](https://github.com/Youdahe123/youdaheDB/issues/5) |

@@ -92,6 +92,13 @@ The first answer wins, because each step holds older data than the one before it
 
 In the Rust library, after 0.1.9, `get_traced` returns the same answer with a list of these steps and how long each took ([docs/trace.md](trace.md)). A plain `get` is compiled without it. Writes, scans and the wire protocol have no traces yet.
 
+A log of slow requests is being built ([issue #108](https://github.com/Youdahe123/youdaheDB/issues/108)). Its store is written and tested, but not connected: no server records into it, and there is no way to read one yet. The store ([src/slowlog.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/slowlog.rs)) works like this:
+
+- Requests are grouped by shape. For SQL that is the parsed statement with `?` for every value, so the log never holds the values. Collection and column names do appear.
+- Each shape has counts for the last hour, in 5-minute buckets. Up to 256 shapes are counted by name, and the rest together under the kind of request.
+- Full entries, with their steps, stay while they fit in a fixed amount of memory. When it is full, the shape using the most loses its oldest entry first, but not its slowest of the last hour. So one busy query can't push out the others.
+- It is in memory only, so a restart empties it.
+
 ## Memory to disk, and what a crash leaves
 
 ```mermaid

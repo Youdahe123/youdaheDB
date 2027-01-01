@@ -43,14 +43,17 @@ enum Action {
         cols: Vec<At<String>>,
         conditions: Vec<(At<String>, String, At<Value>)>,
         order: Option<(At<String>, bool)>,
-        limit: usize,
+        /// `None` when the statement has no LIMIT.
+        limit: Option<usize>,
     },
 }
 
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
-    params: std::slice::Iter<'a, Value>,
+    /// `None` when only the statement's form matters ([`shape`]): each `?`
+    /// then reads as 0, which is accepted wherever a value is.
+    params: Option<std::slice::Iter<'a, Value>>,
 }
 impl Parser<'_> {
     fn skip(&mut self) {
@@ -119,11 +122,11 @@ impl Parser<'_> {
     }
     fn literal(&mut self, at: usize) -> Result<Value> {
         if self.eat("?") {
-            return self
-                .params
-                .next()
-                .cloned()
-                .ok_or_else(|| self.error_at(at, "parameter"));
+            let value = match &mut self.params {
+                Some(params) => params.next().cloned(),
+                None => Number::parse("0").map(Value::Number),
+            };
+            return value.ok_or_else(|| self.error_at(at, "parameter"));
         }
         if self.eat("NULL") {
             return Ok(Value::Null);
@@ -279,15 +282,16 @@ impl Parser<'_> {
             let limit = if self.eat("LIMIT") {
                 let At { v, at } = self.value()?;
                 match v {
-                    Value::Number(n) => n
-                        .as_i64()
-                        .filter(|n| (0..=1000).contains(n))
-                        .ok_or_else(|| self.error_at(at, "LIMIT 0 to 1000"))?
-                        as usize,
+                    Value::Number(n) => Some(
+                        n.as_i64()
+                            .filter(|n| (0..=1000).contains(n))
+                            .ok_or_else(|| self.error_at(at, "LIMIT 0 to 1000"))?
+                            as usize,
+                    ),
                     _ => return Err(self.error_at(at, "integer limit")),
                 }
             } else {
-                1000
+                None
             };
             Action::Select {
                 cols,
@@ -303,7 +307,7 @@ impl Parser<'_> {
         if self.pos != self.text.len() {
             return Err(self.error("end of statement"));
         }
-        if self.params.len() != 0 {
+        if self.params.as_ref().is_some_and(|p| p.len() != 0) {
             // about the parameters, not a place in the text
             return Err("expected fewer parameters".into());
         }
@@ -312,15 +316,85 @@ impl Parser<'_> {
 }
 
 pub fn parse(text: &str, params: &[Value]) -> Result<Statement> {
+    parse_with(text, Some(params.iter()))
+}
+
+fn parse_with(text: &str, params: Option<std::slice::Iter<Value>>) -> Result<Statement> {
     if text.len() > 65536 {
         return Err("SQL exceeds 64 KiB".into());
     }
     Parser {
         text,
         pos: 0,
-        params: params.iter(),
+        params,
     }
     .statement()
+}
+
+/// The statement with `?` for every value, so the same query with different
+/// values has one shape (#108). `None` if it doesn't parse: then nothing in
+/// it can be told apart from a value, and no part of it may be shown.
+///
+/// It is written out from the parsed statement, never by editing the text.
+/// Only names, and words from this function, can appear in it.
+#[cfg_attr(not(test), expect(dead_code))] // until the server records requests
+pub(crate) fn shape(text: &str) -> Option<String> {
+    fn names(list: &[At<String>]) -> String {
+        let list: Vec<&str> = list.iter().map(|name| name.v.as_str()).collect();
+        list.join(", ")
+    }
+    let Statement { table, action } = parse_with(text, None).ok()?;
+    let table = table.v;
+    Some(match action {
+        Action::Create(fields, conditional) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(name, kind)| format!("{} {kind}", name.v))
+                .collect();
+            let conditional = if conditional { "IF NOT EXISTS " } else { "" };
+            format!("CREATE TABLE {conditional}{table} ({})", fields.join(", "))
+        }
+        Action::Insert(fields) => {
+            let values = vec!["?"; fields.len()].join(", ");
+            let columns: Vec<At<String>> = fields.into_iter().map(|(name, _)| name).collect();
+            format!(
+                "INSERT INTO {table} ({}) VALUES ({values})",
+                names(&columns)
+            )
+        }
+        Action::Update(_, fields) => {
+            let fields: Vec<String> = fields.iter().map(|(k, _)| format!("{} = ?", k.v)).collect();
+            format!("UPDATE {table} SET {} WHERE id = ?", fields.join(", "))
+        }
+        Action::Delete(_) => format!("DELETE FROM {table} WHERE id = ?"),
+        Action::Select {
+            cols,
+            conditions,
+            order,
+            limit,
+        } => {
+            let cols = if cols.is_empty() {
+                "*".into()
+            } else {
+                names(&cols)
+            };
+            let mut out = format!("SELECT {cols} FROM {table}");
+            for (i, (name, op, _)) in conditions.iter().enumerate() {
+                let word = if i == 0 { "WHERE" } else { "AND" };
+                out += &format!(" {word} {} {op} ?", name.v);
+            }
+            if let Some((name, descending)) = order {
+                out += &format!(" ORDER BY {}", name.v);
+                if descending {
+                    out += " DESC";
+                }
+            }
+            if limit.is_some() {
+                out += " LIMIT ?";
+            }
+            out
+        }
+    })
 }
 
 /// Refuses a repeated column, pointing at the repeat.
@@ -590,6 +664,7 @@ impl Engine {
                     }
                 }
                 unique(text, cols.iter())?;
+                let limit = limit.unwrap_or(1000);
                 let numeric = matches!(schema.get("id"),Some(Value::String(t)) if t!="TEXT");
                 let mut after = None;
                 let mut scanned = 0;
@@ -689,3 +764,6 @@ impl Engine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
