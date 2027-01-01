@@ -7,6 +7,7 @@ use crate::env::{EnvRef, EnvThread};
 use crate::log::{log_error, panic_message};
 use crate::lsm::{unlink_inputs, Compaction, LsmTree, Options, Stats, COMPACTION_JOBS_PER_RUN};
 use crate::rate::{Bucket, Rate};
+use crate::trace::{Op, Recorder, Step, Trace, Tracer};
 
 /// A shared database: concurrent readers, one exclusive writer.
 ///
@@ -1042,6 +1043,43 @@ impl Engine {
     pub fn get(&self, key: &str) -> io::Result<Option<String>> {
         check_user_key(key)?;
         self.get_system(key)
+    }
+
+    /// [`Engine::get`], and a [`Trace`] of what it did: the lock wait, each
+    /// memtable and table it checked or skipped, and how long each took
+    /// (#104). The trace comes back even when the read fails.
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// let db = youdaheDB::Engine::open("data")?;
+    /// let (value, trace) = db.get_traced("user:1");
+    /// println!("{:?}\n{trace}", value?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn get_traced(&self, key: &str) -> (io::Result<Option<String>>, Trace) {
+        let mut rec = Recorder::new(&self.env, Op::Get);
+        let result = check_user_key(key).and_then(|()| {
+            let began = rec.now();
+            let tree = self.read();
+            rec.step(began, || Step::ReadLock);
+            tree?.get_with(key, &mut rec)
+        });
+        (result, rec.finish())
+    }
+
+    /// Runs `body` while readers have to wait, as a commit makes them.
+    #[cfg(test)]
+    pub(crate) fn with_readers_blocked(&self, body: impl FnOnce()) {
+        let _held = self.write_lock().unwrap();
+        body();
+    }
+
+    /// Freezes the memtable as a flush would, and leaves it there.
+    #[cfg(test)]
+    pub(crate) fn freeze_for_test(&self) {
+        let job = self.write_lock().unwrap().begin_flush(true).unwrap();
+        assert!(job.is_some(), "nothing to freeze");
     }
 
     /// [`Engine::get`] for reserved keys too.

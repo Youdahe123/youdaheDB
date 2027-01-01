@@ -2,7 +2,9 @@
 
 The system design of youdaheDB: what each part does, what it promises, and why it's built that way. The [docs page](https://youdahedb.dev/docs.html) has the same parts as a map you can click through, with a drawing for each.
 
-What runs today is one server on one machine. Everything under "Across machines" is planned, being built, or built and not connected yet; each part says which.
+What runs today is one server on one machine. Everything under "Across machines" is planned, being built, or built and not connected yet; each part says which. Query traces, encryption (TLS) and a hosted cloud aren't built.
+
+This describes the `main` branch. The latest release is 0.1.9, and what isn't in it yet is marked "after 0.1.9": backups, batch writes over the wire, and stopping a SELECT.
 
 ## The whole system
 
@@ -31,6 +33,7 @@ flowchart TB
     mem[Memtable]
     levels[(Levels L0 to L3)]
     manifest[(MANIFEST)]
+    backup[(Backup folder, after 0.1.9)]
   end
   env[Files, clock, randomness, threads: one interface]
   subgraph Later[Across machines, not connected yet]
@@ -44,6 +47,7 @@ flowchart TB
   commit -->|2. then memory| mem
   mem -->|flush| levels
   levels --- manifest
+  levels -->|copy| backup
   Storage --> env
 ```
 
@@ -69,7 +73,7 @@ sequenceDiagram
 Three things follow from this order:
 
 - A crash before the fsync may lose the write, and nobody was told it was saved.
-- A crash after the fsync and before OK may keep the write. The client doesn't know either way, which is why every operation is safe to repeat.
+- A crash after the fsync and before OK may keep the write. The client doesn't know either way, which is why a retry must be safe. Most writes end up the same when repeated; inserts and SQL are sent once.
 - Readers never see a write that a crash could take back.
 
 ## A read
@@ -85,6 +89,8 @@ flowchart LR
 ```
 
 The first answer wins, because each step holds older data than the one before it. "Deleted" is an answer. Before a file is read, its Bloom filter gets to rule it out.
+
+In the Rust library, after 0.1.9, `get_traced` returns the same answer with a list of these steps and how long each took ([docs/trace.md](trace.md)). A plain `get` is compiled without it. Writes, scans and the wire protocol have no traces yet.
 
 ## Memory to disk, and what a crash leaves
 
@@ -102,6 +108,39 @@ flowchart LR
 
 Merging files works the same way: new files first, then one MANIFEST line that swaps old for new, then the deletes.
 
+## Many writes at once
+
+*After 0.1.9.* `WRITE_BATCH`, new in protocol version 4, carries up to 10,000 puts, deletes, document upserts and document deletes in one message of about 4 MiB. The server checks them all, adds the index entries, and hands the engine one batch. That is one log frame and one fsync, so a crash or an error leaves all of it or none. An older server speaks version 3 at most, and the client says so instead of splitting the batch.
+
+It isn't a transaction: nothing in a batch can depend on what is already stored.
+
+## Stopping a SELECT
+
+*After 0.1.9.* A SELECT reads its collection in pages of up to 256 rows. Before each page the server looks at the connection, and if the client has closed it, the query stops and no answer is sent.
+
+What it can't do:
+
+- interrupt one page, however long. A page that crosses many recently deleted rows can take a while.
+- notice a client that vanished without closing, or one that has already sent another request behind the SELECT.
+- stop a write. Writes always finish.
+
+Servers up to 0.1.9 run the SELECT to its end.
+
+## Backup and restore
+
+*After 0.1.9.*
+
+```mermaid
+flowchart LR
+  flush[Flush memory] --> copy[Copy every live table and fsync it] --> check[Read each copy back] --> list[Write BACKUP, the list]
+```
+
+The list is the moment it becomes a backup. A folder without one was cut short, and is refused. Restoring goes the other way: check the whole backup, mark the new folder as unfinished, copy the tables, and write the real MANIFEST last. It never writes over a database.
+
+Tables never change, so nothing has to stop while they're copied. A merge that replaces one leaves the file in place until the backup ends, which can take the database to twice its size. The command needs the server stopped; `Engine::backup` works while the database is in use. Logins aren't in a backup, and it isn't encrypted.
+
+Not built: a backup of a running server over the network, copying only what changed, and restoring to a point in time.
+
 ## File formats
 
 All numbers are little-endian. Checksums are CRC-32, and in the log they're mixed with a random number that belongs to the file.
@@ -111,6 +150,7 @@ All numbers are little-endian. Checksums are CRC-32, and in the log they're mixe
 | Log frame | `[head_crc][count][body_len][body_crc][body]` |
 | Record | `[head_crc][key_len][val_len][body_crc][key][value]` |
 | SSTable | `[header][records][index][filter][crc][filter_offset][index_offset]` |
+| Backup list | text: `next`, `log`, one `table <id> <level> <size> <sha256>` line per table, then the SHA-256 of those lines |
 
 ## Keys
 
@@ -260,11 +300,11 @@ The window has no network access of its own. If a page inside it were ever trick
 2. If the network fails or the server says it’s busy, wait a random, growing time and try again on a new connection.
 3. Give up after a few tries with an error that says what kind of problem it was.
 
-Every operation can be repeated safely, so retrying is allowed. The catch: a repeated write can overwrite a newer value that someone else wrote in between.
+Most writes end up the same when repeated, so they are retried. The catch: a repeated write can overwrite a newer value that someone else wrote in between. Inserts and SQL are sent once, because a second try could give a different answer.
 
 | | |
 |---|---|
-| Tries | up to 5 in all |
+| Tries | Rust 5, Python and TypeScript 3 |
 | CLI output | text or JSON |
 | Checked by | one shared test script |
 
@@ -296,17 +336,19 @@ Agents get things wrong. Making it read-only on the server means a mistake, or a
 1. The first message says which versions the client speaks. The server picks the newest one both know.
 2. Requests can be sent back to back without waiting. Answers come in the same order.
 3. A length over the limit is refused before any memory is set aside for it.
+4. A batch is saved with one fsync, all of it or none. If one write in it is bad, the error names it and nothing is written. It needs version 4, which ships after 0.1.9.
 
 The version is agreed first because adding one later, once people have clients, breaks them.
 
 | | |
 |---|---|
-| Versions | 1 to 4 |
+| Versions | 1 to 4; release 0.1.9 speaks 1 to 3 |
 | Largest key | 64 KiB |
 | Largest value | 4 MiB |
+| Largest batch | 10,000 writes, about 4 MiB |
 | Before login | 4 KiB per message |
 
-[docs/protocol.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/protocol.md) · [src/wire.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/wire.rs) · [issue #19](https://github.com/Youdahe123/youdaheDB/issues/19)
+[docs/protocol.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/protocol.md) · [src/wire.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/wire.rs) · [src/docs/batch.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/docs/batch.rs) · [issue #19](https://github.com/Youdahe123/youdaheDB/issues/19) · [issue #212](https://github.com/Youdahe123/youdaheDB/issues/212)
 
 #### TCP server
 
@@ -389,6 +431,8 @@ Each index gets a new number. An old index that’s still being cleaned up can�
 1. Values go in separately from the statement, so text from a user can’t turn into SQL.
 2. The scan reads the collection in pages and keeps only the best rows it needs.
 3. The answer says how many rows were read, so a slow query is easy to spot.
+4. A syntax error says where it is, like “line 1, column 8”. After 0.1.9, so does any other error about one place, such as an unknown column.
+5. After 0.1.9, closing the connection stops a running SELECT before its next page. A page that has to cross many recently deleted rows can’t be interrupted. Writes always finish.
 
 No joins, totals or transactions yet. For large collections, use an index through the SDK’s find.
 
@@ -398,7 +442,7 @@ No joins, totals or transactions yet. For large collections, use an index throug
 | Rows read | up to 1 million |
 | Result | up to 4 MiB |
 
-[docs/sql.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/sql.md) · [src/docs/sql.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/docs/sql.rs)
+[docs/sql.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/sql.md) · [src/docs/sql.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/docs/sql.rs) · [issue #135](https://github.com/Youdahe123/youdaheDB/issues/135)
 
 #### Graph
 
@@ -585,7 +629,7 @@ An empty log file is fine after a crash. An empty MANIFEST would mean “no data
 1. Take a lock, so two programs can’t open the same folder.
 2. Load the live files, delete leftovers, and replay the logs that are still needed.
 3. Make a fresh copy of the newest log before trusting it, because the system may only have it in memory.
-4. If the disk itself is lost, restore a backup: a checked copy of every table. A backup that was cut short is refused.
+4. If the disk itself is lost, the log is lost with it. That’s what a backup is for (after 0.1.9).
 
 It’s tested by killing a real process over and over in the middle of writes, then checking every write that got an OK.
 
@@ -593,7 +637,28 @@ It’s tested by killing a real process over and over in the middle of writes, t
 |---|---|
 | Space needed to open | usually about 1 MiB |
 
-[src/lsm.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/lsm.rs) · [src/wal.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/wal.rs) · [src/backup.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/backup.rs) · [docs/backup.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/backup.md) · [tests/](https://github.com/Youdahe123/youdaheDB/tree/main/tests)
+[src/lsm.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/lsm.rs) · [src/wal.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/wal.rs) · [tests/](https://github.com/Youdahe123/youdaheDB/tree/main/tests)
+
+#### Backup and restore
+
+*Built, ships after 0.1.9.* Copies the whole database into a folder that can be checked, kept somewhere else, and turned back into a database.
+
+1. Save what’s in memory to a table, and note which tables are live. A merge that replaces one leaves the file alone until the copy is done.
+2. Copy each table with its SHA-256, then read the copy back. A table that is already damaged stops the backup, so it can’t quietly replace a good one.
+3. Write the BACKUP list last. It names every table with its level, size and SHA-256.
+4. A restore checks the whole backup first. It never writes over a database.
+
+Tables never change once written, so they can be copied while the database is in use. The cost is space: replaced tables stay until the backup ends, so the database can take up to twice its size. Backing up a running server over the network, copying only what changed, and going back to a point in time aren’t built.
+
+| | |
+|---|---|
+| Ships | after 0.1.9 |
+| The command | needs the server stopped |
+| From Rust | works while the database is in use |
+| Size | about that of the tables |
+| Encrypted | no |
+
+[docs/backup.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/backup.md) · [src/backup.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/backup.rs) · [issue #48](https://github.com/Youdahe123/youdaheDB/issues/48)
 
 ### Foundation
 
@@ -680,7 +745,7 @@ It isn’t connected to the engine yet, so today your data lives on one machine.
 | Heartbeat | every 50 ms |
 | Election | after 150 to 300 ms of silence |
 
-[src/raft/node.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/raft/node.rs) · [src/raft/storage.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/raft/storage.rs) · [issue #54](https://github.com/Youdahe123/youdaheDB/issues/54)
+[docs/raft.md](https://github.com/Youdahe123/youdaheDB/blob/main/docs/raft.md) · [src/raft/node.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/raft/node.rs) · [src/raft/storage.rs](https://github.com/Youdahe123/youdaheDB/blob/main/src/raft/storage.rs) · [issue #54](https://github.com/Youdahe123/youdaheDB/issues/54)
 
 <!-- /parts -->
 
@@ -693,4 +758,4 @@ A change to a format, a limit, the protocol or failure behaviour updates the des
 3. If the change moves the boxes or the order of a write, edit the diagrams here and the map in `web/docs-map.js`.
 4. Run `node --test beta/docs.test.mjs`.
 
-A part's `status` is `run` (works today), `built` (tested, not connected), `wip` or `plan`. It moves to `run` only when a user can use it.
+A part's `status` is `run` (works today), `next` (finished, in no release yet), `built` (tested, not connected), `wip` or `plan`. It moves to `run` only when a user can use it.
