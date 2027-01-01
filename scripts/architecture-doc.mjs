@@ -6,7 +6,7 @@ import vm from "node:vm";
 
 const at = (p) => new URL(`../${p}`, import.meta.url);
 export const DOC = at("docs/architecture.md");
-const STATUS = { run: "Runs today", built: "Built, not connected", wip: "Being built", plan: "Planned", example: "An example you can run", tested: "Runs on every change" };
+const STATUS = { run: "Runs today", built: "Built, not connected", wip: "Being built", plan: "Planned", next: "Built, ships after 0.1.9", example: "An example you can run", tested: "Runs on every change" };
 
 export function parts() {
   const window = {};
