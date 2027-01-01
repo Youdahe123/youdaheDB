@@ -2,9 +2,9 @@
 
 The system design of youdaheDB: what each part does, what it promises, and why it's built that way. The [docs page](https://youdahedb.dev/docs.html) has the same parts as a map you can click through, with a drawing for each.
 
-What runs today is one server on one machine. Everything under "Across machines" is planned, being built, or built and not connected yet; each part says which. Query traces, encryption (TLS) and a hosted cloud aren't built.
+What runs today is one server on one machine. Everything under "Across machines" is planned, being built, or built and not connected yet; each part says which. Traces of whole queries, encryption (TLS) and a hosted cloud aren't built.
 
-This describes the `main` branch. The latest release is 0.1.9, and what isn't in it yet is marked "after 0.1.9": backups, batch writes over the wire, and stopping a SELECT.
+This describes release 0.1.10. Backups, batch writes over the wire, stopping a SELECT and read traces are new in it.
 
 ## The whole system
 
@@ -33,7 +33,7 @@ flowchart TB
     mem[Memtable]
     levels[(Levels L0 to L3)]
     manifest[(MANIFEST)]
-    backup[(Backup folder, after 0.1.9)]
+    backup[(Backup folder)]
   end
   env[Files, clock, randomness, threads: one interface]
   subgraph Later[Across machines, not connected yet]
@@ -90,7 +90,7 @@ flowchart LR
 
 The first answer wins, because each step holds older data than the one before it. "Deleted" is an answer. Before a file is read, its Bloom filter gets to rule it out.
 
-In the Rust library, after 0.1.9, `get_traced` returns the same answer with a list of these steps and how long each took ([docs/trace.md](trace.md)). A plain `get` is compiled without it. Writes, scans and the wire protocol have no traces yet.
+In the Rust library, `get_traced` returns the same answer with a list of these steps and how long each took ([docs/trace.md](trace.md)). A plain `get` is compiled without it. Writes, scans and the wire protocol have no traces yet.
 
 ## Memory to disk, and what a crash leaves
 
@@ -110,13 +110,13 @@ Merging files works the same way: new files first, then one MANIFEST line that s
 
 ## Many writes at once
 
-*After 0.1.9.* `WRITE_BATCH`, new in protocol version 4, carries up to 10,000 puts, deletes, document upserts and document deletes in one message of about 4 MiB. The server checks them all, adds the index entries, and hands the engine one batch. That is one log frame and one fsync, so a crash or an error leaves all of it or none. An older server speaks version 3 at most, and the client says so instead of splitting the batch.
+`WRITE_BATCH`, new in protocol version 4 (release 0.1.10), carries up to 10,000 puts, deletes, document upserts and document deletes in one message of about 4 MiB. The server checks them all, adds the index entries, and hands the engine one batch. That is one log frame and one fsync, so a crash or an error leaves all of it or none. An older server speaks version 3 at most, and the client says so instead of splitting the batch.
 
 It isn't a transaction: nothing in a batch can depend on what is already stored.
 
 ## Stopping a SELECT
 
-*After 0.1.9.* A SELECT reads its collection in pages of up to 256 rows. Before each page the server looks at the connection, and if the client has closed it, the query stops and no answer is sent.
+A SELECT reads its collection in pages of up to 256 rows. Before each page the server looks at the connection, and if the client has closed it, the query stops and no answer is sent.
 
 What it can't do:
 
@@ -127,8 +127,6 @@ What it can't do:
 Servers up to 0.1.9 run the SELECT to its end.
 
 ## Backup and restore
-
-*After 0.1.9.*
 
 ```mermaid
 flowchart LR
@@ -336,13 +334,13 @@ Agents get things wrong. Making it read-only on the server means a mistake, or a
 1. The first message says which versions the client speaks. The server picks the newest one both know.
 2. Requests can be sent back to back without waiting. Answers come in the same order.
 3. A length over the limit is refused before any memory is set aside for it.
-4. A batch is saved with one fsync, all of it or none. If one write in it is bad, the error names it and nothing is written. It needs version 4, which ships after 0.1.9.
+4. A batch is saved with one fsync, all of it or none. If one write in it is bad, the error names it and nothing is written. It needs version 4, so 0.1.10 or newer on both sides.
 
 The version is agreed first because adding one later, once people have clients, breaks them.
 
 | | |
 |---|---|
-| Versions | 1 to 4; release 0.1.9 speaks 1 to 3 |
+| Versions | 1 to 4; releases before 0.1.10 speak 1 to 3 |
 | Largest key | 64 KiB |
 | Largest value | 4 MiB |
 | Largest batch | 10,000 writes, about 4 MiB |
@@ -431,8 +429,8 @@ Each index gets a new number. An old index that’s still being cleaned up can�
 1. Values go in separately from the statement, so text from a user can’t turn into SQL.
 2. The scan reads the collection in pages and keeps only the best rows it needs.
 3. The answer says how many rows were read, so a slow query is easy to spot.
-4. A syntax error says where it is, like “line 1, column 8”. After 0.1.9, so does any other error about one place, such as an unknown column.
-5. After 0.1.9, closing the connection stops a running SELECT before its next page. A page that has to cross many recently deleted rows can’t be interrupted. Writes always finish.
+4. A syntax error says where it is, like “line 1, column 8”. Since 0.1.10, so does any other error about one place, such as an unknown column.
+5. Since 0.1.10, closing the connection stops a running SELECT before its next page. A page that has to cross many recently deleted rows can’t be interrupted. Writes always finish.
 
 No joins, totals or transactions yet. For large collections, use an index through the SDK’s find.
 
@@ -629,7 +627,7 @@ An empty log file is fine after a crash. An empty MANIFEST would mean “no data
 1. Take a lock, so two programs can’t open the same folder.
 2. Load the live files, delete leftovers, and replay the logs that are still needed.
 3. Make a fresh copy of the newest log before trusting it, because the system may only have it in memory.
-4. If the disk itself is lost, the log is lost with it. That’s what a backup is for (after 0.1.9).
+4. If the disk itself is lost, the log is lost with it. That’s what a backup is for.
 
 It’s tested by killing a real process over and over in the middle of writes, then checking every write that got an OK.
 
@@ -641,7 +639,7 @@ It’s tested by killing a real process over and over in the middle of writes, t
 
 #### Backup and restore
 
-*Built, ships after 0.1.9.* Copies the whole database into a folder that can be checked, kept somewhere else, and turned back into a database.
+*Runs today.* Copies the whole database into a folder that can be checked, kept somewhere else, and turned back into a database.
 
 1. Save what’s in memory to a table, and note which tables are live. A merge that replaces one leaves the file alone until the copy is done.
 2. Copy each table with its SHA-256, then read the copy back. A table that is already damaged stops the backup, so it can’t quietly replace a good one.
@@ -652,7 +650,7 @@ Tables never change once written, so they can be copied while the database is in
 
 | | |
 |---|---|
-| Ships | after 0.1.9 |
+| Since | 0.1.10 |
 | The command | needs the server stopped |
 | From Rust | works while the database is in use |
 | Size | about that of the tables |

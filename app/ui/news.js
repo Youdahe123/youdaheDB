@@ -14,7 +14,7 @@
       { h: 'Write a lot at once', p: 'Send up to 10,000 writes in one batch from Python, TypeScript or Rust. All of them are saved, or none.' },
       { h: 'SQL errors show you where', p: 'Query marks the word an error is about, like a misspelled column. Errors about the whole statement mark nothing.' },
       { h: 'Cancel really stops a SELECT', p: 'The server stops reading too, instead of finishing in the background. Writes always finish.' },
-      { h: 'You hear about updates sooner', p: 'The app now checks each time it opens. To check yourself, press ⌘K and choose Check for updates now.' }
+      { h: 'You hear about updates sooner', p: 'The app checks each time it opens, and again soon if a check fails.' }
     ],
     // one question about this release, answered in the app (ask.js)
     ask: 'What should youdaheDB do next?'

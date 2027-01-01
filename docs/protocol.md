@@ -1,6 +1,6 @@
 # youdaheDB wire protocol, versions 1 to 4
 
-The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)), version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)) and version 4 [batch writes](#batch-writes) ([#212](https://github.com/Youdahe123/youdaheDB/issues/212)); everything else is the same in all four. Version 4 ships after 0.1.9; that release speaks 1 to 3. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
+The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)), version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)) and version 4 [batch writes](#batch-writes) ([#212](https://github.com/Youdahe123/youdaheDB/issues/212)); everything else is the same in all four. Releases from 0.1.10 on speak all four; 0.1.9 speaks 1 to 3. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
 
 ## Frames
 
