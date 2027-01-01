@@ -2,7 +2,7 @@
 
 The system design of youdaheDB: what each part does, what it promises, and why it's built that way. The [docs page](https://youdahedb.dev/docs.html) has the same parts as a map you can click through, with a drawing for each.
 
-What runs today is one server on one machine. Everything under "Across machines" is planned, being built, or built and not connected yet; each part says which. Traces of whole queries, encryption (TLS) and a hosted cloud aren't built.
+What runs today is one server on one machine. Everything under "Across machines" is planned, being built, or built and not connected yet; each part says which. Query traces cover reads from the Rust library only. Encryption (TLS) and a hosted cloud aren't built.
 
 This describes release 0.1.10. Backups, batch writes over the wire, stopping a SELECT and read traces are new in it.
 
