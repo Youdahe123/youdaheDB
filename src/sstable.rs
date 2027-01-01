@@ -6,6 +6,7 @@ use crate::bloom::{self, BloomFilter, BITS_PER_KEY};
 use crate::env::{EnvFile, EnvRef};
 use crate::memtable::{Lookup, MemTable};
 use crate::record::{self, Corruption, Damage, HEADER_LEN, SST_MAGIC, SST_MAGIC_V1};
+use crate::trace::{Outcome, Step, Tracer};
 
 pub struct SSTable {
     // sparse: the first key and offset of each block, not every key (#6)
@@ -341,19 +342,45 @@ impl SSTable {
     // Bloom filter, then a binary search of the sparse index for the one
     // block that could hold the key: the last whose first key is <= it. That
     // block comes off disk in a single read and is scanned in memory.
-    pub fn get(&self, key: &str) -> io::Result<Lookup> {
+    // `level` and `table` say where this table sits, for the trace.
+    pub(crate) fn get_with<T: Tracer>(
+        &self,
+        key: &str,
+        level: u8,
+        table: u64,
+        tracer: &mut T,
+    ) -> io::Result<Lookup> {
+        let began = tracer.now();
         if !self.may_contain(key) {
+            tracer.step(began, || Step::BloomSkip { level, table });
             return Ok(Lookup::NotFound);
         }
         let i = self
             .index
             .partition_point(|(first, _)| first.as_str() <= key);
         if i == 0 {
+            tracer.step(began, || Step::RangeSkip { level, table });
             return Ok(Lookup::NotFound); // before the table's first key
         }
         let start = self.index[i - 1].1;
         let end = self.index.get(i).map_or(self.index_offset, |&(_, off)| off);
+        let found = self.search_block(key, start, end);
+        tracer.step(began, || Step::BlockRead {
+            level,
+            table,
+            offset: start,
+            bytes: end - start,
+            outcome: Outcome::of(&found),
+        });
+        found
+    }
 
+    #[cfg(test)]
+    pub fn get(&self, key: &str) -> io::Result<Lookup> {
+        self.get_with(key, 0, 0, &mut crate::trace::NoTrace)
+    }
+
+    fn search_block(&self, key: &str, start: u64, end: u64) -> io::Result<Lookup> {
         let mut block = vec![0u8; (end - start) as usize];
         let mut file = self.env.open_read(&self.path)?;
         file.seek(SeekFrom::Start(start))?;
