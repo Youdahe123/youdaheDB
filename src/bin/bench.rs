@@ -346,7 +346,7 @@ fn main() -> io::Result<()> {
     // run: the measured mix
     let zipf = c.zipfian.then(|| Zipfian::new(c.keys as u64));
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
-    let mut traced = Vec::new();
+    let (mut traced, mut traced_writes) = (Vec::new(), Vec::new());
     let mut misses = 0usize;
     let start = Instant::now();
     for _ in 0..c.ops {
@@ -381,9 +381,28 @@ fn main() -> io::Result<()> {
             misses += found.is_none() as usize;
         } else {
             let v = value(&mut vals, c.value_size);
+            // --trace on: every write is done both ways, as for reads
+            let db = engine.as_ref().filter(|_| c.trace).map(|(db, _)| db);
+            let mut write_traced = || -> io::Result<()> {
+                if let Some(db) = db {
+                    let t = Instant::now();
+                    let (result, trace) = db.put_traced(&k, &v);
+                    traced_writes.push(t.elapsed().as_nanos() as u64);
+                    result?;
+                    std::hint::black_box(trace);
+                }
+                Ok(())
+            };
+            let traced_first = writes.len() % 2 == 1;
+            if traced_first {
+                write_traced()?;
+            }
             let t = Instant::now();
             store.put(&k, &v)?;
             writes.push(t.elapsed().as_nanos() as u64);
+            if !traced_first {
+                write_traced()?;
+            }
         }
     }
     let run = start.elapsed().as_secs_f64();
@@ -397,6 +416,9 @@ fn main() -> io::Result<()> {
         latency_line("traced", traced);
     }
     latency_line("write", writes);
+    if c.trace {
+        latency_line("traced", traced_writes);
+    }
     if misses > 0 {
         println!("  WARNING: {misses} reads missed a key that was loaded");
     }
