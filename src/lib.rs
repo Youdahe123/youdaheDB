@@ -63,6 +63,7 @@ mod record;
 pub mod scram;
 pub mod server;
 mod sstable;
+pub mod trace;
 pub mod users;
 mod wal;
 pub mod wire;

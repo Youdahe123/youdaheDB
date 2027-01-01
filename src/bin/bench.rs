@@ -29,13 +29,14 @@ struct Config {
     target: String,
     redis: String,
     dir: Option<PathBuf>,
+    trace: bool,
 }
 
 fn usage() -> ! {
     eprintln!(
         "usage: bench [--ops N] [--keys N] [--value-size BYTES] [--read-pct 0-100]\n\
          \x20            [--dist uniform|zipfian] [--seed N] [--dir PATH]\n\
-         \x20            [--target youdahedb|redis] [--redis HOST:PORT]"
+         \x20            [--target youdahedb|redis] [--redis HOST:PORT] [--trace on|off]"
     );
     std::process::exit(2)
 }
@@ -51,6 +52,7 @@ fn parse_args() -> Config {
         target: "youdahedb".into(),
         redis: "127.0.0.1:6379".into(),
         dir: None,
+        trace: false,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -73,12 +75,17 @@ fn parse_args() -> Config {
                 _ => usage(),
             },
             "--redis" => c.redis = val,
+            "--trace" => match val.as_str() {
+                "on" => c.trace = true,
+                "off" => c.trace = false,
+                _ => usage(),
+            },
             "--dir" => c.dir = Some(PathBuf::from(val)),
             _ => usage(),
         }
         i += 2;
     }
-    if c.keys == 0 || c.ops == 0 {
+    if c.keys == 0 || c.ops == 0 || (c.trace && c.target == "redis") {
         usage();
     }
     c
@@ -259,7 +266,7 @@ fn percentile(sorted: &[u64], p: f64) -> f64 {
 fn latency_line(name: &str, mut ns: Vec<u64>) {
     ns.sort_unstable();
     println!(
-        "  {name:<6} {:>9} ops   p50 {:>9.1} µs   p95 {:>9.1} µs   p99 {:>9.1} µs   max {:>10.1} µs",
+        "  {name:<6} {:>9} ops   p50 {:>9.2} µs   p95 {:>9.2} µs   p99 {:>9.2} µs   max {:>10.2} µs",
         ns.len(),
         percentile(&ns, 50.0),
         percentile(&ns, 95.0),
@@ -339,6 +346,7 @@ fn main() -> io::Result<()> {
     // run: the measured mix
     let zipf = c.zipfian.then(|| Zipfian::new(c.keys as u64));
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
+    let mut traced = Vec::new();
     let mut misses = 0usize;
     let start = Instant::now();
     for _ in 0..c.ops {
@@ -347,9 +355,29 @@ fn main() -> io::Result<()> {
             None => keys.below(c.keys as u64),
         });
         if ops.below(100) < c.read_pct {
+            // --trace on: every key is read both ways, taking turns at going
+            // first, since the second read finds everything warm
+            let db = engine.as_ref().filter(|_| c.trace).map(|(db, _)| db);
+            let mut read_traced = || -> io::Result<()> {
+                if let Some(db) = db {
+                    let t = Instant::now();
+                    let (value, trace) = db.get_traced(&k);
+                    traced.push(t.elapsed().as_nanos() as u64);
+                    value?;
+                    std::hint::black_box(trace);
+                }
+                Ok(())
+            };
+            let traced_first = reads.len() % 2 == 1;
+            if traced_first {
+                read_traced()?;
+            }
             let t = Instant::now();
             let found = store.get(&k)?;
             reads.push(t.elapsed().as_nanos() as u64);
+            if !traced_first {
+                read_traced()?;
+            }
             misses += found.is_none() as usize;
         } else {
             let v = value(&mut vals, c.value_size);
@@ -365,6 +393,9 @@ fn main() -> io::Result<()> {
         c.ops as f64 / run
     );
     latency_line("read", reads);
+    if c.trace {
+        latency_line("traced", traced);
+    }
     latency_line("write", writes);
     if misses > 0 {
         println!("  WARNING: {misses} reads missed a key that was loaded");
