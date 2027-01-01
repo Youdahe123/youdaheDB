@@ -525,6 +525,13 @@ impl Env for MemEnv {
         Ok(())
     }
 
+    // it holds nothing but plain files, and has no links
+    fn is_plain_file(&self, _path: &Path) -> io::Result<bool> {
+        Ok(true)
+    }
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        Ok(path.to_path_buf())
+    }
     fn exists(&self, path: &Path) -> bool {
         let Ok(mut state) = self.live() else {
             return false;

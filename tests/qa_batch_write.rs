@@ -231,6 +231,12 @@ impl Env for QaEnv {
     fn exists(&self, path: &Path) -> bool {
         self.mem.exists(path)
     }
+    fn is_plain_file(&self, path: &Path) -> io::Result<bool> {
+        self.mem.is_plain_file(path)
+    }
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        self.mem.real_path(path)
+    }
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.ctl
             .sync_point(&self.mem, Kind::Other, || self.mem.sync_dir(path))

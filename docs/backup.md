@@ -26,7 +26,7 @@ It holds every write acknowledged before the call, and may hold some made while 
 
 **Disk space:** a backup is about the size of the tables. While one runs, tables that a compaction replaces are kept until it ends, so the database itself can take up to twice its size, plus the backup if it is on the same disk.
 
-**Who can read it:** a backup holds all your data and is not encrypted. Its files get your user's normal permissions, so on a shared machine put it in a folder only you can open.
+**Who can read it:** a backup holds all your data and is not encrypted. Its files get your user's normal permissions, so on a shared machine put it in a folder only you can open. It can also hold values you deleted or replaced not long ago: they stay in the tables until a compaction drops them. If one was a secret, treat the backup as still holding it.
 
 ## Check
 
@@ -35,6 +35,8 @@ youdahedb-server --check-backup /backups/2026-12-30
 ```
 
 Reads everything and compares it with the checksums. It changes nothing. Do this after copying a backup to another machine, and again from time to time: the check made during a backup usually reads from memory, so it can't tell you the backup disk kept its copy.
+
+The checksums catch damage, not tampering: someone who can change a backup can change its list to match. Only restore a backup you trust, and don't let anything change the folder while it is being checked or restored.
 
 ## Restore
 
@@ -50,12 +52,14 @@ youdahedb-server --dir ./restored --restore /backups/2026-12-30
 |---|---|
 | `database directory is already open` | Stop the server first, or call `Engine::backup` from the program that has it open. |
 | `... is not a finished backup: it has no BACKUP file` | The backup was cut short, or the path is wrong. Use another one. |
+| `... is not a file` | There is a link to a device, or a pipe, where a file should be. No backup is made like that; don't use it. |
 | `... is damaged: it doesn't match its checksum` | The backup changed after it was made. Use another copy. |
 | `... can't be backed up`, or `manifest lists ..., which can't be opened` | A table in the database is damaged. Keep your older backups; this one was not made. |
 | `... is a restore that never finished` | The restore was interrupted. Delete that directory and run it again. |
 | `... is a backup, not a database` | The server was started on a backup folder. Restore it to a new directory first. |
 | `... is not empty` after a backup or restore that was killed | Delete the unfinished folder and run it again. |
 | `... is in use` | Another backup or restore is writing to that folder. Let it finish, or use another one. |
+| `... goes through a folder that doesn't exist` | The path has a `..` after a folder that isn't there. Write it without the `..`. |
 | `... is inside the database's own directory` | Pick a folder outside the database, best on another disk. |
 
 ## Format
