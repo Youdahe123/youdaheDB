@@ -95,8 +95,10 @@ impl EnvFile for LogFile {
 
 impl Env for TickEnv {
     fn now(&self) -> Duration {
+        let now = at_tick(self.ticks.fetch_add(1, SeqCst) + 1);
+        // after the tick: a test that waits for this read then moves the clock
         self.asked.fetch_add(1, SeqCst);
-        at_tick(self.ticks.fetch_add(1, SeqCst) + 1)
+        now
     }
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn EnvFile>> {
         self.ticks.fetch_add(100, SeqCst);
@@ -888,7 +890,9 @@ fn a_full_memtable_shows_the_wait_for_room() {
         "{t}"
     );
     assert!(t.totals.room_wait >= at_tick(5000), "{t}");
-    assert!(t.totals.lock_wait < at_tick(5000), "{t}");
+    // the flush moves the clock too, so only the first lock's time is known
+    assert_eq!(t.events[1].took, TICK, "{t}");
+    assert_eq!(t.totals.room_wait, t.events[2].took, "{t}");
 }
 
 #[test]
