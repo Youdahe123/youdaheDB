@@ -1,0 +1,51 @@
+# The server image (#125): builds it on amd64 and arm64 and runs
+# .github/image-smoke.sh against it. Publishes nothing: release.yml does
+# that. Apart from ci.yml, which a release waits for, so a Docker Hub outage
+# can't hold up a release that doesn't ship the image.
+name: Docker
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - Dockerfile
+      - .dockerignore
+      - docker/**
+      - .github/image-smoke.sh
+      - .github/workflows/docker.yml
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - sys/**
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --tag youdahedb:ci .
+      - name: Test
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          .github/image-smoke.sh youdahedb:ci "$version"
