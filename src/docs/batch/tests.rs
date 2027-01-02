@@ -71,6 +71,12 @@ fn a_batch_equals_its_operations_one_by_one() {
     for seed in 1..=40u64 {
         let (_a, batched) = db(seed);
         let (_b, single) = db(seed);
+        // half the seeds as if other batches had used the allowance up, so
+        // each batch waits its turn and reads the stored documents again
+        if seed % 2 == 0 {
+            let all = &batched.doc_locks().building;
+            all.fetch_add(LARGE + 1, Ordering::Relaxed);
+        }
         for e in [&batched, &single] {
             for (coll, path) in [("a", "n"), ("a", "s"), ("b", "n")] {
                 e.create_index(coll, path).unwrap();
@@ -284,6 +290,108 @@ fn batches_racing_each_other_and_index_changes_stay_exact() {
         assert_exact(&e, "a");
         assert_exact(&e, "b");
     }
+}
+
+// A document as text, with values of every kind at the top, under "o" and in
+// arrays. Half the strings are long and hold characters of every width, the
+// two the index escapes, and the ones `guess` counts.
+fn random_doc(r: &mut Rng) -> String {
+    fn value(r: &mut Rng, depth: u32) -> String {
+        match r.next(if depth == 0 { 8 } else { 12 }) {
+            0 => "null".into(),
+            1 => "true".into(),
+            2 => r.next(10).to_string(),
+            3 | 4 => {
+                // up to 300 digits; the index keeps 256
+                let len = [3, 300][r.next(2) as usize];
+                let digits: String = (0..=r.next(len)).map(|_| digit(r)).collect();
+                let sign = ["", "-"][r.next(2) as usize];
+                let exp = ["", ".5", "e-7", "E+99999999"][r.next(4) as usize];
+                format!("{sign}1{digits}{exp}")
+            }
+            5..=7 => {
+                let chars = [
+                    "a", "\\u0000", "\\u0001", "\\n", "\\\"", "\\\\", ",", "[", "{", "é", "漢",
+                    "😀",
+                ];
+                // one character over and over, or a mix
+                let only = r.next(24) as usize;
+                let len = [3, 300][r.next(2) as usize];
+                let s: String = (0..r.next(len))
+                    .map(|_| *chars.get(only).unwrap_or(&chars[r.next(12) as usize]))
+                    .collect();
+                format!("\"{s}\"")
+            }
+            // short numbers, which take the most next to their text
+            8 => {
+                let len = [40, 400][r.next(2) as usize];
+                let items: Vec<String> = (0..r.next(len))
+                    .map(|_| r.next(100_000).to_string())
+                    .collect();
+                format!("[{}]", items.join(","))
+            }
+            9 => {
+                let items: Vec<String> = (0..r.next(40)).map(|_| value(r, depth - 1)).collect();
+                format!("[{}]", items.join(","))
+            }
+            _ => object(r, depth - 1),
+        }
+    }
+    fn digit(r: &mut Rng) -> char {
+        char::from(b'0' + r.next(10) as u8)
+    }
+    fn object(r: &mut Rng, depth: u32) -> String {
+        let fields: Vec<String> = ["a", "b", "c", "o"]
+            .iter()
+            .map(|k| format!("\"{k}\":{}", value(r, depth)))
+            .collect();
+        format!("{{{}}}", fields.join(","))
+    }
+    object(r, 3)
+}
+
+// The allowance is only as good as `guess`: too low, and index entries pile
+// up in memory uncounted.
+#[test]
+fn the_guess_is_never_below_the_real_index_entries() {
+    let long = "c".repeat(64);
+    let (mut indexed, mut closest) = (0, 0.0f64);
+    for (n, coll) in ["c", &long].into_iter().enumerate() {
+        let (_m, e) = db(70 + n as u64);
+        for path in [
+            "a", "b", "c", "o", "o.a", "o.b", "o.c", "o.o", "o.o.a", "o.o.b", "o.o.c", "a.a",
+            "a.b", "b.a", "b.b", "c.c",
+        ] {
+            e.create_index(coll, path).unwrap();
+        }
+        settle(&e, coll);
+        for seed in 1..=1_000u64 {
+            let mut r = Rng(seed * 7919);
+            let text = stored(&parse_document(&random_doc(&mut r)).unwrap()).unwrap();
+            let doc = load(&text).unwrap();
+            let id = match r.next(3) {
+                0 => "漢".repeat(1 + r.next(170) as usize),
+                _ => "i".repeat(1 + r.next(3) as usize),
+            };
+            let guess = guess(coll, &id, Some(&text));
+            // as the new document, then as the one replaced
+            for (old, new) in [(None, Some(&doc)), (Some(&doc), None)] {
+                let (mut failing, mut batch) = (Vec::new(), WriteBatch::new());
+                e.index_changes(coll, &id, old, new, &mut failing, &mut batch)
+                    .unwrap();
+                assert!(failing.is_empty());
+                let real = batch.body();
+                assert!(
+                    real <= guess,
+                    "seed {seed}: {real} bytes of entries, guessed {guess}: {id:?} {text}"
+                );
+                indexed += usize::from(real > 0);
+                closest = closest.max(real as f64 / guess as f64);
+            }
+        }
+    }
+    println!("{indexed} with entries; the closest took {closest:.2} of its guess");
+    assert!(indexed > 3_000 && closest > 0.6, "{indexed} {closest}");
 }
 
 // Batches past LARGE take turns: with every stripe pattern racing, none

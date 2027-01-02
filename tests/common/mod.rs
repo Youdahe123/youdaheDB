@@ -334,6 +334,12 @@ impl Env for HookEnv {
     fn exists(&self, path: &Path) -> bool {
         self.inner.exists(path)
     }
+    fn is_plain_file(&self, path: &Path) -> io::Result<bool> {
+        self.inner.is_plain_file(path)
+    }
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        self.inner.real_path(path)
+    }
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.inner.sync_dir(path)
     }
