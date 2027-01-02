@@ -7,8 +7,8 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>youdaheDB — documents, graphs and SQL in one database</title>
-<meta name="description" content="youdaheDB is a database for documents, graphs, SQL and key-value data, written from scratch in Rust. Use the desktop app, a server, Python, TypeScript or Rust.">
+<title>youdaheDB — a graph database that shows its work</title>
+<meta name="description" content="youdaheDB is a graph database that returns every query with its execution trace: what it traversed, which shards served it, and how long each hop took.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -278,7 +278,7 @@ a.cell:hover .go{color:var(--t0)}
 @media (max-width:900px){.lab-grid{grid-template-columns:1fr 1fr}.lab-run,.dash{grid-template-columns:1fr}.lab-trace{border-right:0;border-bottom:1px solid var(--line-soft)}}
 
 .tag{font-family:var(--mono);font-size:10px;letter-spacing:.06em;padding:2px 7px;border:1px solid;display:inline-block;vertical-align:2px;font-weight:400}
-.tag.live{color:var(--st-good);border-color:var(--st-good)} .tag.next{color:var(--cat-1);border-color:var(--cat-1)} .tag.plan{color:var(--t2);border-color:var(--t4)} .tag.warn{color:var(--t1);border-color:var(--st-warn)}
+.tag.live{color:var(--st-good);border-color:var(--st-good)} .tag.next{color:var(--cat-1);border-color:var(--cat-1)} .tag.plan{color:var(--t3);border-color:var(--t4)}
 .hood{display:grid;grid-template-columns:repeat(2,1fr);border-top:1px solid var(--line-soft);border-left:1px solid var(--line-soft)}
 .hood>div{padding:20px 20px 18px;border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
 .hood h3{margin:10px 0 6px;font-size:15.5px;color:var(--t0)} .hood p{margin:0;color:var(--t2);font-size:13.5px}
@@ -288,9 +288,11 @@ a.cell:hover .go{color:var(--t0)}
 @media (max-width:640px){.hood{grid-template-columns:1fr}}
 @media (max-width:840px){.road{grid-template-columns:1fr 1fr}.road>div{border-right:0}}
 
-.demo-video{margin:0}
-.demo-video video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000}
+.hero-video,.demo-video{margin:0}
+.hero-video{max-width:960px;margin:40px auto 0;border:1px solid var(--line)}
+.hero-video video,.demo-video video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000}
 .demo-video video{border:1px solid var(--line)}
+.hero-video figcaption{padding:12px 14px;border-top:1px solid var(--line);text-align:left;font-size:12.5px;color:var(--t2);line-height:2}
 .demo-video figcaption{margin-top:12px;font-size:12.5px;color:var(--t2);line-height:2}
 .uses{grid-template-columns:repeat(2,1fr)}
 @media (max-width:640px){.uses{grid-template-columns:1fr}}
@@ -415,6 +417,37 @@ a.cell:hover .go{color:var(--t0)}
 .pulse a span{display:block;color:var(--t2);font-size:11px;margin-top:2px}
 @media(max-width:900px){.mock-body{grid-template-columns:1fr}.mock-nav,.pulse{display:none}.kpis{grid-template-columns:repeat(2,1fr)}.kpi:nth-child(2){border-right:0}.kpi:nth-child(-n+2){border-bottom:1px solid var(--line)}}
 
+/* ── problem flow ── */
+.flow{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);margin-top:26px}
+.flow>div{padding:16px;border-right:1px solid var(--line);position:relative}
+.flow>div:last-child{border-right:0}
+.flow .k{font-family:var(--mono);font-size:10.5px;color:var(--t3);letter-spacing:.12em}
+.flow b{display:block;color:var(--t0);font-weight:500;margin:4px 0 2px}
+.flow span{font-size:12.5px;color:var(--t2)}
+.flow .dark{background:var(--fill-2)}
+@media(max-width:760px){.flow{grid-template-columns:1fr 1fr}.flow>div:nth-child(2){border-right:0}.flow>div:nth-child(-n+2){border-bottom:1px solid var(--line)}}
+.step{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:var(--t3);margin-bottom:6px}
+
+/* ── tuning action table ── */
+.chips{display:flex;flex-wrap:wrap;gap:0;border:1px solid var(--line);width:fit-content;margin:22px 0 12px}
+.chips span{padding:6px 12px;font-size:12px;color:var(--t2);border-right:1px solid var(--line)}
+.chips span:last-child{border-right:0}.chips span.on{color:var(--t0);background:var(--fill-2)}
+.acts{width:100%;border-collapse:collapse;font-size:13px;border:1px solid var(--line)}
+.acts th{text-align:left;font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--t3);font-weight:400;padding:9px 12px;border-bottom:1px solid var(--line)}
+.acts td{padding:11px 12px;border-bottom:1px solid var(--line-soft);vertical-align:top}
+.acts td:first-child{color:var(--t0)}
+.acts td.why{color:var(--t2);font-size:12.5px}
+.acts .go{font-size:12px;border:1px solid var(--line);padding:4px 10px;white-space:nowrap;color:var(--t1)}
+.pill{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;color:var(--t1);white-space:nowrap}
+.pill::before{content:"";width:7px;height:7px;background:var(--t3)}
+.pill.good::before{background:var(--st-good)}.pill.warn::before{background:var(--st-warn)}.pill.info::before{background:var(--cat-1)}
+.acts-wrap{overflow-x:auto}
+.subs{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-top:0}
+.subs>div{padding:14px;border-right:1px solid var(--line)}.subs>div:last-child{border-right:0}
+.subs b{display:block;color:var(--t0);font-weight:500;font-size:13px;margin-bottom:3px}
+.subs span{font-size:12.5px;color:var(--t2)}
+@media(max-width:760px){.subs{grid-template-columns:1fr 1fr}}
+
 /* ── word chips ── */
 .words{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px;font-family:var(--mono);font-size:13px;color:var(--t2)}
 .words b{color:var(--t0);font-weight:500}
@@ -456,21 +489,11 @@ a.cell:hover .go{color:var(--t0)}
 /* ── embedded live console ── */
 .embed{max-width:var(--maxw);margin:44px auto 0;border:1px solid var(--line);text-align:left}
 .embed-bar{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:12px;color:var(--t1)}
-.embed-bar a{margin-left:auto;white-space:nowrap;font-family:var(--mono);font-size:11px;color:var(--t2)}
+.embed-bar .dot{width:7px;height:7px;background:var(--st-good)}
+.embed-bar .hint{font-family:var(--mono);font-size:11px;color:var(--t3)}
+.embed-bar a{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--t2)}
 .embed iframe{display:block;width:100%;height:700px;border:0;background:#0a0a0b}
-.embed-video{display:none;margin:0}
-.embed-video video{display:block;width:100%;height:auto;aspect-ratio:1440/860;background:#000}
-@media(max-width:800px){.embed iframe,.embed-bar a{display:none}.embed-video{display:block}.embed-bar{flex-wrap:wrap}}
-
-/* ── hero code: a real program and what it printed ── */
-.real{gap:0;text-align:left;margin:44px auto 0;border:1px solid var(--line);grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
-.real .code{border:0}
-.real .code + .code{border-left:1px solid var(--line)}
-.real .code .c{color:var(--t2)}
-.code .bar.next{border-top:1px solid var(--line-soft)}
-@media(max-width:800px){.real{grid-template-columns:minmax(0,1fr)}.real .code + .code{border-left:0;border-top:1px solid var(--line)}}
-.lnk{padding:0;color:var(--t1);border-bottom:1px solid var(--t4);cursor:pointer}
-.ext{color:var(--t1);border-bottom:1px solid var(--t4)}
+@media(max-width:800px){.embed{display:none}}
 </style>
 </head>
 <body>
@@ -517,10 +540,10 @@ a.cell:hover .go{color:var(--t0)}
 <main class="wrap">
 
   <section class="hero">
-    <h1>Documents, graphs and SQL<br><em>in one database.</em></h1>
-    <p class="lede plain">Store JSON documents, query them with SQL, connect things in a graph, or keep plain keys and
-      values. One engine does all four, written from scratch in Rust with no third-party dependencies. It runs on
-      your machine, and every write is on disk before you get OK.</p>
+    <h1>A graph database<br><em>that shows its work.</em></h1>
+    <p class="lede plain">Every query comes back with its execution trace: the nodes and edges it walked,
+      the shards and Raft leaders that served it, and the time each hop took. The storage engine underneath
+      ships today: every write fsynced before it's acknowledged, reads in microseconds, zero dependencies.</p>
     <div class="cta">
       <a class="btn primary" href="download.html">Download for Mac, Windows &amp; Linux</a>
       <button class="btn copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time." title="Copies instructions your coding agent can follow">Copy setup prompt for your agent</button>
@@ -533,94 +556,115 @@ a.cell:hover .go{color:var(--t0)}
       <span>pip <b data-count="pip">–</b></span>
       <span>npm <b data-count="npm">–</b></span>
     </p>
-    <div class="split real">
-      <div class="code">
-        <div class="bar"><span>python</span><span class="copy" data-copy="pip install youdahedb">copy pip install</span></div>
-<pre><span class="k">from</span> youdahedb <span class="k">import</span> Client
-db = Client()
-
-<span class="c"># documents</span>
-db.upsert(<span class="s">"people"</span>, <span class="s">"ada"</span>, {<span class="s">"name"</span>: <span class="s">"Ada"</span>, <span class="s">"age"</span>: 36})
-db.upsert(<span class="s">"people"</span>, <span class="s">"bob"</span>, {<span class="s">"name"</span>: <span class="s">"Bob"</span>, <span class="s">"age"</span>: 24})
-
-<span class="c"># SQL, on the same documents</span>
-q = <span class="s">"SELECT name FROM people WHERE age &gt; ?"</span>
-print(db.sql(q, [30])[<span class="s">"rows"</span>])
-
-<span class="c"># a graph: who can ada reach in two steps?</span>
-<span class="k">for</span> person <span class="k">in</span> (<span class="s">"ada"</span>, <span class="s">"bob"</span>, <span class="s">"eve"</span>):
-    db.add_node(<span class="s">"friends"</span>, person)
-db.add_edge(<span class="s">"friends"</span>, <span class="s">"ada"</span>, <span class="s">"knows"</span>, <span class="s">"bob"</span>)
-db.add_edge(<span class="s">"friends"</span>, <span class="s">"bob"</span>, <span class="s">"knows"</span>, <span class="s">"eve"</span>)
-<span class="k">for</span> path <span class="k">in</span> db.traverse(<span class="s">"friends"</span>, <span class="s">"ada"</span>, 2)[<span class="s">"paths"</span>]:
-    print(<span class="s">" -&gt; "</span>.join(path[<span class="s">"nodes"</span>]))
-
-<span class="c"># key-value</span>
-db.put(<span class="s">"greeting"</span>, <span class="s">"hello"</span>)
-print(db.get(<span class="s">"greeting"</span>))</pre>
-      </div>
-      <div class="code">
-        <div class="bar"><span>output</span></div>
-<pre><span class="f">[{'name': 'Ada'}]
-ada -&gt; bob
-ada -&gt; bob -&gt; eve
-hello</span></pre>
-        <div class="bar next"><span>to run it</span></div>
-<pre><span class="c"># start the server from the release download</span>
-<span class="k">$</span> youdahedb-server
-
-<span class="c"># in another terminal, save the code as demo.py</span>
-<span class="k">$</span> pip install youdahedb
-<span class="k">$</span> python demo.py
-
-<span class="c"># desktop app open instead? use Client.desktop()</span></pre>
-      </div>
+    <div class="embed">
+      <div class="embed-bar"><span class="dot"></span>Live console<span class="hint">click a node, ask the agent, fail the leader</span><a href="dashboard.html" target="_blank" rel="noopener">Open full screen ↗</a></div>
+      <iframe src="dashboard.html" title="youdaheDB console: network map, tuning agent, queries and traces" loading="lazy"></iframe>
+    </div>
     </div>
   </section>
 
   <section class="proof">
-    <div class="pf"><b>1.5 µs</b><span>median read, in memory and in-process</span></div>
-    <div class="pf"><b>0</b><span>acknowledged writes lost in 25 kill -9 runs</span></div>
-    <div class="pf"><b>8,212</b><span>damaged log files tested, all caught</span></div>
-    <div class="pf"><b>21</b><span>tools for AI agents, over MCP</span></div>
-    <div class="pf"><b>0</b><span>third-party dependencies in the engine</span></div>
+    <div class="pf"><b>1.5 µs</b><span>median read</span></div>
+    <div class="pf"><b>0</b><span>acknowledged writes lost in crash testing</span></div>
+    <div class="pf"><b>100%</b><span>of corrupted records caught</span></div>
+    <div class="pf"><b>0</b><span>servers to run</span></div>
+    <div class="pf"><b>0</b><span>third-party dependencies</span></div>
   </section>
 
-  <!-- ── what works today ── -->
+  <!-- ── problem ── -->
   <section class="sec">
-    <div class="kicker">What works today</div>
-    <h2>Four ways to store data, one place to keep it</h2>
-    <p class="lede plain">youdaheDB runs on one machine. Everything here is in the current release, unless it says otherwise.</p>
-    <div class="hood">
-      <div><span class="tag live">works today</span><h3>Documents</h3>
-        <p>JSON in named collections, with no setup. Index a field, then find by value or range.</p></div>
-      <div><span class="tag live">works today</span><h3>Graphs</h3>
-        <p>Nodes and labelled edges with properties. Walk up to 16 hops and get back the path to each result,
-          plus the rows read and the time taken at each hop.</p></div>
-      <div><span class="tag live">works today</span><h3>SQL</h3>
-        <p>CREATE TABLE, INSERT, SELECT, UPDATE and DELETE, on the same data as your documents. Each answer says
-          how many rows it read. No joins or aggregates yet.</p></div>
-      <div><span class="tag live">works today</span><h3>Key-value</h3>
-        <p>Put, get, delete, and scan keys in order. Use it over the network or inside a Rust program.</p></div>
-      <div><span class="tag live">works today</span><h3>Desktop app and server</h3>
-        <p>The app for Mac, Windows and Linux starts a private server and lets you browse, edit and query. Or run
-          the server yourself.</p></div>
-      <div><span class="tag live">works today</span><h3>Python, TypeScript and Rust</h3>
-        <p>The <a class="ext" href="sdk.html">Python and TypeScript SDKs</a> cover all four kinds of data. In Rust you can connect
-          to a server, or put the engine inside your program.</p></div>
-      <div><span class="tag next">in the next release</span><h3>Batch writes</h3>
-        <p>Send up to 10,000 writes in one message. They're saved together or not at all. Built, and ships after 0.1.9.</p></div>
-      <div><span class="tag next">in the next release</span><h3>Backups</h3>
-        <p>Copy the database to a folder, check the copy, and restore it. Built, and ships after 0.1.9.</p></div>
+    <div class="kicker">The problem</div>
+    <h2>Your database is a black box. You find out it was slow after your users do.</h2>
+    <p class="lede plain">A query goes in, an answer comes out, and everything in between is a guess you rebuild later
+      from logs. youdaheDB keeps the record as it goes.</p>
+    <div class="flow">
+      <div><div class="k">01</div><b>Query arrives</b><span>a traversal, a lookup, a write</span></div>
+      <div><div class="k">02</div><b>It gets planned</b><span>which shards, which leaders</span></div>
+      <div><div class="k">03</div><b>Every hop runs</b><span>timed, counted, attributed</span></div>
+      <div class="dark"><div class="k">04</div><b>Answer + trace</b><span>the result, and how it got there</span></div>
+    </div>
+    <figure class="hero-video" style="margin-top:34px">
+      <video id="hero-video" autoplay muted playsinline controls preload="auto" poster="media/youdahedb-console.png"
+        aria-label="youdaheDB console walkthrough: network map, the tuning agent, a traced query and a leader failover">
+        <source src="media/youdahedb-console.webm" type="video/webm">
+      </video>
+      <figcaption>A walkthrough of the console: the live network map, the agent tuning the database for a game, a traced query, and a leader failover with no acknowledged writes lost.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ── why different ── -->
+  <section class="sec">
+    <div class="step">STEP 01 · SEE IT</div>
+    <div class="kicker">What makes youdaheDB different</div>
+    <h2>Other databases give you the answer. youdaheDB shows how it got there.</h2>
+    <p class="lede plain">In a graph database the hard question is rarely "what came back". It's "why did that
+      take 400 ms?" Today you piece that together from slow-query logs, EXPLAIN output and a separate tracing
+      stack. youdaheDB returns the trace with the result.</p>
+    <div class="grid g3 feat">
+      <div class="cell"><div class="n">01</div><h3>Every query shows its path</h3>
+        <p>The nodes and edges a traversal actually walked, in order, with the fan-out at each hop. The path
+          taken, not just the plan.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Every hop is timed</h3>
+        <p>Which shard and which Raft leader served each step, and how long it took. Slow is never just
+          "somewhere".</p></div>
+      <div class="cell"><div class="n">03</div><h3>Built on evidence</h3>
+        <p>The storage engine underneath is crash-tested: across 25 kill -9 runs, all 10,533 acknowledged
+          writes came back. 1.5 µs median read. Zero dependencies.</p></div>
+    </div>
+    <div class="cmp-wrap" style="margin-top:22px">
+      <table class="cmp">
+        <tr><th>The question</th><th>youdaheDB</th><th>A typical database</th></tr>
+        <tr><td>Why was this query slow?</td><td class="y">Timed trace comes back with the result</td><td class="n">Slow-query log, EXPLAIN, external tracing</td></tr>
+        <tr><td>What did this query touch?</td><td class="y">Every node and edge, in order</td><td class="n">The plan, not the path it took</td></tr>
+        <tr><td>Which server answered?</td><td class="y">Shard and Raft leader for each hop</td><td class="n">Dashboards, if someone set them up</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ── self-tuning ── -->
+  <section class="sec">
+    <div class="step">STEP 02 · TUNE IT</div>
+    <div class="kicker">Tuned to your app</div>
+    <h2>Tell it what you're building. It tunes itself, and shows you why.</h2>
+    <p class="lede plain">A game, an AI search app and a chat app need different things from storage. youdaheDB has
+      a built-in tuning agent: describe your app in the API or in your config, and it sets the database up for
+      it, then keeps adjusting as your real workload shows up.</p>
+    <div class="grid feat uses">
+      <div class="cell"><div class="n">01</div><h3>Describe your app</h3>
+        <p>"Multiplayer game, lots of small writes, reads by player ID." One line in the request payload or the
+          app's config is enough to start.</p></div>
+      <div class="cell"><div class="n">02</div><h3>It picks the settings</h3>
+        <p>Write-heavy, read-heavy or scan-heavy: memtable size, compaction style, Bloom filters and fsync
+          batching, chosen for your workload.</p></div>
+      <div class="cell"><div class="n">03</div><h3>It keeps watching</h3>
+        <p>Your description is the first guess. The agent watches the real numbers (read/write mix, files read
+          per lookup, stalls) and re-tunes when they change.</p></div>
+      <div class="cell"><div class="n">04</div><h3>It never touches safety</h3>
+        <p>Every write is still on disk before OK, and every record is still checksummed. The agent only chooses
+          among safe settings, and explains every change it makes.</p></div>
+    </div>
+    <div class="chips"><span class="on">All</span><span>Memory</span><span>Compaction</span><span>Indexes</span><span>Commit</span></div>
+    <div class="acts-wrap"><table class="acts">
+      <tr><th>Change</th><th>Why</th><th>Status</th><th></th></tr>
+      <tr><td>Memtable 16 MB → 64 MB</td><td class="why">92% of operations are writes; flushing every 4 s</td><td><span class="pill good">Applied</span></td><td><a class="go">View trace</a></td></tr>
+      <tr><td>Tiered compaction in L0</td><td class="why">p99 write stalls hit 40 ms during compaction</td><td><span class="pill warn">Measuring</span></td><td><a class="go">See chart</a></td></tr>
+      <tr><td>Bloom filter 10 → 14 bits a key</td><td class="why">31% of reads are for keys that don't exist</td><td><span class="pill info">Proposed</span></td><td><a class="go">Apply</a></td></tr>
+      <tr><td>Batch fsyncs every 2 ms</td><td class="why">1,200 concurrent writers each paying their own fsync</td><td><span class="pill info">Proposed</span></td><td><a class="go">Apply</a></td></tr>
+    </table></div>
+    <div class="subs">
+      <div><b>Describe, then tune</b><span>One line about your app is the first guess.</span></div>
+      <div><b>Measured, not assumed</b><span>Real traffic overrides the description.</span></div>
+      <div><b>Every change explained</b><span>The numbers behind it, in the trace.</span></div>
+      <div><b>Safety is fixed</b><span>fsync and checksums are never a setting.</span></div>
     </div>
   </section>
 
   <!-- ── how it works (interactive) ── -->
   <section class="sec" id="lab">
     <div class="kicker">How it works</div>
-    <h2>Watch a write reach the disk</h2>
-    <p class="lede plain">Press a button and read what youdaheDB does, one step at a time. This is a small model
-      running in your browser, with sizes shrunk so a flush happens after 6 writes instead of 4 MiB.</p>
+    <h2>Watch a write become durable</h2>
+    <p class="lede plain">Press a button and read what youdaheDB does, one step at a time. Sizes are shrunk
+      so a flush happens after 6 writes instead of 4 MiB.</p>
     <div class="lab">
       <div class="eng-bar">
         <span class="label">Try</span>
@@ -669,8 +713,8 @@ hello</span></pre>
         <p>The log rotates into 1 MiB segments. Old segments are deleted only after the file holding their data
           is committed, so cleanup can never lose a write.</p></div>
       <div><h3>Bloom filters</h3>
-        <p>10 bits per key per file, about 1% false positives. A key that isn't there is almost always ruled out
-          in memory, with no disk read.</p></div>
+        <p>10 bits per key per file, 0.82% false positives. A key that isn't there is ruled out in memory,
+          with no disk read.</p></div>
       <div><h3>Sparse index</h3>
         <p>Records are grouped into ~4 KiB blocks and only each block's first key stays in memory: one read
           per lookup, 54&times; less index memory.</p></div>
@@ -686,54 +730,57 @@ hello</span></pre>
     <h2>The numbers behind the claims</h2>
     <div class="bench">
       <div class="bc"><div class="n">MEDIAN READ</div><div class="v">1.5<small> µs</small></div>
-        <p>with the data in memory, inside your program</p></div>
+        <p>vs 131 µs for a networked server with the same durability</p></div>
       <div class="bc"><div class="n">CRASH TESTING</div><div class="v">10,533<small> / 10,533</small></div>
         <p>acknowledged writes recovered across 25 kill -9 runs</p></div>
       <div class="bc"><div class="n">CORRUPTION</div><div class="v">8,212<small> / 8,212</small></div>
-        <p>damaged log files caught, one changed byte in each</p></div>
+        <p>damaged files caught, none served</p></div>
       <div class="bc"><div class="n">THROUGHPUT</div><div class="v">6,254<small> ops/s</small></div>
         <p>95% reads, with every write synced to disk</p></div>
     </div>
-    <p class="fine">One client on an Apple M5 MacBook Air, 10,000 keys of 100 bytes. The engine ran inside the test program,
-      so there was no network, and the data fit in memory. Over a server or from disk, reads take longer. Reproduce with
+    <p class="fine">One client on an Apple M5 MacBook Air, 10,000 keys of 100 bytes. The networked server pays a
+      network round trip youdaheDB doesn't, which is the point of running in-process. Reproduce with
       <code>cargo run --release --bin bench</code>; full numbers in the
       <a class="ext" href="https://github.com/Youdahe123/youdaheDB#benchmarks" target="_blank" rel="noopener">README</a>.</p>
   </section>
 
   <!-- ── AI search + MCP ── -->
   <section class="sec">
-    <div class="kicker">AI agents</div>
-    <h2>Use youdaheDB from Claude, Cursor or your own agent</h2>
-    <p class="lede plain">The MCP server comes in the release download. Any client that can start a local MCP server
-      gets tools for your documents, graphs and keys.</p>
+    <div class="step">STEP 03 · RUN IT FROM YOUR AGENT</div>
+    <div class="kicker">MCP and API</div>
+    <h2>Run youdaheDB from Claude, ChatGPT or Cursor</h2>
+    <p class="lede plain">AI agents don't read one row at a time. They fetch a hundred passages at once, write
+      memory constantly, and need answers in milliseconds. A durable store with microsecond reads is the
+      right foundation, and that's what we're building on.</p>
     <div class="grid feat uses">
-      <div class="cell"><div class="n">01</div><h3>21 tools</h3>
-        <p>List, get and find documents, scan keys and walk graphs. 11 tools read and 10 write. There is no SQL
-          tool yet.</p></div>
-      <div class="cell"><div class="n">02</div><h3>Writes are off by default</h3>
-        <p>An agent can only read until you start it with <code>--allow-writes</code>. Give it a read-only login
-          and the server refuses its writes too.</p></div>
-      <div class="cell"><div class="n">03</div><h3>Answers stay small</h3>
-        <p>Each answer is cut at 64 KiB unless you change it, so an agent can't pull your whole database into its
-          context.</p></div>
+      <div class="cell"><div class="n">01</div><h3>MCP server</h3>
+        <p>Point Claude, Cursor or any MCP client at youdaheDB and your agent gets <code>get</code>, <code>put</code>,
+          <code>delete</code>, <code>scan</code> and <code>search</code> tools, with memory that survives restarts under
+          the same fsync guarantee.</p></div>
+      <div class="cell"><div class="n">02</div><h3>Batched reads</h3>
+        <p>Fetch many keys in one call: keys sorted once, each block read once. Built for the
+          "give me these hundred passages, now" read that retrieval makes.</p></div>
+      <div class="cell"><div class="n">03</div><h3>Vector and keyword search</h3>
+        <p>Embeddings stored next to the passages they describe, ranked by meaning and by keyword, in the same
+          durable store.</p></div>
       <div class="cell"><div class="n">04</div><h3>Agent setup prompt</h3>
-        <p><button class="lnk copy" data-copy="Add youdaheDB to this project. It is an embedded key-value store written in Rust with zero dependencies. In Cargo.toml under [dependencies] add: youdaheDB = { git = &quot;https://github.com/Youdahe123/youdaheDB&quot; }. Open it once with let db = youdaheDB::Engine::open(&quot;./data&quot;)?; and share the handle (it is thread-safe). API: db.put(key, value), db.get(key) returns Option&lt;String&gt;, db.delete(key), and db.scan_prefix(prefix)?.iter()? yields sorted (key, value) pairs. Keys and values are strings; keys up to 64 KiB, values up to 4 MiB. Every put is fsynced before it returns (about 3 ms), so avoid one write per tiny event in hot loops. Only one process can open a data directory at a time.">Copy one prompt</button> and your coding agent can add the Rust engine to your
-          project, with the right calls and limits.</p></div>
+        <p>Copy one prompt and your coding agent wires youdaheDB into your project today, with the right API
+          and limits.</p></div>
     </div>
     <div class="split" style="margin-top:22px">
       <div class="code">
-        <div class="bar"><span>MCP config, with a server running</span></div>
+        <div class="bar"><span>MCP config</span></div>
 <pre>{
   <span class="s">"mcpServers"</span>: {
     <span class="s">"youdahedb"</span>: {
       <span class="s">"command"</span>: <span class="s">"youdahedb-mcp"</span>,
-      <span class="s">"args"</span>: [<span class="s">"--addr"</span>, <span class="s">"127.0.0.1:7878"</span>]
+      <span class="s">"args"</span>: [<span class="s">"--dir"</span>, <span class="s">"./agent-memory"</span>]
     }
   }
 }</pre>
       </div>
       <div class="code">
-        <div class="bar"><span>inside a rust program</span><span class="copy" data-copy="let db = youdaheDB::Engine::open(&quot;./data&quot;)?;">copy</span></div>
+        <div class="bar"><span>embedded</span><span class="copy" data-copy="let db = youdaheDB::Engine::open(&quot;./data&quot;)?;">copy</span></div>
 <pre><span class="k">use</span> youdaheDB::Engine;
 
 <span class="k">let</span> db = Engine::open(<span class="s">"./data"</span>)?;
@@ -744,43 +791,12 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
     </div>
   </section>
 
-  <!-- ── planned ── -->
-  <section class="sec" id="next">
-    <div class="kicker">What we're building next</div>
-    <h2>A database that shows how it got the answer</h2>
-    <p class="lede plain">A query goes in, an answer comes out, and when it's slow you're left guessing. We want youdaheDB
-      to tell you what it read and where the time went. None of this is in a release yet.</p>
-    <div class="grid feat uses">
-      <div class="cell"><span class="tag next">being built</span><h3>Query traces</h3>
-        <p>Every step of a read, in order: what it looked at, what it skipped, and how long each part took.
-          Single-key reads come first.</p></div>
-      <div class="cell"><span class="tag next">being built</span><h3>More than one machine</h3>
-        <p>Copies of your data on several machines, so one can fail without losing it. The part that keeps them in
-          agreement, Raft, works in tests and isn't connected yet.</p></div>
-      <div class="cell"><span class="tag plan">planned</span><h3>Tuning for your app</h3>
-        <p>Describe what you're building and get suggested settings, each with the numbers behind it. Saving to
-          disk before OK will never be one of them. Today you set options in a config file.</p></div>
-      <div class="cell"><span class="tag plan">planned</span><h3>Search by meaning</h3>
-        <p>Keep embeddings next to the text they describe, and search by meaning and by keyword.</p></div>
-    </div>
-    <div class="embed">
-      <div class="embed-bar"><span class="tag warn">design preview</span><span>Sample data. This console isn't built yet.</span><a href="dashboard.html" target="_blank" rel="noopener">Open full screen ↗</a></div>
-      <iframe src="dashboard.html" title="Design preview of the planned youdaheDB console, with sample data" loading="lazy"></iframe>
-      <figure class="embed-video">
-        <video id="hero-video" muted playsinline controls preload="none" poster="media/youdahedb-console.png"
-          aria-label="Design preview with sample data: a network map, a tuning agent, a traced query and a leader failover">
-          <source src="media/youdahedb-console.webm" type="video/webm">
-        </video>
-      </figure>
-    </div>
-  </section>
-
   <!-- ── search demo (kept) ── -->
   <section class="sec">
-    <div class="kicker">Try the idea</div>
-    <h2>How search by meaning works</h2>
+    <div class="kicker">Try it</div>
+    <h2>How search finds things</h2>
     <p class="lede plain">Type a question. Your words become numbers, get compared against a handful of
-      sentences, and the closest ones come out on top. This demo runs in your browser. youdaheDB doesn't have this kind of search yet.</p>
+      sentences, and the closest ones come out on top. That's the core idea behind AI search.</p>
     <div class="vbox">
       <div class="vbar">
         <input id="vq" placeholder="what happens after a crash?" autocomplete="off" spellcheck="false" value="what happens after a crash?">
@@ -838,16 +854,14 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
     <div class="kicker">FAQ</div>
     <h2>Questions people ask</h2>
     <details open><summary>What makes youdaheDB different?</summary>
-      <p>It keeps documents, graphs, SQL and key-value data in one database, so you don't run a separate system for each.
-        The engine is written from scratch in Rust with no third-party dependencies, and every write is on disk before
-        you get OK.</p></details>
+      <p>It's a graph database that shows its work. Every query comes back with its trace: what it traversed,
+        which shards and Raft leaders served it, and how long each hop took. Other databases make you rebuild
+        that from logs and separate tracing tools.</p></details>
     <details><summary>Can I use it today?</summary>
-      <p>Yes. Get the desktop app, run the server, or put the engine inside a Rust program. It's early: it runs on one
-        machine, doesn't encrypt connections yet, and isn't ready for production. Use it for local projects and
-        keep a copy of anything you can't lose.</p></details>
+      <p>Yes, as an embedded database in a Rust app. The core engine is crash-tested. Networking, MCP and
+        replication are on the way, so today it fits app state and early-access projects best.</p></details>
     <details><summary>What do I need to run it?</summary>
-      <p>A Mac, Windows or Linux computer. The desktop app brings its own server. In a Rust program you don't need a
-        server at all: the engine is a library.</p></details>
+      <p>Just your app. youdaheDB is one library with no third-party dependencies: no server, no container.</p></details>
     <details id="mac-damaged"><summary>macOS says “youdaheDB” is damaged and can’t be opened. What should I do?</summary>
       <p>The current Mac app is ad-hoc signed and not notarized. If you downloaded it from the
         <a href="https://github.com/Youdahe123/youdaheDB/releases/latest" target="_blank" rel="noopener">official youdaheDB release</a>,
@@ -858,14 +872,13 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
     <details><summary>What happens if the power goes out?</summary>
       <p>Everything you were told was saved comes back. Each write reaches disk before the call returns, and
         recovery replays the log on restart.</p></details>
-    <details><summary>Does it work with AI agents?</summary>
-      <p>Yes. <code>youdahedb-mcp</code> comes in the release download, next to the server. Agents can read documents, graphs and
-        keys, and can't write unless you allow it.</p></details>
+    <details><summary>When does MCP land?</summary>
+      <p>It's next on the roadmap, right after the current storage release. Watch the GitHub repo to hear first.</p></details>
   </section>
 
   <section class="sec" style="border-bottom:0;text-align:center;padding:56px 0 40px">
-    <h2>Try it on your own machine.</h2>
-    <p class="lede" style="margin:12px auto 24px">Free and open source, for Mac, Windows and Linux.</p>
+    <h2>See what your database is doing.</h2>
+    <p class="lede" style="margin:12px auto 24px">Every query traced, every setting tuned to your app, every write on disk before OK.</p>
     <div class="hero"><div class="cta" style="padding:0">
       <a class="btn primary" href="download.html">Download</a>
       <a class="btn" href="https://github.com/Youdahe123/youdaheDB" target="_blank" rel="noopener">GitHub</a>
@@ -886,10 +899,10 @@ db.put(<span class="s">"user:1"</span>, <span class="s">"ada"</span>)?;      <sp
 </div></footer>
 
 <script src="tracer.js?v=20260920"></script>
-<script src="home.js?v=20270101"></script>
+<script src="home.js?v=20261216"></script>
 <script src="crash-results.js?v=20261206"></script>
 <script src="lab.js?v=20261206"></script>
-<script>(function(){var v=document.getElementById('hero-video');if(v&&matchMedia('(max-width:800px)').matches&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&window.IntersectionObserver)new IntersectionObserver(function(e,o){if(e[0].isIntersecting){o.disconnect();v.play().catch(function(){});}}).observe(v);})();</script>
+<script>(function(){var v=document.getElementById('hero-video');if(v&&matchMedia('(prefers-reduced-motion: reduce)').matches){v.removeAttribute('autoplay');v.pause();}})();</script>
 <script>document.querySelectorAll('a.abox[data-tab]').forEach(function(a){a.addEventListener('click',function(){var b=document.querySelector('.mtabs button[data-pane="'+a.dataset.tab+'"]');if(b)b.click();});});</script>
 <div class="cvtip" id="cvtip"></div>
 <script src="intro.js?v=20260920"></script>

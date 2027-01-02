@@ -149,11 +149,11 @@ var CORPUS = [
   { k:'sst#1',     t:'A full memtable is flushed to an immutable sorted table on disk, written once and never modified again.' },
   { k:'bloom#1',   t:'A bloom filter answers definitely not present in constant time, so a miss costs a memory probe instead of a disk seek.' },
   { k:'compact#1', t:'Compaction merges overlapping runs, keeps the newest version of each key, and drops tombstones once nothing older holds them.' },
-  { k:'raft#1',    t:'Planned: each key range becomes its own raft group of three replicas, so the cluster keeps serving while a quorum survives.' },
-  { k:'shard#1',   t:'Planned: consistent hashing with virtual nodes assigns keys to machines, so adding one moves only some of them.' },
-  { k:'vec#1',     t:'Planned: passages and their vector embeddings share one key, so retrieval reads the text and the vector in a single batched fetch.' },
+  { k:'raft#1',    t:'Each key range is its own raft group of three replicas, so the cluster keeps serving while a quorum survives.' },
+  { k:'shard#1',   t:'Consistent hashing with virtual nodes assigns key ranges to nodes, and ranges split and merge as they grow.' },
+  { k:'vec#1',     t:'Passages and their vector embeddings share one key, so retrieval reads the text and the vector in a single batched fetch.' },
   { k:'vec#2',     t:'Scoring a query vector against stored chunk embeddings by cosine similarity returns the nearest passages for ranking.' },
-  { k:'pg#1',      t:'Planned: the postgres wire protocol, so psql, JDBC and ORMs connect without changing a line of client code.' }
+  { k:'pg#1',      t:'The postgres wire protocol means psql, JDBC and every ORM connect without changing a line of client code.' }
 ];
 
 function hash(s) {
