@@ -38,6 +38,8 @@
 .step h2{margin-bottom:9px}
 .step p{color:var(--t2);max-width:70ch}
 .step .code{margin:16px 0}
+.step .code .c{color:var(--t2)}
+.ext{color:var(--t1);border-bottom:1px solid var(--t4)}
 h1.big{font-size:38px;margin-bottom:14px}
 .sub{color:var(--t2);font-size:15px;max-width:66ch;margin-bottom:8px}
 .works td:first-child{color:var(--t0)}
@@ -97,43 +99,44 @@ h1.big{font-size:38px;margin-bottom:14px}
   <aside class="toc">
     <div class="label">On this page</div>
     <a href="#install">1 · Install</a>
-    <a href="#repl">2 · Run the REPL</a>
+    <a href="#repl">2 · Try the shell</a>
     <a href="#durability">3 · Prove durability</a>
-    <a href="#cli">4 · Use the CLI</a>
+    <a href="#cli">4 · Run the server</a>
     <a href="#embed">5 · Embed the engine</a>
     <a href="#next">Where to go next</a>
   </aside>
 
   <div>
     <h1 class="big">Get started</h1>
-    <p class="sub">Clone it, build it, and write your first durable key in about two minutes.
-      No package manager, no config file, no dependencies to resolve.</p>
+    <p class="sub">Build youdaheDB from source, write your first key, then query it over the network with SQL.
+      Rather not build it? Get the <a class="ext" href="download.html">desktop app</a>, or the server, CLI and MCP
+      server from the <a class="ext" href="https://github.com/Youdahe123/youdaheDB/releases/latest" target="_blank" rel="noopener">latest release</a>.</p>
 
     <section class="step" id="install">
       <div class="num">STEP 1</div>
       <h2>Install</h2>
-      <p>You need a Rust toolchain. That is the entire dependency list — <code>Cargo.toml</code> has an
-        empty <code>[dependencies]</code> section and it stays that way.</p>
+      <p>You need Git and Rust 1.89 or newer. youdaheDB has no third-party dependencies, so the build
+        downloads no other packages.</p>
       <div class="code">
         <div class="bar"><span>terminal</span><span class="copy" data-copy="git clone https://github.com/Youdahe123/youdaheDB.git &amp;&amp; cd youdaheDB &amp;&amp; cargo build --release">copy</span></div>
 <pre><span class="k">$</span> git clone https://github.com/Youdahe123/youdaheDB.git
 <span class="k">$</span> cd youdaheDB
 <span class="k">$</span> cargo build --release
-<span class="c">   Compiling youdaheDB v0.1.0</span>
-<span class="c">    Finished release [optimized] target(s)</span></pre>
+<span class="c">    Finished `release` profile [optimized] target(s)</span></pre>
       </div>
     </section>
 
     <section class="step" id="repl">
       <div class="num">STEP 2</div>
       <h2>Try it in a shell</h2>
-      <p>The binary starts an interactive shell. Every write goes to the write-ahead log and is
+      <p><code>youdaheDB</code> is a small shell that opens the database directly, with no server. Every write goes to the write-ahead log and is
         <code>fsync</code>ed before it is acknowledged, so an accepted write is on disk.</p>
       <div class="code">
-        <div class="bar"><span>terminal</span><span class="copy" data-copy="cargo run">copy</span></div>
-<pre><span class="k">$</span> cargo run
+        <div class="bar"><span>terminal</span><span class="copy" data-copy="./target/release/youdaheDB">copy</span></div>
+<pre><span class="k">$</span> ./target/release/youdaheDB
 youdaheDB v0.1
 commands: put &lt;key&gt; &lt;value&gt; | get &lt;key&gt; | delete &lt;key&gt; | scan | flush | compact | quit
+<span class="c"># it also lists the graph commands</span>
 
 db&gt; <span class="f">put user:1 youdahe</span>
 OK
@@ -156,56 +159,59 @@ db&gt; <span class="f">scan</span>
     <section class="step" id="durability">
       <div class="num">STEP 3</div>
       <h2>Check that nothing gets lost</h2>
-      <p>Do not take the word "durable" on faith — kill the process without a clean shutdown and watch
-        the log replay.</p>
+      <p>Don't take the word "durable" on faith. Kill the process without a clean shutdown and
+        check that your key is still there.</p>
       <div class="code">
         <div class="bar"><span>terminal</span><span class="copy" data-copy="pkill -9 youdaheDB">copy</span></div>
-<pre><span class="c"># in another terminal, while the REPL is running:</span>
+<pre><span class="c"># on macOS or Linux, in another terminal, while the shell is running</span>
 <span class="k">$</span> pkill -9 youdaheDB
 
 <span class="c"># then start it again</span>
-<span class="k">$</span> cargo run
-youdaheDB v0.1
-commands: put &lt;key&gt; &lt;value&gt; | get &lt;key&gt; | delete &lt;key&gt; | scan | flush | compact | quit
+<span class="k">$</span> ./target/release/youdaheDB
 
 db&gt; <span class="f">get user:1</span>
 youdahe   <span class="c">← still there after SIGKILL</span></pre>
       </div>
       <p>Startup replays the log silently. Everything lives in <code>data/</code> in the working
         directory: the log is a run of numbered segments (<code>data/wal-000000.log</code>, …), flushed tables and the <code>MANIFEST</code> that lists them sit beside it. Delete the folder
-        and you start clean. This kill-and-reopen loop runs in CI on every push
+        and you start clean. A test that kills the database mid-write and reopens it runs on every pull request
         (<a href="https://github.com/Youdahe123/youdaheDB/issues/13" target="_blank" rel="noopener"
            style="color:var(--t1);border-bottom:1px solid var(--t4)">#13</a>).</p>
     </section>
 
     <section class="step" id="cli">
       <div class="num">STEP 4</div>
-      <h2>Try the CLI prototype</h2>
-      <p><span class="pill status designed">Prototype</span> A <code>psql</code>-style client designed ahead of the server
-        (<a href="https://github.com/Youdahe123/youdaheDB/issues/21" target="_blank" rel="noopener"
-           style="color:var(--t1);border-bottom:1px solid var(--t4)">#21</a>), so the command surface can be
-        tried before the engine speaks SQL. It is scriptable, pipe-friendly, and returns real exit codes —
-        <code>0</code> ok, <code>1</code> query error, <code>2</code> connection error.</p>
+      <h2>Run the server and use SQL</h2>
+      <p>Type <code>quit</code> in the shell first: only one program can open a data folder at a time. Then start the
+        server in the same folder. It listens on <code>127.0.0.1:7878</code>, so only your computer can reach it.</p>
       <div class="code">
-        <div class="bar"><span>terminal</span><span class="copy" data-copy="./cli/youdahedb">copy</span></div>
-<pre><span class="c"># interactive</span>
-<span class="k">$</span> ./cli/youdahedb
-youdahedb=# <span class="f">\dt</span>
-youdahedb=# <span class="f">select id, email from users limit 3;</span>
-
-<span class="c"># one-shot, for scripts and CI</span>
-<span class="k">$</span> ./cli/youdahedb -c <span class="s">"select count(*) from orders"</span>
-
-<span class="c"># from a pipe</span>
-<span class="k">$</span> echo <span class="s">"select 1"</span> | ./cli/youdahedb
-
-<span class="c"># point at another node</span>
-<span class="k">$</span> ./cli/youdahedb --host 10.0.1.11 --port 8080</pre>
+        <div class="bar"><span>terminal</span><span class="copy" data-copy="./target/release/youdahedb-server">copy</span></div>
+<pre><span class="k">$</span> ./target/release/youdahedb-server
+youdahedb-server: serving ./data on 127.0.0.1:7878</pre>
       </div>
-      <div class="notice"><b>Sample data only, for now.</b> The CLI speaks the HTTP API designed in
-        <code>web/API.md</code>. No server implements that API yet, so it runs against in-process sample
-        data and says so on startup. The engine itself has no SQL layer yet
-        (<a href="https://github.com/Youdahe123/youdaheDB/issues/42" target="_blank" rel="noopener">#42</a>).</div>
+      <p>In another terminal, use the CLI. Your key from step 2 is still there.</p>
+      <div class="code">
+        <div class="bar"><span>terminal</span><span class="copy" data-copy="./target/release/youdahedb-cli get user:1">copy</span></div>
+<pre><span class="k">$</span> ./target/release/youdahedb-cli get user:1
+youdahe
+
+<span class="k">$</span> ./target/release/youdahedb-cli sql <span class="s">"CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, age INTEGER)"</span>
+{"affected":0,"scanned":0,"rows":[]}
+<span class="k">$</span> ./target/release/youdahedb-cli sql <span class="s">"INSERT INTO users (id, name, age) VALUES ('1', 'Ada', 36)"</span>
+{"affected":1,"scanned":0,"rows":[]}
+<span class="k">$</span> ./target/release/youdahedb-cli sql <span class="s">"SELECT name FROM users WHERE age &gt; ?"</span> <span class="s">'[30]'</span>
+{"affected":0,"scanned":1,"rows":[{"name":"Ada"}]}
+
+<span class="c"># no command: an interactive prompt</span>
+<span class="k">$</span> ./target/release/youdahedb-cli</pre>
+      </div>
+      <p>For scripts, <code>--json</code> prints one object per line, and the exit code says what happened:
+        <code>0</code> worked, <code>1</code> not found, <code>3</code> couldn't connect, <code>5</code> the server refused.
+        <code>--help</code> lists the rest.</p>
+      <div class="notice"><b>SQL is small for now.</b> CREATE TABLE, INSERT, SELECT, UPDATE and DELETE, one statement at a
+        time. No joins, aggregates or transactions yet. The
+        <a href="https://github.com/Youdahe123/youdaheDB/blob/main/docs/sql.md" target="_blank" rel="noopener">SQL guide</a>
+        has the details.</div>
     </section>
 
 
@@ -243,10 +249,10 @@ youdahedb=# <span class="f">select id, email from users limit 3;</span>
       <h2>Where to go from here</h2>
       <div class="next">
         <a href="docs.html#architecture"><h3>Architecture →</h3><p>How the layers fit together, and the orderings that make them correct.</p></a>
-        <a href="docs.html#api"><h3>API reference →</h3><p>Every endpoint the console and CLI speak.</p></a>
+        <a href="sdk.html"><h3>Python and TypeScript →</h3><p>Install an SDK and connect your code to the server or the app.</p></a>
         <a href="docs.html#cli"><h3>CLI reference →</h3><p>Every command and option.</p></a>
         <a href="https://github.com/Youdahe123/youdaheDB/issues" target="_blank" rel="noopener">
-          <h3>The roadmap →</h3><p>58 issues, 8 milestones, every build order written down.</p></a>
+          <h3>The roadmap →</h3><p>What's planned, what's being built, and the order it happens in.</p></a>
       </div>
     </section>
   </div>
