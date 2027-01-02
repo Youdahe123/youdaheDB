@@ -76,78 +76,87 @@
 .ag .two>div{border-right:1px solid var(--line);min-width:0}.ag .two>div:last-child{border-right:0}
 .ag .bar{display:flex;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--t3)}
 .ag pre{margin:0;padding:14px;font-family:var(--mono);font-size:12px;line-height:1.6;color:var(--t1);overflow-x:auto}
-.ag pre .s{color:var(--cat-3)}.ag pre .c{color:var(--t3)}
+.ag pre .s{color:var(--cat-3)}.ag pre .c{color:var(--t2)}
 .ag .four{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);margin-top:22px}
 .ag .four div{padding:18px;border-right:1px solid var(--line)}.ag .four div:last-child{border-right:0}
 .ag .four .n{font-family:var(--mono);font-size:10.5px;color:var(--t3);letter-spacing:.12em}
+.ag .four div>.tag{float:right}
+.ag .lnk{color:var(--t1);border-bottom:1px solid var(--t4)}
+.ag .fine{font-size:12.5px;color:var(--t2);margin:14px 0 0;max-width:80ch}
 .ag .four b{display:block;font-weight:500;color:var(--t0);margin:4px 0}
 .ag .four p{margin:0;font-size:12.5px;color:var(--t2)}
-.ag .words{display:flex;gap:10px;flex-wrap:wrap;font-family:var(--mono);font-size:13px;color:var(--t3);margin-top:18px}
-.ag .words b{color:var(--t0);font-weight:500}
 .ag details{border-top:1px solid var(--line-soft);padding:14px 0}.ag details summary{cursor:pointer;color:var(--t0)}
 .ag details p{color:var(--t2);margin:8px 0 0;max-width:64ch}
 .ag .end{text-align:center;padding:64px 0}
 .ag .end .cta{display:inline-flex;border:1px solid var(--line);margin-top:18px}
 .ag .end .cta a{border-right:1px solid var(--line)}.ag .end .cta a:last-child{border-right:0}
+.tag{font-family:var(--mono);font-size:10px;letter-spacing:.06em;padding:2px 7px;border:1px solid;display:inline-block;font-weight:400}
+.tag.live{color:var(--st-good);border-color:var(--st-good)} .tag.next{color:var(--cat-1);border-color:var(--cat-1)} .tag.plan{color:var(--t2);border-color:var(--t4)}
 @media(max-width:860px){.ag .two,.ag .four{grid-template-columns:1fr}.ag .two>div,.ag .four div{border-right:0;border-bottom:1px solid var(--line)}.ag h1{font-size:32px}}
 </style>
 <div class="ag">
   <header class="mhead">
-    <div class="label">When the customer is an agent</div>
-    <h1>Run youdaheDB from Claude, ChatGPT or Cursor</h1>
-    <p class="lede">Your agent can set youdaheDB up, describe the workload, read the traces and act on what
-      the tuner suggests. Everything a person can do in the console, an agent can do over MCP or HTTP.</p>
+    <div class="label">AI agents</div>
+    <h1>Use youdaheDB from Claude, Cursor or your own agent</h1>
+    <p class="lede">youdaheDB comes with an MCP server. Your agent can read your documents, graphs and keys, and
+      change them if you allow it. There is no SQL tool yet.</p>
   </header>
 
   <section>
-    <div class="label">MCP and API</div>
-    <h2>Two ways in, same tools</h2>
+    <div class="label">MCP server</div>
+    <h2>11 tools to read, 10 to write</h2>
     <div class="two">
       <div>
-        <div class="bar"><span>MCP config</span></div>
+        <div class="bar"><span>MCP config, with a server running</span></div>
 <pre>{
   <span class="s">"mcpServers"</span>: {
     <span class="s">"youdahedb"</span>: {
       <span class="s">"command"</span>: <span class="s">"youdahedb-mcp"</span>,
-      <span class="s">"args"</span>: [<span class="s">"--dir"</span>, <span class="s">"./agent-memory"</span>]
+      <span class="s">"args"</span>: [<span class="s">"--addr"</span>, <span class="s">"127.0.0.1:7878"</span>]
     }
   }
-}
-<span class="c">// tools: get · put · delete · scan · query · trace · tune</span></pre>
+}</pre>
       </div>
       <div>
-        <div class="bar"><span>GET /v1/traces/q_8f2c</span><span>200</span></div>
-<pre>{
-  <span class="s">"query"</span>: <span class="s">"MATCH (u:User {id: 42})-[:FOLLOWS]->(f)"</span>,
-  <span class="s">"total_ms"</span>: 2.1,
+        <div class="bar"><span>traverse · from a 0.1.9 server, shortened</span></div>
+<pre><span class="c">// who can ada reach in two steps?</span>
+{
+  <span class="s">"graph"</span>: <span class="s">"friends"</span>,
+  <span class="s">"start"</span>: <span class="s">"ada"</span>,
+  <span class="s">"paths"</span>: [{ <span class="s">"nodes"</span>: [<span class="s">"ada"</span>, <span class="s">"bob"</span>, <span class="s">"eve"</span>] }],
   <span class="s">"hops"</span>: [
-    { <span class="s">"step"</span>: <span class="s">"route"</span>, <span class="s">"shard"</span>: 3, <span class="s">"leader"</span>: <span class="s">"n2"</span>, <span class="s">"ms"</span>: 0.25 },
-    { <span class="s">"step"</span>: <span class="s">"scan_edges"</span>, <span class="s">"edges"</span>: 412, <span class="s">"ms"</span>: 1.22 }
-  ],
-  <span class="s">"suggestion"</span>: <span class="s">"bloom_bits 10 -> 14"</span>
+    { <span class="s">"rows"</span>: 1, <span class="s">"new_nodes"</span>: 1, <span class="s">"elapsed_us"</span>: 26 },
+    { <span class="s">"rows"</span>: 1, <span class="s">"new_nodes"</span>: 1, <span class="s">"elapsed_us"</span>: 2 }
+  ]
 }</pre>
       </div>
     </div>
+    <p class="fine">Get <code>youdahedb-server</code> and <code>youdahedb-mcp</code> from the
+      <a class="lnk" href="https://github.com/Youdahe123/youdaheDB/releases/latest" target="_blank" rel="noopener">latest release</a>. If your agent can't
+      find <code>youdahedb-mcp</code>, give its full path. The
+      <a class="lnk" href="https://github.com/Youdahe123/youdaheDB/blob/main/docs/mcp.md" target="_blank" rel="noopener">MCP guide</a>
+      covers logins and every tool.</p>
   </section>
 
   <section>
     <div class="label">Agent experience</div>
-    <h2>Your agent does the database work</h2>
+    <h2>What an agent can do today, and what's coming</h2>
     <div class="four">
-      <div><span class="n">01</span><b>Set up by the agent</b><p>One copied prompt and your coding agent adds youdaheDB with the right API and limits.</p></div>
-      <div><span class="n">02</span><b>Described by the agent</b><p>It tells youdaheDB what the app does, and the tuner picks a starting profile.</p></div>
-      <div><span class="n">03</span><b>Read by the agent</b><p>Traces come back as JSON, so the agent sees which hop was slow and why.</p></div>
-      <div><span class="n">04</span><b>Fixed by the agent</b><p>It reviews the tuner's suggestions and applies them, each one explained.</p></div>
+      <div><span class="tag live">works today</span><span class="n">01</span><b>Set it up</b><p>Copy the setup prompt from the <a class="lnk" href="home.html">homepage</a>. It tells your coding agent how to add youdaheDB to a Rust project.</p></div>
+      <div><span class="tag live">works today</span><span class="n">02</span><b>Use your data</b><p>Find documents, scan keys and walk graphs. Writes are off until you start it with <code>--allow-writes</code>.</p></div>
+      <div><span class="tag next">being built</span><span class="n">03</span><b>Read query traces</b><p>See each step of a read and how long it took. There's no MCP tool for this yet.</p></div>
+      <div><span class="tag plan">planned</span><span class="n">04</span><b>Suggest settings</b><p>Describe your app and get suggested settings, with the numbers behind each one.</p></div>
     </div>
-    <div class="words"><b>Set up</b>·<b>Described</b>·<b>Read</b>·<b>Fixed</b></div>
   </section>
 
   <section>
     <div class="label">FAQ</div>
     <h2>Questions people ask</h2>
-    <details><summary>Can the agent turn off durability to go faster?</summary><p>No. fsync before OK and checksums on every record are not settings. The agent only chooses among safe options.</p></details>
-    <details><summary>Does the agent need an LLM inside the database?</summary><p>No. The engine exposes stats, traces and safe settings. The agent is your own Claude, ChatGPT or Cursor talking to it.</p></details>
-    <details><summary>What can it see?</summary><p>Traces, stats and settings for the databases you point it at, and nothing else.</p></details>
+    <details><summary>Can the agent change my data?</summary><p>Only if you let it. Writes are off by default. Give it a read-only login and the server refuses its writes too, whatever the agent was started with.</p></details>
+    <details><summary>Can the agent turn off durability to go faster?</summary><p>No. Every write is on disk before OK, and no setting or tool turns that off. The agent can't change any server settings.</p></details>
+    <details><summary>Does youdaheDB run an AI model?</summary><p>No. The agent is your own Claude, Cursor or another app, and it calls youdaheDB's tools.</p></details>
+    <details><summary>Which apps does it work with?</summary><p>Any that can start a local MCP server on your computer. It has no web address, so a hosted app that needs one can't connect to it.</p></details>
+    <details><summary>What can it see?</summary><p>Every document, graph and key on the server you point it at. A read-only login stops writes, but it can still read everything there.</p></details>
   </section>
 
   <div class="end">
