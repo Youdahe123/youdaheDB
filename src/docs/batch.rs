@@ -232,15 +232,21 @@ impl Engine {
         for ((coll, id), last) in docs {
             let at = |e: DocError| BatchError::at(last.op, &ops[last.op], e);
             if self.has_maintained_indexes(coll) {
-                let old = self
-                    .get_system(&doc_key(coll, id))
-                    .map_err(|e| at(e.into()))?;
+                let read = || {
+                    self.get_system(&doc_key(coll, id))
+                        .map_err(|e| at(e.into()))
+                };
+                let mut old = read()?;
                 let guess = guess(coll, id, old.as_deref()) + guess(coll, id, last.text.as_deref());
                 // Its holder has all its stripes already and only waits for
                 // the definitions and the engine, so waiting here can't
                 // deadlock.
                 if building.add(guess) > LARGE && large.is_none() {
+                    // No budget counts the stored text, so it isn't held
+                    // while waiting. Its stripe keeps it from changing.
+                    drop(old);
                     large = Some(lock(&locks.large));
+                    old = read()?;
                 }
                 let old = old.as_deref().map(load).transpose().map_err(at)?;
                 let doc = last.text.as_deref().map(load).transpose().map_err(at)?;
