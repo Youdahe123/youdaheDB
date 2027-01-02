@@ -566,6 +566,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read    # the list of releases
       packages: write
     env:
       IMAGE: ghcr.io/youdahe123/youdahedb
@@ -576,6 +577,16 @@ jobs:
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           v="${TAG#v}"
-          docker buildx imagetools create --tag "$IMAGE:$v" --tag "$IMAGE:latest" \
-            "$IMAGE:$v-amd64" "$IMAGE:$v-arm64"
+          tags=(--tag "$IMAGE:$v")
+          # `latest` only for the highest version released: re-running an old
+          # release's job, or a fix to an old version, must not move it back
+          releases="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+            --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName')"
+          newest="$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$releases" | sort -V | tail -n 1)"
+          if [ "$newest" = "$TAG" ]; then
+            tags+=(--tag "$IMAGE:latest")
+          else
+            echo "::notice::latest stays where it is: $newest is newer than $TAG"
+          fi
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$v-amd64" "$IMAGE:$v-arm64"
           docker buildx imagetools inspect "$IMAGE:$v"

@@ -36,18 +36,18 @@ printf '%s\n' "$PASSWORD" |
 The image follows the server's own rules and refuses to start until you have settled both:
 
 - **Traffic isn't encrypted.** The server has no TLS, and a container has to listen on all its addresses to be reached. `--allow-plaintext-remote` says you accept that. Without it the server exits with status 2.
-- **Logins are required.** The image expects a users file at `/data/users`. Without one the server exits with status 2, so it never runs open by accident.
+- **Logins are required.** The image expects a users file at `/data/users`. Without one the server exits with status 2. The image passes that path as a flag, so a config file of your own that leaves `users_file` out doesn't turn logins off.
 
-Keep the `127.0.0.1:` in `-p`. With `-p 7878:7878` Docker publishes the port on every address the machine has, often past its firewall, and anyone on the path can read the traffic and take over a session. To reach it from other machines, put an encrypted tunnel in front (WireGuard, stunnel).
+Keep the `127.0.0.1:` in `-p`. With `-p 7878:7878` Docker publishes the port on every address the machine has, often past its firewall, and anyone on the path can read the traffic and take over a session. `--network host` also opens it on every address. To reach it from other machines, put an encrypted tunnel in front (WireGuard, stunnel).
 
-To run with no logins at all, for a throwaway test, you have to ask for it: add `--users-file ""`. Every container on the same Docker network can then read and write everything.
+To run with no logins at all, for a throwaway test, you have to ask for it: add `--users-file ""`. An empty shell variable does the same (`--users-file "$UNSET"`), so check the log for "logins required". Every container on the same Docker network can then read and write everything.
 
 ## Settings
 
 The image's settings are in [docker/server.toml](../docker/server.toml): data in `/data/db`, logins in `/data/users`, listening on `0.0.0.0:7878`. Change them in either of two ways:
 
 - **Flags** after the image name, which win: `youdahedb --allow-plaintext-remote --memtable-size 16MiB`.
-- **Your own file**, mounted in place of the image's. Start from a copy of it: `-v "$PWD/server.toml:/etc/youdahedb/server.toml:ro"`.
+- **Your own file**, mounted in place of the image's. Start from a copy of it: `-v "$PWD/server.toml:/etc/youdahedb/server.toml:ro"`. Its `users_file` has no effect: use the `--users-file` flag to keep logins somewhere other than `/data/users`.
 
 [config.md](config.md) lists every setting. The server reads no environment variables. `--version` and `--help` only work without a config file, so ask for them like this: `docker run --rm --entrypoint /bin/youdahedb-server youdahedb --version`.
 

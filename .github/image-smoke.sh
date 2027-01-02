@@ -92,6 +92,12 @@ echo "ok: size is $bytes bytes, under $max_bytes"
 # no flags: no start. Plaintext accepted but no logins made: no start either.
 refuses "bare run" "allow_plaintext_remote" -v "$id-empty:/data" "$image"
 refuses "run without logins" "/data/users" -v "$id-empty:/data" "$image" --allow-plaintext-remote
+# nor with the user's own config file, when it forgets users_file
+printf '[storage]\ndir = "/data/db"\n[server]\nlisten = "0.0.0.0:7878"\n' > "$tmp/own.toml"
+chmod 755 "$tmp"
+chmod 644 "$tmp/own.toml"
+refuses "own config without users_file" "/data/users" -v "$id-empty:/data" \
+  -v "$tmp/own.toml:/etc/youdahedb/server.toml:ro" "$image" --allow-plaintext-remote
 
 printf '%s\n' "$YOUDAHEDB_PASSWORD" |
   docker run --rm -i -v "$id:/data" "$image" --allow-plaintext-remote --add-user alice
@@ -130,18 +136,18 @@ acked="$(grep -c '^OK$' "$tmp/acks" || true)"
 
 check_data() {   # check_data <when>
   want "$1: first key" "$(cli --user alice get hello)" "from $version"
-  cli --user alice --json scan load- load. > "$tmp/scan"
-  local i=0 found
-  found="$(grep -c 'load-' "$tmp/scan" || true)"
+  cli --user alice scan load- load. > "$tmp/scan"
+  local found
+  found="$(grep -c '^load-' "$tmp/scan" || true)"
   # the one write in flight may be there too
   if [ "$found" -ne "$acked" ] && [ "$found" -ne $((acked + 1)) ]; then
     die "$1: $acked writes acknowledged, $found found"
   fi
-  # the first and last acknowledged, by name and value
-  for i in 1 "$acked"; do
-    want "$1: write $i of $acked" \
-      "$(cli --user alice get "$(printf 'load-%07d' "$i")")" "v$i"
-  done
+  # every acknowledged one, by name and value: a count alone would miss one
+  # lost when the write in flight made it
+  awk -v n="$acked" 'BEGIN { for (i = 1; i <= n; i++) printf "load-%07d\tv%d\n", i, i }' > "$tmp/want"
+  head -n "$acked" "$tmp/scan" | cmp - "$tmp/want" || die "$1: acknowledged writes are missing or changed"
+  echo "ok: $1: all $acked acknowledged writes, by name and value"
 }
 
 docker start "$id" >/dev/null

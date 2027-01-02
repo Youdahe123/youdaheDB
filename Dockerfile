@@ -29,4 +29,7 @@ EXPOSE 7878
 # The kernel ignores SIGTERM sent to a container's first process unless the
 # process handles it, and the server doesn't. tini does: it passes the signal
 # on, so `docker stop` ends the server at once (exit 143), not after 10 s.
-ENTRYPOINT ["/bin/tini-static", "--", "/bin/youdahedb-server", "--config", "/etc/youdahedb/server.toml"]
+# --users-file is a flag as well as a setting, so a config file mounted over
+# ours that leaves users_file out can't start a server with no logins.
+ENTRYPOINT ["/bin/tini-static", "--", "/bin/youdahedb-server", \
+            "--config", "/etc/youdahedb/server.toml", "--users-file", "/data/users"]

@@ -30,7 +30,9 @@ Run workflow): it builds, signs and checks the app and publishes nothing.
 
 After the GitHub Release is published, the `image` jobs build the Docker image
 ([docker.md](docker.md)) for amd64 and arm64, test each one, and push them to
-`ghcr.io/youdahe123/youdahedb` as `X.Y.Z` and `latest`. Only stable tags are
+`ghcr.io/youdahe123/youdahedb` as `X.Y.Z-amd64` and `X.Y.Z-arm64`, joined as
+`X.Y.Z`. `latest` moves too, but only when this is the highest version released,
+so re-running an old release can't move it back. Only stable tags are
 published. It is off until you turn it on, and no image has been published yet:
 
 1. `gh variable set GHCR_PUBLISH --body true --repo Youdahe123/youdaheDB`

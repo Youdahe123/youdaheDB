@@ -10,5 +10,6 @@ dir = "/data/db"
 
 [server]
 listen = "0.0.0.0:7878"
-# must exist: without it the server exits instead of running with no logins
+# must exist: without it the server exits instead of running with no logins.
+# The image also passes this path as a flag, which wins over this line.
 users_file = "/data/users"
