@@ -1,0 +1,15 @@
+# The image's settings. Flags after the image name override them, and a file
+# mounted over this one replaces them. docs/docker.md has both.
+#
+# On its own this refuses to start, on purpose: a container has to listen
+# beyond loopback to be reached, and the server has no TLS. Accept that with
+# --allow-plaintext-remote, and make a login with --add-user.
+
+[storage]
+dir = "/data/db"
+
+[server]
+listen = "0.0.0.0:7878"
+# must exist: without it the server exits instead of running with no logins.
+# The image also passes this path as a flag, which wins over this line.
+users_file = "/data/users"
