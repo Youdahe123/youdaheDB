@@ -26,6 +26,24 @@ only some of them it fails and names the missing ones.
 To try them without releasing, run the workflow by hand (Actions > Release >
 Run workflow): it builds, signs and checks the app and publishes nothing.
 
+## Publishing the server image
+
+After the GitHub Release is published, the `image` jobs build the Docker image
+([docker.md](docker.md)) for amd64 and arm64, test each one, and push them to
+`ghcr.io/youdahe123/youdahedb` as `X.Y.Z` and `latest`. Only stable tags are
+published. It is off until you turn it on, and no image has been published yet:
+
+1. `gh variable set GHCR_PUBLISH --body true --repo Youdahe123/youdaheDB`
+2. After the first publish, open the package under your GitHub profile >
+   Packages > youdahedb > Package settings and change its visibility to
+   public. GitHub makes a new package private, and making it public can't be
+   undone.
+3. Remove the "not released yet" note from [docker.md](docker.md) and
+   [README.md](../README.md).
+
+There is no secret to add: the jobs use the workflow's own token, with
+`packages: write` on those two jobs only.
+
 ## Publishing the SDKs
 
 After the GitHub Release is published, the `pypi` and `npm` jobs upload the
@@ -82,21 +100,3 @@ v0.1.6, and npm is removing direct publishing with tokens in January 2027.
 As long as `NPM_TOKEN` is set, the job uses the token. Without it, the job uses
 OIDC when `NPM_TRUSTED_PUBLISHING` is `true`. In both cases the package is
 published with provenance.
-
-## Publishing the server image
-
-After the GitHub Release is published, the `image` jobs build the Docker image
-([docker.md](docker.md)) for amd64 and arm64, test each one, and push them to
-`ghcr.io/youdahe123/youdahedb` as `X.Y.Z` and `latest`. Only stable tags are
-published. It is off until you turn it on, and no image has been published yet:
-
-1. `gh variable set GHCR_PUBLISH --body true --repo Youdahe123/youdaheDB`
-2. After the first publish, open the package under your GitHub profile >
-   Packages > youdahedb > Package settings and change its visibility to
-   public. GitHub makes a new package private, and making it public can't be
-   undone.
-3. Remove the "not released yet" note from [docker.md](docker.md) and
-   [README.md](../README.md).
-
-There is no secret to add: the jobs use the workflow's own token, with
-`packages: write` on those two jobs only.
