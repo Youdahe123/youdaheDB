@@ -113,7 +113,7 @@ impl Client {
     /// like a put: that gives the same result, but can overwrite a newer
     /// value another client wrote in between.
     ///
-    /// Needs a server at protocol version 4: youdaheDB newer than 0.1.9.
+    /// Needs a server at protocol version 4: youdaheDB 0.1.10 or newer.
     pub fn write(&mut self, batch: &Batch) -> Result<()> {
         batch.check()?;
         if batch.is_empty() {

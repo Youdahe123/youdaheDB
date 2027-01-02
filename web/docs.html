@@ -158,8 +158,8 @@ h1.big{font-size:36px;margin-bottom:12px}
       <p>youdaheDB is built from the bottom up. What runs today is one server on one machine: a storage engine,
         documents, indexes, SQL and graphs on top of it, and a server that clients and AI agents connect to.
         Spreading data over several machines is being built and isn’t connected yet. Query traces
-        cover reads from the Rust library only, after 0.1.9. Encryption (TLS) and a hosted cloud aren’t built. The map above marks which is which.</p>
-      <p>The latest release is 0.1.9. Anything marked “after 0.1.9” works in the source today and ships in the next release.</p>
+        cover reads from the Rust library only. Encryption (TLS) and a hosted cloud aren’t built. The map above marks which is which.</p>
+      <p>Release 0.1.10 added backups, batch writes, stopping a running SELECT and read traces.</p>
       <p><a class="ln" href="#map-commit">Group commit</a>, the <a class="ln" href="#map-wal">write-ahead log</a> and
         <a class="ln" href="#map-recovery">crash recovery</a> are the parts to open first: they carry the promise that an
         acknowledged write is never lost.</p>
@@ -196,7 +196,7 @@ h1.big{font-size:36px;margin-bottom:12px}
       <p>An append-only log of which SSTables are live, and at which level (#8, #10). Startup reads the manifest, not a directory
         listing, so a half-written file from a crashed flush is simply garbage with no manifest record —
         which makes crash cleanup trivial rather than a heuristic.</p>
-      <h3>Backup and restore <span class="pill status designed">After 0.1.9</span></h3>
+      <h3>Backup and restore <span class="pill status built">Built</span></h3>
       <p>A backup is a folder with a copy of every table and a list of them with their checksums. The list is written last,
         so a backup that was cut short has none and is refused. The command needs the server stopped; from Rust,
         <code>db.backup(path)</code> works while the database is in use. Logins aren’t included, and a backup isn’t
@@ -323,7 +323,7 @@ sst-0001      → Found <span class="c">→ return</span>
       <h2>SQL <span class="pill status built">Built, small</span></h2>
       <p>One statement at a time over your collections: <code>CREATE TABLE</code>, <code>INSERT</code>, <code>SELECT</code> with
         <code>WHERE</code>, <code>ORDER BY</code> and <code>LIMIT</code>, <code>UPDATE</code> and <code>DELETE</code> by id. A SELECT reads
-        the whole collection. There are no joins, totals or transactions yet. After 0.1.9, an error about one place in a
+        the whole collection. There are no joins, totals or transactions yet. Since 0.1.10, an error about one place in a
         statement gives its line and column, and closing the connection stops a running SELECT before its next page. One page
         that has to cross many recently deleted rows can’t be interrupted. Writes always finish. The
         <a class="ln" href="https://github.com/Youdahe123/youdaheDB/blob/main/docs/sql.md">SQL guide</a> has the details.</p>
@@ -412,8 +412,8 @@ Index Scan using users_pkey on users  <span class="c">(cost=0.00..8.50 rows=5 wi
     <section id="protocol">
       <h2>Wire protocol <span class="pill status built">Built</span></h2>
       <p>Binary messages over TCP, each with its length up front: key-value, documents, indexes, graphs, traversals and
-        batches. The newest version both sides know is picked at the start. Release 0.1.9 speaks versions 1 to 3.</p>
-      <p>Version 4, after 0.1.9, adds batch writes: up to 10,000 keys and documents in one message, saved with one fsync, all
+        batches. The newest version both sides know is picked at the start. Releases before 0.1.10 speak versions 1 to 3.</p>
+      <p>Version 4, since 0.1.10, adds batch writes: up to 10,000 keys and documents in one message, saved with one fsync, all
         of them or none. It isn’t a transaction, because nothing in a batch can depend on what is already stored.</p>
       <div class="rule"><b>Versioned from the first byte.</b> Adding a version later, once clients exist, is painful.
         A malformed message gets an error and never takes the server down.</div>
@@ -465,8 +465,8 @@ const io = new IntersectionObserver(es => es.forEach(e => {
 secs.forEach(s => s && io.observe(s));
 </script>
 <div class="cvtip" id="cvtip"></div>
-<script src="docs-parts.js?v=5"></script>
-<script src="docs-map.js?v=4"></script>
+<script src="docs-parts.js?v=6"></script>
+<script src="docs-map.js?v=5"></script>
 <script src="intro.js?v=20260920"></script>
 <script src="site.js?v=status2"></script>
 </body>

@@ -155,13 +155,13 @@ P.wire = { name: 'Wire protocol', status: 'run', layer: 'Server', tag: 'binary, 
   draw: () => T(20, 34, 'one frame', 'l') + C(20, 48, 56, [['len', 130, '', '4 bytes'], ['kind', 90, 'hot', '1'], ['flags', 90, '', '1, always 0'], ['id', 130, '', '4'], ['body', 480, 'mem', 'strings with their own lengths, up to about 4 MiB']]) +
     T(20, 184, 'several requests can be on the way at once', 'l') + B(20, 200, 150, 150, 'Client') + B(790, 200, 150, 150, 'Server') +
     A('170,225 790,225', 'PUT  id 7') + A('170,260 790,260', 'GET  id 8') + A('790,300 170,300', 'OK  id 7') + A('790,335 170,335', 'VALUE  id 8') +
-    T(20, 394, 'the body of a batch: many writes, one answer (version 4, after 0.1.9)', 'l') + C(20, 408, 56, [['count', 100, '', '4 bytes'], ['put greeting', 200, 'mem', 'a key'], ['upsert people/ada', 220, 'mem', 'a document'], ['delete people/bob', 220, 'mem', 'a document'], ['…', 180, 'mem', 'up to 10,000']]),
+    T(20, 394, 'the body of a batch: many writes, one answer (version 4)', 'l') + C(20, 408, 56, [['count', 100, '', '4 bytes'], ['put greeting', 200, 'mem', 'a key'], ['upsert people/ada', 220, 'mem', 'a document'], ['delete people/bob', 220, 'mem', 'a document'], ['…', 180, 'mem', 'up to 10,000']]),
   steps: ['The first message says which versions the client speaks. The server picks the newest one both know.',
     'Requests can be sent back to back without waiting. Answers come in the same order.',
     'A length over the limit is refused before any memory is set aside for it.',
-    'A batch is saved with one fsync, all of it or none. If one write in it is bad, the error names it and nothing is written. It needs version 4, which ships after 0.1.9.'],
+    'A batch is saved with one fsync, all of it or none. If one write in it is bad, the error names it and nothing is written. It needs version 4, so 0.1.10 or newer on both sides.'],
   why: 'The version is agreed first because adding one later, once people have clients, breaks them.',
-  nums: [['Versions', '1 to 4; release 0.1.9 speaks 1 to 3'], ['Largest key', '64 KiB'], ['Largest value', '4 MiB'], ['Largest batch', '10,000 writes, about 4 MiB'], ['Before login', '4 KiB per message']], links: [doc('protocol.md'), src('wire.rs'), src('docs/batch.rs'), issue(19), issue(212)] };
+  nums: [['Versions', '1 to 4; releases before 0.1.10 speak 1 to 3'], ['Largest key', '64 KiB'], ['Largest value', '4 MiB'], ['Largest batch', '10,000 writes, about 4 MiB'], ['Before login', '4 KiB per message']], links: [doc('protocol.md'), src('wire.rs'), src('docs/batch.rs'), issue(19), issue(212)] };
 
 P.server = { name: 'TCP server', status: 'run', layer: 'Server', tag: 'one thread per connection',
   line: 'Accepts connections and answers each one’s requests in order, without letting any of them hog the machine.',
@@ -221,12 +221,12 @@ P.sql = { name: 'SQL', status: 'run', layer: 'Data models', tag: 'a small dialec
   draw: () => B(20, 40, 400, 80, 'SELECT id, name FROM people', 'WHERE age >= ? ORDER BY age LIMIT 10', 'hot') +
     ['Parse', 'Bind values', 'Scan', 'Filter and sort', 'JSON rows'].map((t, i) => B(20 + i * 188, 200, 168, 90, t, ['at most 64 KiB', 'never as code', 'the collection', 'keeps LIMIT rows', 'and how many read'][i], i === 2 ? 'disk' : '') + (i ? A(`${i * 188},245 ${20 + i * 188},245`) : '')).join('') +
     A('104,120 104,200', 'one statement') +
-    T(20, 340, 'inside the scan, when the client closes the connection (after 0.1.9)', 'l') + C(20, 354, 50, [['still there?', 130, '', 'yes'], ['page 1', 190, 'disk', 'up to 256 rows'], ['still there?', 130, '', 'yes'], ['page 2', 190, 'disk', 'client closes here'], ['still there?', 130, 'hot', 'no: stop'], ['page 3', 150, 'bad', 'never read']]),
+    T(20, 340, 'inside the scan, when the client closes the connection', 'l') + C(20, 354, 50, [['still there?', 130, '', 'yes'], ['page 1', 190, 'disk', 'up to 256 rows'], ['still there?', 130, '', 'yes'], ['page 2', 190, 'disk', 'client closes here'], ['still there?', 130, 'hot', 'no: stop'], ['page 3', 150, 'bad', 'never read']]),
   steps: ['Values go in separately from the statement, so text from a user can’t turn into SQL.',
     'The scan reads the collection in pages and keeps only the best rows it needs.',
     'The answer says how many rows were read, so a slow query is easy to spot.',
-    'A syntax error says where it is, like “line 1, column 8”. After 0.1.9, so does any other error about one place, such as an unknown column.',
-    'After 0.1.9, closing the connection stops a running SELECT before its next page. A page that has to cross many recently deleted rows can’t be interrupted. Writes always finish.'],
+    'A syntax error says where it is, like “line 1, column 8”. Since 0.1.10, so does any other error about one place, such as an unknown column.',
+    'Since 0.1.10, closing the connection stops a running SELECT before its next page. A page that has to cross many recently deleted rows can’t be interrupted. Writes always finish.'],
   why: 'No joins, totals or transactions yet. For large collections, use an index through the SDK’s find.',
   nums: [['Rows returned', 'up to 1,000'], ['Rows read', 'up to 1 million'], ['Result', 'up to 4 MiB']], links: [doc('sql.md'), src('docs/sql.rs'), issue(135)] };
 
@@ -369,11 +369,11 @@ P.recovery = { name: 'Crash recovery', status: 'run', layer: 'Storage', tag: 'ba
   steps: ['Take a lock, so two programs can’t open the same folder.',
     'Load the live files, delete leftovers, and replay the logs that are still needed.',
     'Make a fresh copy of the newest log before trusting it, because the system may only have it in memory.',
-    'If the disk itself is lost, the log is lost with it. That’s what a backup is for (after 0.1.9).'],
+    'If the disk itself is lost, the log is lost with it. That’s what a backup is for.'],
   why: 'It’s tested by killing a real process over and over in the middle of writes, then checking every write that got an OK.',
   nums: [['Space needed to open', 'usually about 1 MiB']], links: [src('lsm.rs'), src('wal.rs'), ['tests/', 'https://github.com/Youdahe123/youdaheDB/tree/main/tests']] };
 
-P.backup = { name: 'Backup and restore', status: 'next', layer: 'Storage', tag: 'a checked copy of every table',
+P.backup = { name: 'Backup and restore', status: 'run', layer: 'Storage', tag: 'a checked copy of every table',
   line: 'Copies the whole database into a folder that can be checked, kept somewhere else, and turned back into a database.',
   h: 480, cap: 'The list goes in last. A folder without it was cut short, and is refused.',
   draw: () => T(20, 34, 'making one', 'l') + [['1. Flush', 'memory to a table', 'mem'], ['2. Copy', 'every table, fsynced', 'disk'], ['3. Read back', 'record by record'], ['4. Write the list', 'now it’s a backup', 'hot']].map(([t, s, c], i) => B(20 + i * 240, 48, 200, 76, t, s, c) + (i ? A(`${i * 240 - 20},86 ${20 + i * 240},86`) : '')).join('') +
@@ -387,7 +387,7 @@ P.backup = { name: 'Backup and restore', status: 'next', layer: 'Storage', tag: 
     'Write the BACKUP list last. It names every table with its level, size and SHA-256.',
     'A restore checks the whole backup first. It never writes over a database.'],
   why: 'Tables never change once written, so they can be copied while the database is in use. The cost is space: replaced tables stay until the backup ends, so the database can take up to twice its size. Backing up a running server over the network, copying only what changed, and going back to a point in time aren’t built.',
-  nums: [['Ships', 'after 0.1.9'], ['The command', 'needs the server stopped'], ['From Rust', 'works while the database is in use'], ['Size', 'about that of the tables'], ['Encrypted', 'no']], links: [doc('backup.md'), src('backup.rs'), issue(48)] };
+  nums: [['Since', '0.1.10'], ['The command', 'needs the server stopped'], ['From Rust', 'works while the database is in use'], ['Size', 'about that of the tables'], ['Encrypted', 'no']], links: [doc('backup.md'), src('backup.rs'), issue(48)] };
 
 P.env = { name: 'The operating system, behind one door', status: 'run', layer: 'Foundation', tag: 'files, clock, randomness, threads: swappable for a simulation',
   line: 'The engine reaches files, the clock and randomness through one small interface, so tests can replace all of it.',

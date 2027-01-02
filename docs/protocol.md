@@ -1,6 +1,6 @@
 # youdaheDB wire protocol, versions 1 to 4
 
-The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)), version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)) and version 4 [batch writes](#batch-writes) ([#212](https://github.com/Youdahe123/youdaheDB/issues/212)); everything else is the same in all four. Version 4 ships after 0.1.9; that release speaks 1 to 3. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
+The server (`youdahedb-server`, [#19](https://github.com/Youdahe123/youdaheDB/issues/19)) speaks a binary request/response protocol over TCP. Version 2 adds [JSON documents](#documents) ([#127](https://github.com/Youdahe123/youdaheDB/issues/127)), version 3 [graphs](#graphs) ([#147](https://github.com/Youdahe123/youdaheDB/issues/147)) and version 4 [batch writes](#batch-writes) ([#212](https://github.com/Youdahe123/youdaheDB/issues/212)); everything else is the same in all four. Releases from 0.1.10 on speak all four; 0.1.9 speaks 1 to 3. [`src/wire.rs`](../src/wire.rs) implements it for the server and for clients.
 
 ## Frames
 
@@ -182,6 +182,7 @@ WRITE_BATCH writes many keys and documents in one request, all or nothing, with 
 - **Atomic:** a crash leaves the whole batch or none of it, and so does an error. A SCAN sees all of it or none; separate GETs can straddle it. It isn't a transaction: nothing in it can depend on what is stored.
 - **Missing targets:** deleting a key or document that doesn't exist is fine, unlike DOC_DELETE.
 - **Limits:** 10,000 operations, the usual limits on each key, value and document, and the usual request frame, about 4 MiB. The batch may take at most 16 MiB in the log with its documents' index entries, so many documents with large indexed arrays can pass it. Over a limit: `TOO_LARGE`.
+- **Memory:** index entries can make a batch far bigger than its request. Once the batches being built at the same time reach about 6 MiB, the rest are built one at a time. A batch waiting for its turn doesn't hold the stored document it is about to replace; it reads it again afterwards.
 - **Errors:** the code is what the operation alone would get. The message names the first operation at fault, counting from 0: `batch op 17 (people/ada): ...`. Nothing was written, except that after `ENGINE` the outcome is unknown, as for a PUT.
 - **Indexes:** a document that a ready index can't take refuses the batch. An index still being built is marked failed instead, as for a single write.
 

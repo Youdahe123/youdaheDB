@@ -2,7 +2,7 @@
 
 A backup is a folder with a copy of every table in the database, plus a list of them with their checksums. It can be checked without restoring it.
 
-Backups ship after 0.1.9. Until then, build the server from source.
+Needs youdaheDB 0.1.10 or newer.
 
 ## Back up
 

@@ -8,7 +8,7 @@
 const { P: PARTS, jobs, tours, esc } = window.YdbParts, P = { ...jobs, ...PARTS };
 const stage = document.getElementById('stage'), tourBox = document.getElementById('tour');
 if (!stage) return;
-const STATUS = { run: 'Runs today', built: 'Built, not connected yet', wip: 'Being built', plan: 'Planned', next: 'Built, ships after 0.1.9', example: 'Example you can run', tested: 'Runs on every change' };
+const STATUS = { run: 'Runs today', built: 'Built, not connected yet', wip: 'Being built', plan: 'Planned', next: 'Built, in the next release', example: 'Example you can run', tested: 'Runs on every change' };
 const quiet = s => s === 'run' || s === 'example' || s === 'tested';
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const HEADS = `<defs>${['ma', 'mb'].map(i => `<marker id="${i}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="head ${i === 'mb' ? 'bad' : ''}"/></marker>`).join('')}</defs>`;
