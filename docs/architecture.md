@@ -2,7 +2,7 @@
 
 The system design of youdaheDB: what each part does, what it promises, and why it's built that way. The [docs page](https://youdahedb.dev/docs.html) has the same parts as a map you can click through, with a drawing for each.
 
-What runs today is one server on one machine. Everything under "Across machines" is planned, being built, or built and not connected yet; each part says which. Query traces cover reads from the Rust library only, after 0.1.9. Encryption (TLS) and a hosted cloud aren't built.
+What runs today is one server on one machine. Everything under "Across machines" is planned, being built, or built and not connected yet; each part says which. Query traces cover reads and writes from the Rust library only, after 0.1.9. Encryption (TLS) and a hosted cloud aren't built.
 
 This describes the `main` branch. The latest release is 0.1.9, and what isn't in it yet is marked "after 0.1.9": backups, batch writes over the wire, and stopping a SELECT.
 
@@ -76,6 +76,8 @@ Three things follow from this order:
 - A crash after the fsync and before OK may keep the write. The client doesn't know either way, which is why a retry must be safe. Most writes end up the same when repeated; inserts and SQL are sent once.
 - Readers never see a write that a crash could take back.
 
+In the Rust library, after 0.1.9, `put_traced`, `delete_traced` and `write_traced` also return how long each part took: the wait for the group, the lock, room in the memtable, a new log file, the log write and the fsync. The leader times the group only if a call in it asked, and hands the times back with the result, also when the commit fails or panics ([docs/trace.md](trace.md)).
+
 ## A read
 
 ```mermaid
@@ -90,7 +92,7 @@ flowchart LR
 
 The first answer wins, because each step holds older data than the one before it. "Deleted" is an answer. Before a file is read, its Bloom filter gets to rule it out.
 
-In the Rust library, after 0.1.9, `get_traced` returns the same answer with a list of these steps and how long each took ([docs/trace.md](trace.md)). A plain `get` is compiled without it. Writes, scans and the wire protocol have no traces yet.
+In the Rust library, after 0.1.9, `get_traced` returns the same answer with a list of these steps and how long each took ([docs/trace.md](trace.md)). A plain `get` is compiled without it. Scans and the wire protocol have no traces yet.
 
 ## Memory to disk, and what a crash leaves
 

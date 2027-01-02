@@ -7,7 +7,7 @@ use crate::env::{EnvRef, EnvThread};
 use crate::log::{log_error, panic_message};
 use crate::lsm::{unlink_inputs, Compaction, LsmTree, Options, Stats, COMPACTION_JOBS_PER_RUN};
 use crate::rate::{Bucket, Rate};
-use crate::trace::{Op, Recorder, Step, Trace, Tracer};
+use crate::trace::{GroupRecorder, GroupTiming, NoTrace, Op, Recorder, Step, Trace, Tracer};
 
 /// A shared database: concurrent readers, one exclusive writer.
 ///
@@ -74,6 +74,8 @@ struct Req {
     entries: Vec<(String, Option<String>)>,
     // frame body bytes these entries take
     body: usize,
+    // its caller wants a trace (#104), so whoever leads its group times it
+    traced: bool,
 }
 
 fn body_len(key: &str, value: Option<&str>) -> usize {
@@ -82,6 +84,8 @@ fn body_len(key: &str, value: Option<&str>) -> usize {
 
 struct Done {
     result: Result<(), Failure>,
+    // what the commit did, if anyone in the group asked for a trace
+    timing: Option<Arc<GroupTiming>>,
 }
 
 // io::Error isn't Clone, and every writer in a failed group gets the error
@@ -119,6 +123,8 @@ struct Leader<'a> {
     commit: &'a (Mutex<Queue>, Condvar),
     tickets: Vec<u64>,
     result: Option<Result<(), Failure>>,
+    // kept here so that a failure or a panic hands it back too
+    timing: Option<GroupRecorder<'a>>,
 }
 
 impl Leader<'_> {
@@ -135,6 +141,7 @@ impl Drop for Leader<'_> {
                 msg: "the write's group commit panicked".into(),
             })
         });
+        let timing = self.timing.take().map(|t| Arc::new(t.finish()));
         let (lock, cv) = self.commit;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         for &ticket in &self.tickets {
@@ -142,6 +149,7 @@ impl Drop for Leader<'_> {
                 ticket,
                 Done {
                     result: result.clone(),
+                    timing: timing.clone(),
                 },
             );
         }
@@ -766,6 +774,10 @@ impl WriteBatch {
         self.body
     }
 
+    fn check_user_keys(&self) -> io::Result<()> {
+        self.entries.iter().try_for_each(|(k, _)| check_user_key(k))
+    }
+
     fn validate(&self) -> io::Result<()> {
         for (k, v) in &self.entries {
             crate::record::check_size(k, v.as_deref())?;
@@ -920,14 +932,18 @@ impl Engine {
     // request in their own order: the same order replay sees in the log.
     // The caller has validated the entries (an invalid request must fail
     // alone, not its whole group).
+    // With `trace`, the group is timed and its steps are added to it. A group
+    // nobody traces reads no clock.
     fn commit_entries(
         &self,
         entries: Vec<(String, Option<String>)>,
         body: usize,
+        trace: Option<&mut Recorder<'_>>,
     ) -> io::Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
+        let joined = trace.as_ref().map(|t| t.now());
         let (lock, cv) = &*self.commit;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         let ticket = q.next_ticket;
@@ -936,9 +952,14 @@ impl Engine {
             ticket,
             entries,
             body,
+            traced: trace.is_some(),
         });
         loop {
             if let Some(done) = q.done.remove(&ticket) {
+                drop(q);
+                if let (Some(trace), Some(joined), Some(group)) = (trace, joined, done.timing) {
+                    trace.add_group(joined, ticket, &group);
+                }
                 return done.result.map_err(Failure::into_error);
             }
             if q.leading {
@@ -963,10 +984,11 @@ impl Engine {
             }
             drop(q);
 
-            let leader = Leader {
+            let mut leader = Leader {
                 commit: &self.commit,
                 tickets: group.iter().map(|r| r.ticket).collect(),
                 result: None,
+                timing: None,
             };
             // after the guard exists, so a trip fails the group instead of
             // leaving `leading` set and every writer waiting forever
@@ -976,7 +998,13 @@ impl Engine {
                 .flat_map(|r| r.entries.iter())
                 .map(|(k, v)| (k.as_str(), v.as_deref()))
                 .collect();
-            match self.commit_with_room(&entries) {
+            let committed = if group.iter().any(|r| r.traced) {
+                let timing = GroupRecorder::new(&self.env, ticket, group.len());
+                self.commit_with_room(&entries, leader.timing.insert(timing))
+            } else {
+                self.commit_with_room(&entries, &mut NoTrace)
+            };
+            match committed {
                 Ok(()) => leader.finish(Ok(())),
                 Err(e) => leader.finish(Err(Failure::of(&e))),
             }
@@ -984,11 +1012,17 @@ impl Engine {
         }
     }
 
-    fn commit_write(&self, key: &str, value: Option<&str>) -> io::Result<()> {
+    fn commit_write(
+        &self,
+        key: &str,
+        value: Option<&str>,
+        trace: Option<&mut Recorder<'_>>,
+    ) -> io::Result<()> {
         // an oversized write fails alone instead of failing its whole group
         crate::record::check_size(key, value)?;
         let body = body_len(key, value);
-        self.commit_entries(vec![(key.to_string(), value.map(str::to_string))], body)
+        let entries = vec![(key.to_string(), value.map(str::to_string))];
+        self.commit_entries(entries, body, trace)
     }
 
     fn parts(&self) -> Parts<'_> {
@@ -1007,17 +1041,27 @@ impl Engine {
     // one group or batch). With a failed flush outstanding it doesn't wait:
     // commit_group refuses with that error. A group that fills the memtable
     // asks the flush thread to run and returns; no writer does flush I/O.
-    fn commit_with_room(&self, entries: &[(&str, Option<&str>)]) -> io::Result<()> {
+    fn commit_with_room<T: Tracer>(
+        &self,
+        entries: &[(&str, Option<&str>)],
+        tracer: &mut T,
+    ) -> io::Result<()> {
         loop {
             let seen = self.bg.generation()?;
-            let mut db = self.write_lock()?;
+            let began = tracer.now();
+            let db = self.write_lock();
+            tracer.step(began, || Step::WriteLock);
+            let mut db = db?;
             if db.memtable_full() && !db.flush_failed() {
                 drop(db);
+                let began = tracer.now();
                 self.bg.request();
-                self.bg.wait_room(seen)?;
+                let room = self.bg.wait_room(seen);
+                tracer.step(began, || Step::RoomWait);
+                room?;
                 continue;
             }
-            db.commit_group(entries)?;
+            db.commit_group(entries, tracer)?;
             if db.memtable_full() {
                 drop(db);
                 self.bg.request();
@@ -1027,7 +1071,7 @@ impl Engine {
     }
 
     #[cfg(test)]
-    fn flush_guard(&self) -> MutexGuard<'_, ()> {
+    pub(crate) fn flush_guard(&self) -> MutexGuard<'_, ()> {
         self.parts().flush_guard()
     }
 
@@ -1075,6 +1119,11 @@ impl Engine {
         body();
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_memtable_capacity_for_test(&self, bytes: usize) {
+        self.write_lock().unwrap().set_memtable_capacity(bytes);
+    }
+
     /// Freezes the memtable as a flush would, and leaves it there.
     #[cfg(test)]
     pub(crate) fn freeze_for_test(&self) {
@@ -1098,7 +1147,34 @@ impl Engine {
     /// still returns only after its own write is on disk.
     pub fn put(&self, key: &str, value: &str) -> io::Result<()> {
         check_user_key(key)?;
-        self.commit_write(key, Some(value))
+        self.commit_write(key, Some(value), None)
+    }
+
+    /// [`Engine::put`], and a [`Trace`] of what it did: the wait for its group
+    /// commit, and how long the group's log write, fsync and waits took
+    /// (#104). The trace comes back even when the write fails.
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// let db = youdaheDB::Engine::open("data")?;
+    /// let (result, trace) = db.put_traced("user:1", "ada");
+    /// println!("{trace}");
+    /// result
+    /// # }
+    /// ```
+    pub fn put_traced(&self, key: &str, value: &str) -> (io::Result<()>, Trace) {
+        let mut rec = Recorder::new(&self.env, Op::Put);
+        let result =
+            check_user_key(key).and_then(|()| self.commit_write(key, Some(value), Some(&mut rec)));
+        (result, rec.finish())
+    }
+
+    /// [`Engine::delete`], with a trace like [`Engine::put_traced`]'s.
+    pub fn delete_traced(&self, key: &str) -> (io::Result<()>, Trace) {
+        let mut rec = Recorder::new(&self.env, Op::Delete);
+        let result =
+            check_user_key(key).and_then(|()| self.commit_write(key, None, Some(&mut rec)));
+        (result, rec.finish())
     }
 
     /// Applies a batch of puts and deletes, in order, with one log write and
@@ -1134,17 +1210,26 @@ impl Engine {
     /// # }
     /// ```
     pub fn write(&self, batch: WriteBatch) -> io::Result<()> {
-        for (k, _) in &batch.entries {
-            check_user_key(k)?;
-        }
+        batch.check_user_keys()?;
         self.write_system(batch)
+    }
+
+    /// [`Engine::write`], with a trace like [`Engine::put_traced`]'s. The
+    /// whole batch is one write in it; an empty batch has no steps.
+    pub fn write_traced(&self, batch: WriteBatch) -> (io::Result<()>, Trace) {
+        let mut rec = Recorder::new(&self.env, Op::Write);
+        let result = batch
+            .check_user_keys()
+            .and_then(|()| batch.validate())
+            .and_then(|()| self.commit_entries(batch.entries, batch.body, Some(&mut rec)));
+        (result, rec.finish())
     }
 
     /// [`Engine::write`] without the reserved-key check, for youdaheDB's own
     /// data (documents, #127).
     pub(crate) fn write_system(&self, batch: WriteBatch) -> io::Result<()> {
         batch.validate()?;
-        self.commit_entries(batch.entries, batch.body)
+        self.commit_entries(batch.entries, batch.body, None)
     }
 
     /// Writes every pair as one atomic, durable batch. See [`Engine::write`].
@@ -1168,7 +1253,7 @@ impl Engine {
     /// Records a durable deletion, hiding any older value.
     pub fn delete(&self, key: &str) -> io::Result<()> {
         check_user_key(key)?;
-        self.commit_write(key, None)
+        self.commit_write(key, None, None)
     }
 
     /// Locks a consistent view of all live entries for streaming.

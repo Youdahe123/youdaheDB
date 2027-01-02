@@ -666,6 +666,8 @@ Apple M5 MacBook Air, 16 GB, macOS 26, internal SSD, Rust 1.95, Redis 8.8. One c
 cargo run --release --bin bench -- --ops 40000 --keys 5000 --value-size 1024 --read-pct 100 --trace on
 ```
 
+Writes have `put_traced`, `delete_traced` and `write_traced`: the wait for the group commit, the lock, room in the memtable, the log write and the fsync. On a real disk the fsync takes milliseconds and hides what tracing costs. With an in-memory disk, where fsync is free, the median of 20 runs of a plain `put` was 1.43 µs against 1.42 µs for the commit before, well within the spread between runs.
+
 **Amplification** (from `Engine::stats()`):
 
 | Workload | Write amplification | Space amplification |
@@ -702,7 +704,7 @@ The full merge rewrites the whole dataset every time, so its cost grows with the
 | REPL — put / get / delete / scan / flush / compact, graph node / edge / out / in | ✅ built | |
 | Consistent hash ring — 256 virtual nodes (not yet wired in) | ✅ built | |
 | Benchmark harness — seeded workloads, latency percentiles, amplification, Redis comparison | ✅ built | [#14](https://github.com/Youdahe123/youdaheDB/issues/14) |
-| Traces: what a `get` did and how long each step took, from the Rust library ([format](docs/trace.md)); writes and scans are next | 🚧 in progress | [#104](https://github.com/Youdahe123/youdaheDB/issues/104) |
+| Traces: what a read or a write did and how long each step took, from the Rust library ([format](docs/trace.md)); scans are next | 🚧 in progress | [#104](https://github.com/Youdahe123/youdaheDB/issues/104) |
 | MANIFEST — durable live-table set, atomic flush and compaction commits | ✅ built | [#8](https://github.com/Youdahe123/youdaheDB/issues/8) |
 | WAL rotation — numbered segments, deleted after a flush commits | ✅ built | [#9](https://github.com/Youdahe123/youdaheDB/issues/9) |
 | Bloom filters — one per SSTable, stable hash, checked before the index | ✅ built | [#5](https://github.com/Youdahe123/youdaheDB/issues/5) |

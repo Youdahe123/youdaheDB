@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::env::{self, EnvFile, EnvRef};
 use crate::record::{self, Corruption, Damage, HEADER_LEN, WAL_MAGIC, WAL_MAGIC_V1};
+use crate::trace::{NoTrace, Step, Tracer};
 
 // single operation in the log, None value means the key was deleted
 pub struct WalEntry {
@@ -67,23 +68,27 @@ impl Wal {
     // be mistaken for records of the new log
     fn write_header(&mut self) -> io::Result<()> {
         self.salt = record::new_salt(&*self.env);
-        self.write_durably(&record::header(WAL_MAGIC, self.salt))
+        self.write_durably(&record::header(WAL_MAGIC, self.salt), &mut NoTrace)
     }
 
     #[cfg(test)]
     pub fn put(&mut self, key: &str, value: &str) -> io::Result<()> {
-        self.append_batch(&[(key, Some(value))])
+        self.append_batch(&[(key, Some(value))], &mut NoTrace)
     }
 
     #[cfg(test)]
     pub fn delete(&mut self, key: &str) -> io::Result<()> {
-        self.append_batch(&[(key, None)])
+        self.append_batch(&[(key, None)], &mut NoTrace)
     }
 
     /// Appends every entry as one batch frame with one write_all and one
     /// fsync (#18): on return all of them are durable, and a crash before
     /// that leaves all or none of them on replay. None is a tombstone.
-    pub fn append_batch(&mut self, entries: &[(&str, Option<&str>)]) -> io::Result<()> {
+    pub(crate) fn append_batch<T: Tracer>(
+        &mut self,
+        entries: &[(&str, Option<&str>)],
+        tracer: &mut T,
+    ) -> io::Result<()> {
         if self.legacy {
             return Err(io::Error::other(
                 "a v1 log segment is never appended to; rotate to a new one",
@@ -105,7 +110,7 @@ impl Wal {
         }
         let mut frame = Vec::with_capacity(16 + body_len);
         record::encode_batch(&mut frame, self.salt, entries);
-        self.write_durably(&frame)
+        self.write_durably(&frame, tracer)
     }
 
     /// True for a segment written before #18, which takes no appends.
@@ -117,14 +122,20 @@ impl Wal {
     // Once the log rotates past it, that record would sit in an older segment,
     // where replay treats any torn tail as damage. So cut it back to the last
     // good byte; if even that fails, poison the handle.
-    fn write_durably(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn write_durably<T: Tracer>(&mut self, bytes: &[u8], tracer: &mut T) -> io::Result<()> {
         if self.poisoned {
             return Err(io::Error::other(
                 "the log failed an earlier write; reopen the database",
             ));
         }
         let good = self.len();
-        if let Err(e) = self.file.write_all(bytes) {
+        let began = tracer.now();
+        let wrote = self.file.write_all(bytes);
+        tracer.step(began, || Step::WalWrite {
+            bytes: bytes.len() as u64,
+            ok: wrote.is_ok(),
+        });
+        if let Err(e) = wrote {
             if self
                 .file
                 .set_len(good)
@@ -138,7 +149,10 @@ impl Wal {
         // after a failed fsync the kernel may have dropped the dirty pages and
         // a retry can falsely succeed (fsyncgate), so nothing in the file is
         // trusted again by this handle
-        if let Err(e) = self.sync() {
+        let began = tracer.now();
+        let synced = self.sync();
+        tracer.step(began, || Step::WalSync { ok: synced.is_ok() });
+        if let Err(e) = synced {
             self.poisoned = true;
             return Err(e);
         }
@@ -901,10 +915,10 @@ mod tests {
             ]
         };
         let before = wal.len();
-        let err = wal.append_batch(&batch(&over)).unwrap_err();
+        let err = wal.append_batch(&batch(&over), &mut NoTrace).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(wal.len(), before, "a refused batch writes nothing");
-        wal.append_batch(&batch(&last)).unwrap();
+        wal.append_batch(&batch(&last), &mut NoTrace).unwrap();
         assert_eq!(
             wal.len() - before,
             16 + record::MAX_BATCH_BODY as u64,

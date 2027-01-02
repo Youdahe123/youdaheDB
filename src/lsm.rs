@@ -690,9 +690,14 @@ impl LsmTree {
     // write rather than an acked one followed by an error
     // A segment from before #18 is never appended to: the first write after
     // open starts a fresh one, so a file never mixes log formats.
-    fn rotate_if_full(&mut self) -> io::Result<()> {
+    fn rotate_if_full<T: Tracer>(&mut self, tracer: &mut T) -> io::Result<()> {
         if self.wal.len() >= SEGMENT_MAX || self.wal.is_legacy() {
-            self.rotate_wal()?;
+            let began = tracer.now();
+            let rotated = self.rotate_wal();
+            tracer.step(began, || Step::WalRotate {
+                ok: rotated.is_ok(),
+            });
+            rotated?;
         }
         Ok(())
     }
@@ -714,12 +719,12 @@ impl LsmTree {
     /// without holding its lock, #12).
     #[cfg(test)]
     pub(crate) fn put_no_flush(&mut self, key: &str, value: &str) -> io::Result<()> {
-        self.commit_group(&[(key, Some(value))])
+        self.commit_group(&[(key, Some(value))], &mut NoTrace)
     }
 
     #[cfg(test)]
     pub(crate) fn delete_no_flush(&mut self, key: &str) -> io::Result<()> {
-        self.commit_group(&[(key, None)])
+        self.commit_group(&[(key, None)], &mut NoTrace)
     }
 
     /// Makes a group of writes durable with one WAL frame and one fsync, then
@@ -728,10 +733,14 @@ impl LsmTree {
     /// the write lock throughout, so a flush can't freeze the memtable between
     /// the log write and the memtable insert (the segment holding the group
     /// could otherwise be deleted while the writes live only in memory).
-    pub(crate) fn commit_group(&mut self, entries: &[(&str, Option<&str>)]) -> io::Result<()> {
+    pub(crate) fn commit_group<T: Tracer>(
+        &mut self,
+        entries: &[(&str, Option<&str>)],
+        tracer: &mut T,
+    ) -> io::Result<()> {
         self.refuse_if_stalled()?;
-        self.rotate_if_full()?;
-        self.wal.append_batch(entries)?;
+        self.rotate_if_full(tracer)?;
+        self.wal.append_batch(entries, tracer)?;
         for &(key, value) in entries {
             self.stats.logical_bytes += (key.len() + value.map_or(0, str::len)) as u64;
             match value {
@@ -3727,7 +3736,7 @@ mod tests {
             .iter()
             .map(|k| (k.as_str(), Some(value.as_str())))
             .collect();
-        db.commit_group(&entries).unwrap();
+        db.commit_group(&entries, &mut NoTrace).unwrap();
         assert_eq!(db.wal_seq, seq0, "the frame went into the current segment");
         assert!(
             db.wal.len() > SEGMENT_MAX,
