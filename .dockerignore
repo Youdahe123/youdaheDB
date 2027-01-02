@@ -1,0 +1,9 @@
+# only what the build needs, so nothing else can end up in a layer
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!src
+!sys/Cargo.toml
+!sys/src
+!docker

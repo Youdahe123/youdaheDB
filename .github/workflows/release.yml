@@ -520,3 +520,62 @@ jobs:
           PYPI: ${{ needs.sdk-registries.outputs.pypi }}
           PYPI_RESULT: ${{ needs.pypi.result }}
         run: python3 .github/check_registries.py "${TAG#v}" sdk-dist
+
+  # The server image (#125), to GHCR once the GitHub release is out, for a
+  # stable tag only. Opt-in like the registries above: nothing here runs until
+  # the repo variable GHCR_PUBLISH is true (docs/RELEASING.md). Nothing waits
+  # for these jobs, so they can't fail the GitHub release.
+  image:
+    name: image (${{ matrix.arch }})
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag'
+      && !contains(github.ref_name, '-') && vars.GHCR_PUBLISH == 'true'
+    needs: [release]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    permissions:
+      contents: read
+      packages: write   # push to GHCR
+    env:
+      IMAGE: ghcr.io/youdahe123/youdahedb
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --provenance=false --tag "$IMAGE:${TAG#v}-${{ matrix.arch }}" .
+      - name: Test
+        run: .github/image-smoke.sh "$IMAGE:${TAG#v}-${{ matrix.arch }}" "${TAG#v}"
+      - name: Push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:${TAG#v}-${{ matrix.arch }}"
+
+  # the names people pull, once both builds passed their tests
+  image-tags:
+    name: publish the image
+    needs: [image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/youdahe123/youdahedb
+      TAG: ${{ github.ref_name }}
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          v="${TAG#v}"
+          docker buildx imagetools create --tag "$IMAGE:$v" --tag "$IMAGE:latest" \
+            "$IMAGE:$v-amd64" "$IMAGE:$v-arm64"
+          docker buildx imagetools inspect "$IMAGE:$v"

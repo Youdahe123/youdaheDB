@@ -101,6 +101,8 @@ The binaries aren't signed. On macOS, a downloaded binary is quarantined: clear 
 
 Building from source works too: `cargo build --release` (no dependencies to download).
 
+There is a Dockerfile for the server too. No image is published yet, so you build it yourself: [docs/docker.md](docs/docker.md).
+
 ## Try it
 
 ```
